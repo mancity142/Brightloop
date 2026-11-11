@@ -1,0 +1,68 @@
+"""Application configuration, loaded exclusively from environment variables.
+
+All runtime configuration flows through pydantic-settings with an ``APP_ENV``
+split (development | test | production). Never commit secrets; see
+``.env.example`` at the repo root for the full variable list.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, PostgresDsn, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: Literal["development", "test", "production"] = "development"
+    app_name: str = "Brightloop Billing"
+    debug: bool = False
+
+    # -- Database -----------------------------------------------------------
+    database_url: PostgresDsn = PostgresDsn(
+        "postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop"
+    )
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_pre_ping: bool = True
+    sql_echo: bool = False
+
+    # -- Security / auth ----------------------------------------------------
+    jwt_secret: str = "dev-only-change-me"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 60 * 24  # 24h for demo ergonomics
+    reset_token_minutes: int = 30
+    cookie_name: str = "bl_session"
+    cookie_secure: bool = False  # forced True in production on startup
+
+    # -- CORS ---------------------------------------------------------------
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
+
+    # -- Misc ---------------------------------------------------------------
+    default_currency: str = "INR"
+    log_level: str = "INFO"
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [origin.strip() for origin in v.split(",") if origin.strip()]
+        return v
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    if settings.app_env == "production":
+        if settings.jwt_secret in ("", "dev-only-change-me"):
+            raise RuntimeError("APP_ENV=production requires a real JWT_SECRET")
+        settings.cookie_secure = True
+        settings.debug = False
+    return settings

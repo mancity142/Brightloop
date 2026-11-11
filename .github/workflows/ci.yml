@@ -1,0 +1,47 @@
+# CI skeleton (Phase 0). Test/lint matrix grows per phase.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: brightloop
+          POSTGRES_PASSWORD: brightloop
+          POSTGRES_DB: brightloop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U brightloop"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync
+      - name: Lint (ruff)
+        run: uv run ruff check app tests alembic
+      - name: Type-check (mypy)
+        run: uv run mypy app
+      - name: Tests
+        run: uv run pytest
+
+  # Frontend job added when the SPA scaffold lands (Phase 7).

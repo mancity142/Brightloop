@@ -1,0 +1,59 @@
+"""FastAPI application factory.
+
+Routers parse and respond; business rules live in the service layer; database
+access lives in repositories (added in later phases).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import health
+from app.api.middleware import RequestContextMiddleware
+from app.core.config import get_settings
+from app.core.db import dispose_engine, get_engine
+from app.core.errors import register_error_handlers
+from app.core.logging import configure_logging
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    get_engine()
+    yield
+    dispose_engine()
+
+
+def create_app() -> FastAPI:
+    configure_logging()
+    settings = get_settings()
+
+    app = FastAPI(
+        title=settings.app_name,
+        version="0.1.0",
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Request-ID", "Idempotency-Key"],
+        expose_headers=["X-Request-ID"],
+    )
+    app.add_middleware(RequestContextMiddleware)
+
+    register_error_handlers(app)
+
+    app.include_router(health.router, prefix="/api/v1")
+
+    return app
+
+
+app = create_app()
