@@ -172,5 +172,45 @@ for quantity changes, APScheduler worker for trial end / renewal runs.
 
 ---
 
+## Phase 4 - Billing engine: invoices, worker, past-due (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (45 files), `pytest` 87/87.
+
+**Delivered**
+- Migration `0005_invoices`: `invoices` (sequential `number` INV-000001…,
+  subscription/customer refs, period bounds, integer snapshot totals,
+  `amount_paid`, open/paid/void status, issued_at/due_date/paid_at/voided_at),
+  `invoice_line_items`, `document_counters` (row-locked sequence), plus
+  `subscriptions.tax_rate_id` snapshot column.
+- `app/services/billing_engine.py`: prepaid cycle (DECISIONS-015) -
+  trial end → active + first invoice; renewal when period end reached
+  (period advance + invoice in one transaction, idempotent); open invoices
+  past due mark active subscriptions past_due; `issue_invoice` computes
+  subtotal/tax server-side from snapshots; `InvoiceService` list/get/void.
+- `app/worker.py`: standalone APScheduler process (`uv run python -m
+  app.worker`), 1-minute interval, single-instance jobs, committed per cycle.
+  Same cycle exposed as `POST /api/v1/admin/billing/run` (admin-only) for ops.
+- Endpoints: `GET /invoices` (customer sees own), `GET /invoices/{id}`,
+  `POST /invoices/{id}/void` (open only, 409 otherwise), subscription
+  quantity change via `PATCH /subscriptions/{id}` (next-renewal effect,
+  DECISIONS-016).
+- Config: `INVOICE_DUE_DAYS=7` (+ .env.example).
+- Tests `tests/test_billing_engine.py` (16): first invoice with 18% GST math,
+  sequential numbers, no-tax path, renewal invoice + period advance +
+  idempotency, no premature renewal, trial end activation + first invoice,
+  overdue → past_due (and stays, no double-mark), within-due stays active,
+  void lifecycle (409 on re-void), customer-scoped invoice visibility, RBAC
+  (void/run 403s), quantity change reflected on next invoice, due-date config.
+
+**Next**: Phase 5 - discounts (percent/fixed coupon codes, application rules,
+per-subscription discount tracking) layered into quote and invoice math.
+
+**Known issues / notes**
+- Invoice "paid" status arrives with the payments phase (Phase 6); nothing
+  writes it yet, and `void` refuses invoices with recorded payments.
+- Subscription→quote uniqueness still service-level (documented Phase 3).
+
+---
+
 ---
 

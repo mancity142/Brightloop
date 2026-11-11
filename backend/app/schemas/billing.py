@@ -56,6 +56,7 @@ class SubscriptionOut(BaseModel):
     customer_id: uuid.UUID
     plan_id: uuid.UUID
     price_id: uuid.UUID
+    tax_rate_id: uuid.UUID | None
     quote_id: uuid.UUID | None
     quantity: int
     currency: str
@@ -73,7 +74,12 @@ class SubscriptionCreate(BaseModel):
     customer_id: uuid.UUID
     plan_id: uuid.UUID
     price_id: uuid.UUID
+    tax_rate_id: uuid.UUID | None = None
     quantity: int = Field(default=1, ge=1, le=10_000)
+
+
+class SubscriptionUpdate(BaseModel):
+    quantity: int = Field(ge=1, le=10_000)
 
 
 class CancelRequest(BaseModel):

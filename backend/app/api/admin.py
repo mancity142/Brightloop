@@ -13,8 +13,18 @@ from app.core.db import get_db
 from app.models.user import User, UserRole
 from app.schemas.auth import CreateUserRequest, UserOut
 from app.services.auth_service import AuthService
+from app.services.billing_engine import run_billing_cycle
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.post("/billing/run")
+def run_billing(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(require_roles(UserRole.admin))],
+) -> dict[str, object]:
+    """Trigger one billing cycle immediately (ops tooling / manual runs)."""
+    return run_billing_cycle(session)
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED, response_model=UserOut)

@@ -1,0 +1,267 @@
+"""Billing engine: invoice issuance and the periodic billing cycle.
+
+Model: invoices are issued at the START of each billing period (prepaid).
+
+``run_billing_cycle`` performs, in one transaction:
+1. Trial end: trialing subscriptions past their trial end -> active, period
+   set, first invoice issued.
+2. Renewals: active subscriptions whose current period ended -> next period
+   starts, renewal invoice issued.
+3. Past-due: subscriptions with an open invoice past its due date -> past_due.
+
+The cycle is idempotent per subscription state: advancing a period writes the
+new ``current_period_end`` in the same transaction, so a second run for the
+same moment issues nothing.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
+from app.core.money import round_half_up
+from app.core.periods import add_interval
+from app.core.state_machine import assert_subscription_transition
+from app.models.catalog import Plan
+from app.models.invoices import DocumentCounter, Invoice, InvoiceLineItem, InvoiceStatus
+from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.models.user import UserRole
+from app.repositories.catalog_repository import CatalogRepository
+
+logger = structlog.get_logger(__name__)
+
+INVOICE_PREFIX = "INV"
+
+
+@dataclass
+class BillingRunStats:
+    trials_activated: int = 0
+    renewal_invoices: int = 0
+    first_invoices: int = 0
+    past_due_marked: int = 0
+    numbers: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "trials_activated": self.trials_activated,
+            "renewal_invoices": self.renewal_invoices,
+            "first_invoices": self.first_invoices,
+            "past_due_marked": self.past_due_marked,
+            "invoices": list(self.numbers),
+        }
+
+
+def next_invoice_number(session: Session) -> str:
+    """Sequential document number, guarded by a row lock on the counter."""
+    counter = session.scalar(
+        select(DocumentCounter).where(DocumentCounter.name == "invoice").with_for_update()
+    )
+    if counter is None:
+        counter = DocumentCounter(name="invoice", value=0)
+        session.add(counter)
+        session.flush()
+    counter.value += 1
+    return f"{INVOICE_PREFIX}-{counter.value:06d}"
+
+
+def _period_description(plan: Plan) -> str:
+    unit = plan.interval_unit.value
+    if plan.interval_count == 1:
+        return f"{plan.name} - monthly" if unit == "month" else f"{plan.name} - per {unit}"
+    return f"{plan.name} - every {plan.interval_count} {unit}s"
+
+
+def issue_invoice(
+    session: Session,
+    subscription: Subscription,
+    *,
+    period_start: datetime,
+    period_end: datetime,
+    now: datetime,
+) -> Invoice:
+    """Create an open invoice for one billing period of ``subscription``."""
+    catalog = CatalogRepository(session)
+    plan = catalog.get_plan(subscription.plan_id)
+    if plan is None:  # pragma: no cover - subscription always references a plan
+        raise NotFoundError("Plan not found for subscription.")
+
+    subtotal_minor = subscription.unit_amount_minor * subscription.quantity
+    tax_minor = 0
+    if subscription.tax_rate_id is not None:
+        tax_rate = catalog.get_tax(subscription.tax_rate_id)
+        if tax_rate is not None and tax_rate.is_active:
+            tax_minor = round_half_up(subtotal_minor, tax_rate.basis_points)
+    total_minor = subtotal_minor + tax_minor
+
+    invoice = Invoice(
+        number=next_invoice_number(session),
+        subscription_id=subscription.id,
+        customer_id=subscription.customer_id,
+        currency=subscription.currency,
+        period_start=period_start,
+        period_end=period_end,
+        subtotal_minor=subtotal_minor,
+        discount_minor=0,
+        tax_minor=tax_minor,
+        total_minor=total_minor,
+        amount_paid_minor=0,
+        status=InvoiceStatus.open,
+        issued_at=now,
+        due_date=now + timedelta(days=get_settings().invoice_due_days),
+    )
+    session.add(invoice)
+    session.flush()
+    session.add(
+        InvoiceLineItem(
+            invoice_id=invoice.id,
+            description=_period_description(plan),
+            quantity=subscription.quantity,
+            unit_amount_minor=subscription.unit_amount_minor,
+            amount_minor=subtotal_minor,
+        )
+    )
+    session.flush()
+    return invoice
+
+
+def _advance_period(
+    subscription: Subscription, *, start: datetime, plan: Plan
+) -> None:
+    subscription.current_period_start = start
+    subscription.current_period_end = add_interval(
+        start, plan.interval_unit, plan.interval_count
+    )
+
+
+def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[str, object]:
+    """Run all billing duties; returns stats for logging/ops."""
+    stats = BillingRunStats()
+    now = now or datetime.now(UTC)
+    catalog = CatalogRepository(session)
+
+    # 1) Trial end -> active + first invoice.
+    trials = session.scalars(
+        select(Subscription).where(
+            Subscription.status == SubscriptionStatus.trialing,
+            Subscription.trial_ends_at.isnot(None),
+            Subscription.trial_ends_at <= now,
+        )
+    ).all()
+    for subscription in trials:
+        trial_end = subscription.trial_ends_at
+        assert trial_end is not None
+        assert_subscription_transition(subscription.status, SubscriptionStatus.active)
+        subscription.status = SubscriptionStatus.active
+        plan = catalog.get_plan(subscription.plan_id)
+        if plan is None:
+            continue
+        _advance_period(subscription, start=trial_end, plan=plan)
+        new_end = subscription.current_period_end
+        assert new_end is not None
+        invoice = issue_invoice(
+            session,
+            subscription,
+            period_start=trial_end,
+            period_end=new_end,
+            now=now,
+        )
+        stats.trials_activated += 1
+        stats.first_invoices += 1
+        stats.numbers.append(invoice.number)
+
+    # 2) Renewals for active subscriptions whose period has ended.
+    due_renewals = session.scalars(
+        select(Subscription).where(
+            Subscription.status == SubscriptionStatus.active,
+            Subscription.current_period_end.isnot(None),
+            Subscription.current_period_end <= now,
+        )
+    ).all()
+    for subscription in due_renewals:
+        previous_end = subscription.current_period_end
+        assert previous_end is not None
+        plan = catalog.get_plan(subscription.plan_id)
+        if plan is None:
+            continue
+        _advance_period(subscription, start=previous_end, plan=plan)
+        new_end = subscription.current_period_end
+        assert new_end is not None
+        invoice = issue_invoice(
+            session,
+            subscription,
+            period_start=previous_end,
+            period_end=new_end,
+            now=now,
+        )
+        stats.renewal_invoices += 1
+        stats.numbers.append(invoice.number)
+
+    # 3) Past-due: open invoices past their due date on billable subscriptions.
+    overdue = session.scalars(
+        select(Invoice).where(
+            Invoice.status == InvoiceStatus.open,
+            Invoice.due_date < now,
+        )
+    ).all()
+    for db_invoice in overdue:
+        overdue_subscription = session.get(Subscription, db_invoice.subscription_id)
+        if overdue_subscription is None or overdue_subscription.status != SubscriptionStatus.active:
+            continue  # past_due stays past_due; ended subscriptions are untouched
+        assert_subscription_transition(overdue_subscription.status, SubscriptionStatus.past_due)
+        overdue_subscription.status = SubscriptionStatus.past_due
+        stats.past_due_marked += 1
+
+    logger.info(
+        "billing_cycle_completed",
+        **stats.as_dict(),
+        ran_at=now.isoformat(),
+    )
+    return stats.as_dict()
+
+
+class InvoiceService:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get_invoice(self, invoice_id: uuid.UUID, *, actor) -> Invoice:
+        invoice = self._session.get(Invoice, invoice_id)
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if actor.role == UserRole.customer and invoice.customer_id != actor.id:
+            raise PermissionDeniedError("This invoice belongs to another customer.")
+        return invoice
+
+    def list_invoices(self, *, actor, customer_id: uuid.UUID | None,
+                      subscription_id: uuid.UUID | None, status: InvoiceStatus | None,
+                      limit: int, offset: int) -> list[Invoice]:
+        stmt = select(Invoice).order_by(Invoice.issued_at.desc())
+        if actor.role == UserRole.customer:
+            customer_id = actor.id
+        if customer_id is not None:
+            stmt = stmt.where(Invoice.customer_id == customer_id)
+        if subscription_id is not None:
+            stmt = stmt.where(Invoice.subscription_id == subscription_id)
+        if status is not None:
+            stmt = stmt.where(Invoice.status == status)
+        return list(self._session.scalars(stmt.limit(limit).offset(offset)))
+
+    def void(self, invoice_id: uuid.UUID) -> Invoice:
+        invoice = self._session.get(Invoice, invoice_id)
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if invoice.status != InvoiceStatus.open:
+            raise ConflictError(
+                f"Only open invoices can be voided (invoice is {invoice.status.value})."
+            )
+        if invoice.amount_paid_minor != 0:
+            raise ConflictError("Invoices with recorded payments cannot be voided.")
+        invoice.status = InvoiceStatus.void
+        invoice.voided_at = datetime.now(UTC)
+        return invoice

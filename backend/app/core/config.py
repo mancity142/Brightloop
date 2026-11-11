@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     reset_rate_limit: int = 10
     reset_rate_window_seconds: int = 3600
 
+    # -- Billing -------------------------------------------------------------
+    invoice_due_days: int = 7
+
     # -- Email ---------------------------------------------------------------
     smtp_host: str = "localhost"
     smtp_port: int = 1025

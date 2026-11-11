@@ -18,6 +18,7 @@ from app.models.user import User, UserRole
 from app.repositories.billing_repository import QuoteRepository, SubscriptionRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.user_repository import UserRepository
+from app.services.billing_engine import issue_invoice
 
 
 class SubscriptionService:
@@ -62,6 +63,28 @@ class SubscriptionService:
             )
         return customer
 
+    def _first_invoice_if_active(
+        self, subscription: Subscription, *, period_start: datetime | None
+    ) -> None:
+        """Prepaid model: an active subscription is invoiced at period start.
+
+        Trialing subscriptions are not invoiced until the trial ends (the
+        billing cycle handles that).
+        """
+        if subscription.status != SubscriptionStatus.active:
+            return
+        start = period_start or subscription.current_period_start
+        end = subscription.current_period_end
+        if start is None or end is None:
+            return
+        issue_invoice(
+            self._session,
+            subscription,
+            period_start=start,
+            period_end=end,
+            now=datetime.now(UTC),
+        )
+
     def create_from_quote(self, *, actor: User, quote_id: uuid.UUID) -> Subscription:
         quote = self.quotes.get(quote_id)
         if quote is None:
@@ -86,10 +109,11 @@ class SubscriptionService:
             trial_ends = now + timedelta(days=plan.trial_days)
         period_start = now
         period_end = add_interval(now, plan.interval_unit, plan.interval_count)
-        return self.subscriptions.create(
+        subscription = self.subscriptions.create(
             customer_id=quote.customer_id,
             plan_id=quote.plan_id,
             price_id=quote.price_id,
+            tax_rate_id=quote.tax_rate_id,
             quote_id=quote.id,
             quantity=quote.quantity,
             currency=quote.currency,
@@ -99,6 +123,8 @@ class SubscriptionService:
             current_period_start=period_start,
             current_period_end=period_end,
         )
+        self._first_invoice_if_active(subscription, period_start=period_start)
+        return subscription
 
     def create_direct(
         self,
@@ -108,6 +134,7 @@ class SubscriptionService:
         plan_id: uuid.UUID,
         price_id: uuid.UUID,
         quantity: int,
+        tax_rate_id: uuid.UUID | None = None,
     ) -> Subscription:
         """Staff-created subscription without a quote (sales-initiated)."""
         if actor.role == UserRole.customer:
@@ -116,14 +143,20 @@ class SubscriptionService:
         plan, price = self._load_plan_and_price(
             plan_id=plan_id, price_id=price_id, quantity=quantity
         )
+        tax_rate = None
+        if tax_rate_id is not None:
+            tax_rate = self.catalog.get_tax(tax_rate_id)
+            if tax_rate is None or not tax_rate.is_active:
+                raise NotFoundError("Tax rate not found.")
         now = datetime.now(UTC)
         trial_ends = (
             now + timedelta(days=plan.trial_days) if plan.trial_days > 0 else None
         )
-        return self.subscriptions.create(
+        subscription = self.subscriptions.create(
             customer_id=customer_id,
             plan_id=plan_id,
             price_id=price_id,
+            tax_rate_id=tax_rate_id,
             quantity=quantity,
             currency=price.currency,
             unit_amount_minor=price.unit_amount_minor,
@@ -132,6 +165,8 @@ class SubscriptionService:
             current_period_start=now,
             current_period_end=add_interval(now, plan.interval_unit, plan.interval_count),
         )
+        self._first_invoice_if_active(subscription, period_start=now)
+        return subscription
 
     # -- Lookup -----------------------------------------------------------
 
@@ -174,6 +209,18 @@ class SubscriptionService:
     def resume(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
         subscription = self.get_subscription(subscription_id, actor=actor)
         return self._transition(subscription, SubscriptionStatus.active)
+
+    def change_quantity(self, subscription_id: uuid.UUID, *, actor: User,
+                        quantity: int) -> Subscription:
+        """Change quantity; takes effect at the next renewal (no proration in
+        this phase - see DECISIONS-016)."""
+        if actor.role == UserRole.customer:
+            raise PermissionDeniedError("Customers cannot change subscription quantity.")
+        subscription = self.get_subscription(subscription_id, actor=actor)
+        if subscription.status in (SubscriptionStatus.canceled, SubscriptionStatus.expired):
+            raise ValidationError("Ended subscriptions cannot be modified.")
+        subscription.quantity = quantity
+        return subscription
 
     def activate_trial_end(self, subscription_id: uuid.UUID) -> Subscription:
         """Trial finished: move to active (used by the Phase 4 worker)."""

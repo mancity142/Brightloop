@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, catalog, health, quotes, subscriptions, taxes
+from app.api import admin, auth, catalog, health, invoices, quotes, subscriptions, taxes
 from app.api.middleware import RequestContextMiddleware
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_engine
@@ -61,6 +61,7 @@ def create_app() -> FastAPI:
     app.include_router(taxes.router, prefix="/api/v1")
     app.include_router(quotes.router, prefix="/api/v1")
     app.include_router(subscriptions.router, prefix="/api/v1")
+    app.include_router(invoices.router, prefix="/api/v1")
 
     return app
 

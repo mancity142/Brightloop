@@ -15,6 +15,7 @@ dependencies = [
     "python-multipart>=0.0.18",
     "argon2-cffi>=25.1.0",
     "pyjwt>=2.15.1",
+    "apscheduler>=3.11.3",
 ]
 
 [project.optional-dependencies]
@@ -57,7 +58,7 @@ check_untyped_defs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "structlog.*"]
+module = ["alembic.*", "structlog.*", "apscheduler.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

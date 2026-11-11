@@ -227,3 +227,41 @@ spoofing) and recompute-at-accept would silently change accepted offers when
 catalog prices move. Snapshots make every quote a stable commercial document.
 
 ---
+
+## DECISIONS-015 - Prepaid invoicing: invoice at period start, due 7 days later
+
+**Decision**: Subscriptions are billed in advance. Creating an active
+subscription issues invoice #1 for the first period immediately; a trialing
+subscription is invoiced when the trial ends (cycle converts it to active and
+bills the first paid period). Renewal invoices are issued when
+``current_period_end`` is reached, in the same transaction that advances the
+period (idempotent - a second cycle run issues nothing). Invoices are due
+``INVOICE_DUE_DAYS`` (default 7) after issuance; an open invoice past due
+marks an active subscription ``past_due``.
+
+**Alternatives**: (a) arrears billing (invoice after usage); (b) third-party
+billing engine.
+
+**Reason**: SaaS subscriptions are conventionally prepaid, which keeps cash
+flow aligned with service and makes dunning (Phase 6) meaningful. Transactional
+period-advance makes the cycle crash-safe and re-runnable - important since the
+worker runs every minute and may overlap a deploy.
+
+---
+
+## DECISIONS-016 - Quantity changes apply at the next renewal (no proration yet)
+
+**Decision**: ``PATCH /subscriptions/{id}`` accepts a new quantity that takes
+effect on the next renewal invoice; the current period keeps its original
+amount. No mid-period proration in this phase.
+
+**Alternatives**: (a) immediate proration with credit lines; (b) refuse
+mid-period changes entirely.
+
+**Reason**: Correct proration requires credits/refunds and prorated line-item
+math, which belong with the payments/reconciliation phase. Taking effect at
+renewal is always well-defined, cannot double-charge, and can be upgraded to
+proration later without breaking the API. Recorded honestly rather than
+pretending to prorate.
+
+---

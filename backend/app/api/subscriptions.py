@@ -12,7 +12,12 @@ from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
-from app.schemas.billing import CancelRequest, SubscriptionCreate, SubscriptionOut
+from app.schemas.billing import (
+    CancelRequest,
+    SubscriptionCreate,
+    SubscriptionOut,
+    SubscriptionUpdate,
+)
 from app.services.subscription_service import SubscriptionService
 
 router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
@@ -31,6 +36,7 @@ def create_subscription(
         customer_id=payload.customer_id,
         plan_id=payload.plan_id,
         price_id=payload.price_id,
+        tax_rate_id=payload.tax_rate_id,
         quantity=payload.quantity,
     )
 
@@ -60,6 +66,18 @@ def get_subscription(
     actor: Annotated[User, Depends(get_current_user)],
 ) -> Subscription:
     return SubscriptionService(session).get_subscription(subscription_id, actor=actor)
+
+
+@router.patch("/{subscription_id}", response_model=SubscriptionOut)
+def update_subscription(
+    subscription_id: uuid.UUID,
+    payload: SubscriptionUpdate,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> Subscription:
+    return SubscriptionService(session).change_quantity(
+        subscription_id, actor=actor, quantity=payload.quantity
+    )
 
 
 @router.post("/{subscription_id}/cancel", response_model=SubscriptionOut)
