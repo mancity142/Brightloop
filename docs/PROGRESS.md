@@ -36,5 +36,14 @@ user creation, rate limiting, full auth test suite.
   (see DECISIONS-002).
 - Frontend scaffold deferred to Phase 7 (folder reserved).
 
+**Verification (2026-11-11)**: Docker stack healthy (postgres:16-alpine +
+Mailpit). Alembic baseline `0001_baseline` applied to dev DB; `brightloop_test`
+created. `ruff check` clean, `mypy app` clean (10 files), `pytest` 4/4 passed.
+Fixes during verification: added `pythonpath = ["."]` + explicit
+`asyncio_default_fixture_loop_scope` to pytest config; removed stdlib-only
+`add_logger_name` processor from structlog config (incompatible with the
+`PrintLoggerFactory` pipeline); fixed import order in the middleware module.
+`.gitattributes` (LF enforcement) added post-initial-commit; renormalized here.
+
 ---
 
