@@ -90,3 +90,70 @@ boundaries explicit from Phase 0.
 frontend error states and Playwright assertions uniform.
 
 ---
+
+## DECISIONS-007 - In-process rate limiter for auth endpoints (Phase 1)
+
+**Decision**: Rate limit login (5 per IP+email per 5 min), forgot-password
+(3 per IP per hour) and reset-password (10 per IP per hour) with a small
+in-process sliding-window limiter (`app/core/rate_limit.py`). No Redis.
+
+**Alternatives**: (a) Postgres-backed counters; (b) Redis; (c) slowapi/fastapi-limiter.
+
+**Reason**: Dev and test run a single process; a shared store would add infra
+without benefit yet. The limiter is isolated behind `get_rate_limiter()` so it
+can be swapped for a Redis-backed implementation when the app is deployed with
+multiple replicas (Phase 11). Tests reset it via an autouse fixture.
+
+---
+
+## DECISIONS-008 - Password policy: minimum 8 characters + upper + lower + special
+
+**Decision**: `validate_password_policy` requires length >= 8, at least one
+uppercase letter, one lowercase letter and one non-alphanumeric character.
+
+**Alternatives**: stricter length 12+, mandatory digits, zxcvbn strength
+estimation.
+
+**Reason**: The brief specifies "at least 8 chars with upper, lower and
+special". NIST 800-63B prefers length and breach-checking over composition
+rules; digit requirements are deliberately omitted. Strength estimation can be
+added later without changing the API contract.
+
+---
+
+## DECISIONS-009 - Admin accounts are seeded, not creatable via the API
+
+**Decision**: There is no self-service admin registration or admin creation
+endpoint. `POST /api/v1/admin/users` (admin-only) can create `staff` and
+`customer` accounts only; the first admin is inserted by a seed script/DB
+bootstrap.
+
+**Alternatives**: (a) allow admins to mint other admins; (b) open registration
+with role selection.
+
+**Reason**: Privilege escalation via a compromised admin account is already the
+worst case; allowing admin minting adds nothing. Role is schema-validated with
+a `Literal["staff", "customer"]` so the endpoint cannot be tricked into
+creating an admin. Seeding happens in Phase 8 (admin portal) via scripts.
+
+---
+
+## DECISIONS-010 - Password reset: single-use hashed tokens, invalidate-on-reissue
+
+**Decision**: Reset tokens are 32-byte urlsafe secrets shown once in the email
+link and stored only as SHA-256 hashes with a 30-minute expiry. A conditional
+`UPDATE ... WHERE used_at IS NULL AND expires_at > now()` claims the token
+atomically, so concurrent attempts cannot double-use it. Requesting a new
+reset invalidates all pending tokens for the user, and
+`POST /auth/forgot-password` always answers 200 with the same generic message
+regardless of account existence (no enumeration). Login uses a dummy Argon2
+verify for unknown emails to keep timing uniform.
+
+**Alternatives**: (a) store raw tokens; (b) JWT-based reset links; (c) enumerate existence in the response.
+
+**Reason**: Hashing means a database leak does not leak usable reset links;
+JWT reset links cannot be revoked. The atomic claim is the cheapest way to get
+single-use semantics without row locks in application code. Enumeration
+resistance is an explicit brief requirement.
+
+---

@@ -47,3 +47,50 @@ Fixes during verification: added `pythonpath = ["."]` + explicit
 
 ---
 
+## Phase 1 - Authentication, RBAC and password reset (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (23 files), `pytest` 26/26.
+
+**Delivered**
+- Migration `0002_users`: `users` (UUID pk, unique lowercased email, Argon2id
+  `password_hash`, `userrole` enum admin/staff/customer, is_active, timestamps)
+  and `password_reset_tokens` (FK cascade, SHA-256 `token_hash` unique,
+  `expires_at`, `used_at`).
+- `app/core/security.py`: Argon2id hashing/verify, password policy (8+ chars,
+  upper+lower+special, DECISIONS-008), JWT encode/decode, dummy-verify for
+  unknown emails (timing uniformity).
+- `app/services/email.py`: `EmailSender` protocol; Mailpit SMTP sender in dev,
+  in-memory capturing sender under `APP_ENV=test` (assertable in tests).
+- `app/core/rate_limit.py`: in-process sliding-window limiter with
+  per-endpoint keys (DECISIONS-007); login 5/5min per IP+email, forgot 3/h and
+  reset 10/h per IP. Applied in the routers, raising the standard
+  `rate_limited` error envelope with `retry_after_seconds`.
+- Endpoints: `POST /auth/register` (customer self-signup, 201/409),
+  `POST /auth/login` (sets httpOnly SameSite=Lax cookie), `POST /auth/logout`
+  (204), `GET /auth/me`, `POST /auth/forgot-password` (always generic 200, no
+  enumeration), `POST /auth/reset-password` (single-use via conditional
+  UPDATE, 30-min expiry, pending tokens invalidated on reissue,
+  DECISIONS-010), admin-only `POST /admin/users` (Literal staff/customer only,
+  DECISIONS-009) and `GET /admin/users` (limit/offset).
+- `app/api/deps.py`: cookie-based `get_current_user`, `require_roles(...)` RBAC
+  factory, `get_email_sender`.
+- Tests `tests/test_auth.py` (22): password policy matrix, duplicate email,
+  httpOnly cookie set/tamper/logout, generic login errors, reset success +
+  single-use + expiry + unknown-token, admin RBAC (403 customer / 401
+  anonymous / 422 admin-role creation), list endpoint, login & forgot rate
+  limits (429 + retry_after detail).
+
+**Next**: Phase 2 - products, plans, prices and taxes; integer minor-unit
+money core (`Money` helpers), catalog CRUD with admin RBAC, plan/price version
+seeds for later billing tests.
+
+**Known issues / notes**
+- email-validator rejects `.test`/special-use domains; dev/test emails use
+  `example.com` and Mailpit receives anything anyway.
+- httpx TestClient emits a StarletteDeprecationWarning about httpx2; upstream
+  library noise, not actionable yet.
+
+---
+
+---
+

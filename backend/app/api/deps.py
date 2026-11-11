@@ -1,0 +1,53 @@
+"""Shared FastAPI dependencies: DB session, current user, RBAC, email sender."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+
+import jwt
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.errors import AuthenticationError, PermissionDeniedError
+from app.core.security import decode_access_token
+from app.models.user import User, UserRole
+from app.repositories.user_repository import UserRepository
+from app.services.email import EmailSender
+
+__all__ = ["get_current_user", "get_db", "get_email_sender", "require_roles"]
+
+
+def get_current_user(request: Request, session: Session = Depends(get_db)) -> User:
+    token = request.cookies.get(get_settings().cookie_name)
+    if not token:
+        raise AuthenticationError("Not authenticated.")
+    try:
+        payload = decode_access_token(token)
+    except jwt.PyJWTError:
+        raise AuthenticationError("Not authenticated.") from None
+    if payload.get("type") != "access":
+        raise AuthenticationError("Not authenticated.")
+    try:
+        user_id = uuid.UUID(str(payload["sub"]))
+    except (KeyError, ValueError):
+        raise AuthenticationError("Not authenticated.") from None
+    user = UserRepository(session).get_by_id(user_id)
+    if user is None or not user.is_active:
+        raise AuthenticationError("Not authenticated.")
+    return user
+
+
+def require_roles(*allowed: UserRole) -> Callable[..., User]:
+    def dependency(user: User = Depends(get_current_user)) -> User:
+        if user.role not in allowed:
+            raise PermissionDeniedError("You do not have permission to perform this action.")
+        return user
+
+    return dependency
+
+
+def get_email_sender(request: Request) -> EmailSender:
+    return request.app.state.email_sender

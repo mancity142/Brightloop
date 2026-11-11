@@ -35,12 +35,26 @@ class Settings(BaseSettings):
     sql_echo: bool = False
 
     # -- Security / auth ----------------------------------------------------
-    jwt_secret: str = "dev-only-change-me"
+    jwt_secret: str = "dev-only-secret-not-for-production-0123456789abcdef"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 60 * 24  # 24h for demo ergonomics
     reset_token_minutes: int = 30
     cookie_name: str = "bl_session"
     cookie_secure: bool = False  # forced True in production on startup
+
+    # -- Rate limiting (per-process; see DECISIONS-007) ----------------------
+    login_rate_limit: int = 5
+    login_rate_window_seconds: int = 300
+    forgot_rate_limit: int = 3
+    forgot_rate_window_seconds: int = 3600
+    reset_rate_limit: int = 10
+    reset_rate_window_seconds: int = 3600
+
+    # -- Email ---------------------------------------------------------------
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
+    email_from: str = "billing@brightloop.test"
+    reset_base_url: str = "http://localhost:5173/reset-password"
 
     # -- CORS ---------------------------------------------------------------
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
@@ -61,7 +75,10 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     settings = Settings()
     if settings.app_env == "production":
-        if settings.jwt_secret in ("", "dev-only-change-me"):
+        if settings.jwt_secret in (
+            "",
+            "dev-only-secret-not-for-production-0123456789abcdef",
+        ):
             raise RuntimeError("APP_ENV=production requires a real JWT_SECRET")
         settings.cookie_secure = True
         settings.debug = False

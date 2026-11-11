@@ -9,10 +9,12 @@ dependencies = [
     "sqlalchemy>=2.0.36",
     "alembic>=1.14",
     "psycopg[binary]>=3.2",
-    "pydantic>=2.10",
+    "pydantic[email]>=2.10",
     "pydantic-settings>=2.7",
     "structlog>=24.4",
     "python-multipart>=0.0.18",
+    "argon2-cffi>=25.1.0",
+    "pyjwt>=2.15.1",
 ]
 
 [project.optional-dependencies]
@@ -25,7 +27,6 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.14",
-    "types-passlib",
     "argon2-cffi>=23.1",
     "pyjwt>=2.10",
     "freezegun>=1.5",
@@ -41,6 +42,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "W", "C4", "SIM", "RUF"]
 ignore = ["B008"]  # FastAPI dependency injection uses function calls in defaults
+
+[tool.ruff.lint.per-file-ignores]
+# Alembic autogenerate output is long-line generated code.
+"alembic/versions/*" = ["E501", "I001"]
 
 [tool.mypy]
 python_version = "3.12"

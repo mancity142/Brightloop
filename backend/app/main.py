@@ -12,12 +12,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import admin, auth, health
 from app.api.middleware import RequestContextMiddleware
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
+from app.services.email import build_email_sender
 
 
 @asynccontextmanager
@@ -51,7 +52,11 @@ def create_app() -> FastAPI:
 
     register_error_handlers(app)
 
+    app.state.email_sender = build_email_sender(settings)
+
     app.include_router(health.router, prefix="/api/v1")
+    app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(admin.router, prefix="/api/v1")
 
     return app
 

@@ -75,7 +75,7 @@ class RateLimitError(AppError):
 class UnprocessableError(AppError):
     """Semantically rejected (e.g. illegal state-machine transition)."""
     code = "unprocessable"
-    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def _error_body(code: str, message: str, details: dict | None) -> dict:
@@ -100,7 +100,7 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=_error_body(
                 "validation_error",
                 "Request body or parameters failed validation.",

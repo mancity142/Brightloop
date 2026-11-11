@@ -34,6 +34,27 @@ def _database_available() -> bool:
 DB_AVAILABLE = _database_available()
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """Rate-limiter windows must not leak across tests (the limiter is global)."""
+    from app.core.rate_limit import get_rate_limiter
+
+    get_rate_limiter().reset()
+    yield
+    get_rate_limiter().reset()
+
+
+@pytest.fixture()
+def email_sender(app: FastAPI):
+    """The app's test-mode email sender, cleared before each test."""
+    from app.services.email import InMemoryEmailSender
+
+    sender = app.state.email_sender
+    if isinstance(sender, InMemoryEmailSender):
+        sender.sent.clear()
+    return sender
+
+
 @pytest.fixture(scope="session")
 def app() -> FastAPI:
     if not DB_AVAILABLE:
