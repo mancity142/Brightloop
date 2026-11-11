@@ -44,6 +44,9 @@ class Quote(Base):
     )
     plan_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("plans.id"), nullable=False)
     price_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("prices.id"), nullable=False)
+    discount_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("discounts.id"), index=True, nullable=True
+    )
     tax_rate_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tax_rates.id"), nullable=True
     )

@@ -19,6 +19,7 @@ class QuoteOut(BaseModel):
     created_by_id: uuid.UUID | None
     plan_id: uuid.UUID
     price_id: uuid.UUID
+    discount_id: uuid.UUID | None
     tax_rate_id: uuid.UUID | None
     quantity: int
     status: QuoteStatus
@@ -38,6 +39,7 @@ class QuoteCreate(BaseModel):
     customer_id: uuid.UUID
     plan_id: uuid.UUID
     price_id: uuid.UUID
+    discount_id: uuid.UUID | None = None
     tax_rate_id: uuid.UUID | None = None
     quantity: int = Field(default=1, ge=1, le=10_000)
     expires_in_days: int = Field(default=30, ge=1, le=365)
@@ -56,6 +58,7 @@ class SubscriptionOut(BaseModel):
     customer_id: uuid.UUID
     plan_id: uuid.UUID
     price_id: uuid.UUID
+    discount_id: uuid.UUID | None
     tax_rate_id: uuid.UUID | None
     quote_id: uuid.UUID | None
     quantity: int
@@ -75,6 +78,7 @@ class SubscriptionCreate(BaseModel):
     plan_id: uuid.UUID
     price_id: uuid.UUID
     tax_rate_id: uuid.UUID | None = None
+    discount_id: uuid.UUID | None = None
     quantity: int = Field(default=1, ge=1, le=10_000)
 
 

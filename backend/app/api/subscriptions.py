@@ -37,6 +37,7 @@ def create_subscription(
         plan_id=payload.plan_id,
         price_id=payload.price_id,
         tax_rate_id=payload.tax_rate_id,
+        discount_id=payload.discount_id,
         quantity=payload.quantity,
     )
 

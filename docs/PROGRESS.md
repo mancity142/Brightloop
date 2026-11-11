@@ -212,5 +212,44 @@ per-subscription discount tracking) layered into quote and invoice math.
 
 ---
 
+## Phase 5 - Discounts: percent/fixed, once/forever, redemption limits (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (50 files), `pytest` 101/101.
+
+**Delivered**
+- Migration `0006_discounts`: `discounts` table plus `quotes.discount_id` and
+  `subscriptions.discount_id` FK columns.
+- `app/services/discount_service.py`: validation (code format, percent
+  0.01–100%, fixed requires supported currency), unique case-insensitive
+  codes (409), `redeemable` checks (active, not expired, under redemption
+  limit, currency match for fixed), `record_redemption` counter, and the pure
+  `compute_discount_minor` helper shared by quotes and invoices (fixed capped
+  at subtotal; `once` duration stops after the first invoice).
+- Discount application: quote totals now subtract the discount before tax
+  (tax on net); the accepted quote's discount carries onto the subscription;
+  invoices compute discount per period via `billing_engine.issue_invoice`
+  (checking for prior invoices for `once` duration).
+- Endpoints: `POST/GET/PATCH /discounts`, `GET /discounts/{id}`; admin writes,
+  staff reads. `discount_id` accepted on `POST /quotes` and
+  `POST /subscriptions`.
+- Tests `tests/test_discounts.py` (14): percent/fixed creation, currency
+  requirements, duplicate code 409, staff write 403, discounted quote math
+  (199800 − 19980 + 18% of 179820 = 212188), fixed cap → zero total, expired
+  discount 400, exhausted redemptions 400, fixed-currency mismatch 400,
+  discount flow quote→subscription→invoice, forever discounts on renewals,
+  once-discount stops after first invoice, deactivation semantics, and pure
+  helper rules.
+
+**Next**: Phase 6 - payments & reconciliation: mock + Razorpay/Stripe
+abstraction, payment records, webhook handling, invoice payment application,
+reconciliation rules.
+
+**Known issues / notes**
+- Subscription→quote uniqueness still service-level (carried into Phase 6).
+- Percent discounts round half-up on the discounted subtotal; a fixed
+  discount is capped so `total` can never go negative.
+
+---
+
 ---
 

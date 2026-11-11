@@ -8,6 +8,11 @@ from app.models.catalog import (  # noqa: F401
     Product,
     TaxRate,
 )
+from app.models.discounts import (  # noqa: F401
+    Discount,
+    DiscountDuration,
+    DiscountType,
+)
 from app.models.invoices import (  # noqa: F401
     DocumentCounter,
     Invoice,

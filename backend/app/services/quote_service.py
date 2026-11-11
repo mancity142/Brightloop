@@ -18,6 +18,7 @@ from app.models.user import User, UserRole
 from app.repositories.billing_repository import QuoteRepository, SubscriptionRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.user_repository import UserRepository
+from app.services.discount_service import DiscountService, compute_discount_minor
 
 
 class QuoteService:
@@ -27,6 +28,7 @@ class QuoteService:
         self.subscriptions = SubscriptionRepository(session)
         self.catalog = CatalogRepository(session)
         self.users = UserRepository(session)
+        self._discount_service = DiscountService(session)
 
     # -- Creation ---------------------------------------------------------
 
@@ -37,6 +39,7 @@ class QuoteService:
         customer_id: uuid.UUID,
         plan_id: uuid.UUID,
         price_id: uuid.UUID,
+        discount_id: uuid.UUID | None,
         tax_rate_id: uuid.UUID | None,
         quantity: int,
         expires_in_days: int,
@@ -74,24 +77,39 @@ class QuoteService:
             if tax_rate is None or not tax_rate.is_active:
                 raise NotFoundError("Tax rate not found.")
 
+        discount = None
+        if discount_id is not None:
+            from app.repositories.discount_repository import DiscountRepository
+
+            discount = DiscountRepository(self._session).get(discount_id)
+            if discount is None:
+                raise NotFoundError("Discount not found.")
+            self._discount_service.redeemable(discount, currency=price.currency)
+
         subtotal_minor = price.unit_amount_minor * quantity
-        tax_minor = (
-            round_half_up(subtotal_minor, tax_rate.basis_points) if tax_rate else 0
+        discount_minor = (
+            compute_discount_minor(discount, subtotal_minor=subtotal_minor,
+                                   has_prior_invoice=False)
+            if discount
+            else 0
         )
-        total_minor = subtotal_minor - 0 + tax_minor
+        net_minor = subtotal_minor - discount_minor
+        tax_minor = round_half_up(net_minor, tax_rate.basis_points) if tax_rate else 0
+        total_minor = net_minor + tax_minor
 
         return self.quotes.create(
             customer_id=customer_id,
             created_by_id=actor.id,
             plan_id=plan_id,
             price_id=price_id,
+            discount_id=discount_id,
             tax_rate_id=tax_rate_id,
             quantity=quantity,
             status=QuoteStatus.draft,
             currency=price.currency,
             unit_amount_minor=price.unit_amount_minor,
             subtotal_minor=subtotal_minor,
-            discount_minor=0,
+            discount_minor=discount_minor,
             tax_minor=tax_minor,
             total_minor=total_minor,
             notes=notes,

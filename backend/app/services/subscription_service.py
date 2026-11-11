@@ -19,6 +19,7 @@ from app.repositories.billing_repository import QuoteRepository, SubscriptionRep
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.user_repository import UserRepository
 from app.services.billing_engine import issue_invoice
+from app.services.discount_service import DiscountService
 
 
 class SubscriptionService:
@@ -103,6 +104,12 @@ class SubscriptionService:
         plan = self.catalog.get_plan(quote.plan_id)
         assert plan is not None  # quote creation guarantees it
 
+        discount_service = DiscountService(self._session)
+        if quote.discount_id is not None:
+            discount = discount_service.get(quote.discount_id)
+            discount_service.redeemable(discount)
+            discount_service.record_redemption(discount)
+
         now = datetime.now(UTC)
         trial_ends = None
         if plan.trial_days > 0:
@@ -114,6 +121,7 @@ class SubscriptionService:
             plan_id=quote.plan_id,
             price_id=quote.price_id,
             tax_rate_id=quote.tax_rate_id,
+            discount_id=quote.discount_id,
             quote_id=quote.id,
             quantity=quote.quantity,
             currency=quote.currency,
@@ -135,6 +143,7 @@ class SubscriptionService:
         price_id: uuid.UUID,
         quantity: int,
         tax_rate_id: uuid.UUID | None = None,
+        discount_id: uuid.UUID | None = None,
     ) -> Subscription:
         """Staff-created subscription without a quote (sales-initiated)."""
         if actor.role == UserRole.customer:
@@ -148,6 +157,11 @@ class SubscriptionService:
             tax_rate = self.catalog.get_tax(tax_rate_id)
             if tax_rate is None or not tax_rate.is_active:
                 raise NotFoundError("Tax rate not found.")
+        if discount_id is not None:
+            discount_service = DiscountService(self._session)
+            discount = discount_service.get(discount_id)
+            discount_service.redeemable(discount, currency=price.currency)
+            discount_service.record_redemption(discount)
         now = datetime.now(UTC)
         trial_ends = (
             now + timedelta(days=plan.trial_days) if plan.trial_days > 0 else None
@@ -157,6 +171,7 @@ class SubscriptionService:
             plan_id=plan_id,
             price_id=price_id,
             tax_rate_id=tax_rate_id,
+            discount_id=discount_id,
             quantity=quantity,
             currency=price.currency,
             unit_amount_minor=price.unit_amount_minor,

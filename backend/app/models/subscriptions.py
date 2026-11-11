@@ -41,6 +41,9 @@ class Subscription(Base):
     tax_rate_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tax_rates.id"), index=True, nullable=True
     )
+    discount_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("discounts.id"), index=True, nullable=True
+    )
     quote_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("quotes.id"), index=True, nullable=True
     )

@@ -35,6 +35,7 @@ def create_quote(
         customer_id=payload.customer_id,
         plan_id=payload.plan_id,
         price_id=payload.price_id,
+        discount_id=payload.discount_id,
         tax_rate_id=payload.tax_rate_id,
         quantity=payload.quantity,
         expires_in_days=payload.expires_in_days,

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -30,10 +30,12 @@ from app.core.money import round_half_up
 from app.core.periods import add_interval
 from app.core.state_machine import assert_subscription_transition
 from app.models.catalog import Plan
+from app.models.discounts import Discount
 from app.models.invoices import DocumentCounter, Invoice, InvoiceLineItem, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import UserRole
 from app.repositories.catalog_repository import CatalogRepository
+from app.services.discount_service import compute_discount_minor
 
 logger = structlog.get_logger(__name__)
 
@@ -93,12 +95,30 @@ def issue_invoice(
         raise NotFoundError("Plan not found for subscription.")
 
     subtotal_minor = subscription.unit_amount_minor * subscription.quantity
+
+    discount_minor = 0
+    if subscription.discount_id is not None:
+        discount = session.get(Discount, subscription.discount_id)
+        if discount is not None:
+            has_prior_invoice = session.scalar(
+                select(func.count()).select_from(Invoice).where(
+                    Invoice.subscription_id == subscription.id,
+                    Invoice.status != InvoiceStatus.void,
+                )
+            ) or 0
+            discount_minor = compute_discount_minor(
+                discount,
+                subtotal_minor=subtotal_minor,
+                has_prior_invoice=int(has_prior_invoice) > 0,
+            )
+    net_minor = subtotal_minor - discount_minor
+
     tax_minor = 0
     if subscription.tax_rate_id is not None:
         tax_rate = catalog.get_tax(subscription.tax_rate_id)
         if tax_rate is not None and tax_rate.is_active:
-            tax_minor = round_half_up(subtotal_minor, tax_rate.basis_points)
-    total_minor = subtotal_minor + tax_minor
+            tax_minor = round_half_up(net_minor, tax_rate.basis_points)
+    total_minor = net_minor + tax_minor
 
     invoice = Invoice(
         number=next_invoice_number(session),
@@ -108,7 +128,7 @@ def issue_invoice(
         period_start=period_start,
         period_end=period_end,
         subtotal_minor=subtotal_minor,
-        discount_minor=0,
+        discount_minor=discount_minor,
         tax_minor=tax_minor,
         total_minor=total_minor,
         amount_paid_minor=0,

@@ -265,3 +265,24 @@ proration later without breaking the API. Recorded honestly rather than
 pretending to prorate.
 
 ---
+
+## DECISIONS-017 - Discount model: percent/fixed, once/forever, redemption limits
+
+**Decision**: Discounts are `percent` (basis points, currency-agnostic) or
+`fixed` (minor units, currency-pinned and capped at the subtotal so totals
+never go negative). `duration` is `once` (first invoice of a subscription
+only) or `forever`. Codes are unique case-insensitively (stored uppercase);
+`type`, `value` and `currency` are immutable once created; only
+`is_active` can change after creation. Redemption limit and expiry are checked
+at quote/subscription creation and the counter increments when a subscription
+is actually created (quote acceptance counts as redemption).
+
+**Alternatives**: (a) repeating-months durations; (b) mutable discount values.
+
+**Reason**: Repeating durations need month-tracking on each subscription and
+can be added later without breaking anything. Immutability protects invoices
+that already reference the discount from silently changing meaning; deactivating
+still stops new usage. Tax is applied to the *discounted* subtotal, matching
+how GST/price-adjustment offers normally work.
+
+---
