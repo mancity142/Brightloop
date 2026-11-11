@@ -19,9 +19,11 @@ from app.api import (
     discounts,
     health,
     invoices,
+    payments,
     quotes,
     subscriptions,
     taxes,
+    webhooks,
 )
 from app.api.middleware import RequestContextMiddleware
 from app.core.config import get_settings
@@ -73,6 +75,9 @@ def create_app() -> FastAPI:
     app.include_router(subscriptions.router, prefix="/api/v1")
     app.include_router(invoices.router, prefix="/api/v1")
     app.include_router(discounts.router, prefix="/api/v1")
+    app.include_router(payments.router, prefix="/api/v1")
+    # Webhooks are gateway-facing: no /api/v1 prefix, no session auth.
+    app.include_router(webhooks.router)
 
     return app
 

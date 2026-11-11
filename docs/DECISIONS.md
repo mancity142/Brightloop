@@ -286,3 +286,46 @@ still stops new usage. Tax is applied to the *discounted* subtotal, matching
 how GST/price-adjustment offers normally work.
 
 ---
+
+## DECISIONS-018 - Payment application: no overpayment, idempotent webhooks
+
+**Decision**: Every payment applies to an OPEN invoice only; the recorded
+amount may never exceed the invoice's remaining due (422 otherwise), so
+`total` - `amount_paid` never goes negative. `amount_paid >= total` flips the
+invoice to `paid` (with `paid_at`) and, if the subscription was marked
+`past_due` by that overdue invoice, returns it to `active`. Webhook
+authenticity is an HMAC-SHA256 signature of the raw body (`X-Signature`,
+hex) computed with `PAYMENT_WEBHOOK_SECRET` - no session auth. A webhook can
+only succeed against a payment created through checkout (unknown
+`gateway_payment_id` -> 404, never guessed onto an invoice); a replayed
+callback is answered 200 without applying anything twice, backstopped by the
+unique index on `(gateway, gateway_payment_id)`.
+
+**Alternatives**: (a) allow overpayment as credit balance; (b) apply unsigned
+webhooks by invoice id embedded in the payload.
+
+**Reason**: Overpayment needs a wallet/credit ledger to be correct; that is
+Stage B scope. Requiring checkout-created payments makes the
+gateway-reference-to-invoice mapping unambiguous, and the signature +
+unique-index pair gives idempotency at both the application and storage
+layers.
+
+---
+
+## DECISIONS-019 - Gateway abstraction: mock works, Razorpay/Stripe fail loudly
+
+**Decision**: `app/services/gateways.py` defines one protocol (`create_intent`)
+with three registrations: `mock` (functional, deterministic intents, completed
+via the signed `/webhooks/mock` endpoint), `razorpay` and `stripe` (real
+adapters wired in Phase 17-19; until keys are configured they raise a
+validation error naming the missing config). The `manual` "gateway" is staff
+recording off-platform payments; it has no webhook.
+
+**Alternatives**: (a) drop stubs until integration; (b) silently succeed.
+
+**Reason**: The schema and routes should not change when real gateways land -
+stubbing now validates the seam. Failing loudly (instead of pretending to
+charge) is the honesty rule applied to money movement: nothing in this phase
+represents itself as a real charge.
+
+---

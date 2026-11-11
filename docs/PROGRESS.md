@@ -251,5 +251,55 @@ reconciliation rules.
 
 ---
 
+## Phase 6 - Payments & reconciliation (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (56 files), `pytest`
+119/119.
+
+**Delivered**
+- Migration `0007_payments`: `payments` table - invoice/customer refs,
+  gateway + `gateway_payment_id`, integer `amount_minor`, currency,
+  pending/succeeded/failed/refunded status, note, `created_by`, succeeded /
+  refunded timestamps, unique index `uq_payments_gateway_reference` on
+  `(gateway, gateway_payment_id)`.
+- `app/services/gateways.py`: one payment-gateway protocol; `mock` gateway
+  functional (`mockpay_*` intents + checkout URL), Razorpay/Stripe adapters
+  present but raising "not configured" errors (DECISIONS-019), `manual`
+  gateway name for staff-recorded payments.
+- `app/services/payment_service.py` (DECISIONS-018): staff manual records
+  (amount must be positive and not exceed the remaining due), mock checkout
+  creating pending payments, HMAC-verified webhook processing, payment
+  application (invoice `amount_paid` advances; `paid` at full coverage with
+  `paid_at`; `past_due` subscription returns to `active`), replay-idempotent
+  webhook responses.
+- Endpoints: `GET /payments` + `GET /payments/{id}` (customer sees own),
+  `POST /invoices/{id}/payments` (staff/admin manual records),
+  `POST /invoices/{id}/pay` (checkout; owner customer or staff), and
+  unauthenticated-but-signed `POST /webhooks/{gateway}` (HMAC-SHA256 of the
+  raw body in `X-Signature`).
+- Config: `PAYMENT_WEBHOOK_SECRET` (required to be real in production),
+  `RAZORPAY_KEY_ID/SECRET`, `STRIPE_SECRET_KEY` placeholders (+ .env.example).
+- Tests `tests/test_payments.py` (18): partial-then-full manual payment ->
+  `paid`, overpayment 422, payments on voided invoices 409, non-positive
+  amounts 422, customer cannot record manual payments, pending mock checkout
+  leaves the invoice untouched, webhook completes checkout and flips
+  `past_due` -> `active`, replay idempotency (exactly one payment row),
+  invalid signature 400 (nothing applied), amount mismatch 400, unknown
+  reference 404, failed-status webhook, unknown/manual gateway 400,
+  unconfigured Razorpay fails loudly 400, customers cannot pay others'
+  invoices 403, payment scoping, and a paid-then-renewed end-to-end flow.
+
+**Next**: Phase 7 - React frontend: scaffold (Vite/TS), auth screens, admin
+portal (catalog/quotes/subscriptions/invoices) and customer portal (own
+subscriptions/invoices/pay checkout).
+
+**Known issues / notes**
+- Refund flows (`refunded` status exists on the model) are Stage B scope.
+- Razorpay/Stripe intents remain unimplemented until keys are configured;
+  the API fails loudly rather than simulating charges.
+- Subscription→quote uniqueness still service-level (carried forward).
+
+---
+
 ---
 

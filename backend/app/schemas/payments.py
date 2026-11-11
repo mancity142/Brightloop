@@ -1,0 +1,47 @@
+"""Pydantic v2 schemas for payments and webhooks."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.models.payments import PaymentStatus
+
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    invoice_id: uuid.UUID
+    customer_id: uuid.UUID
+    gateway: str
+    gateway_payment_id: str | None
+    amount_minor: int
+    currency: str
+    status: PaymentStatus
+    note: str | None
+    created_at: datetime
+    succeeded_at: datetime | None
+
+
+class ManualPaymentCreate(BaseModel):
+    amount_minor: int = Field(gt=0)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class CheckoutRequest(BaseModel):
+    gateway: Literal["mock", "razorpay", "stripe"] = "mock"
+
+
+class CheckoutResponse(BaseModel):
+    payment: PaymentOut
+    checkout_url: str | None
+
+
+class WebhookPayload(BaseModel):
+    gateway_payment_id: str = Field(min_length=1, max_length=255)
+    amount_minor: int = Field(gt=0)
+    status: Literal["succeeded", "failed"] = "succeeded"

@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     # -- Billing -------------------------------------------------------------
     invoice_due_days: int = 7
 
+    # -- Payments ------------------------------------------------------------
+    payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    stripe_secret_key: str = ""
+
     # -- Email ---------------------------------------------------------------
     smtp_host: str = "localhost"
     smtp_port: int = 1025
@@ -81,8 +87,13 @@ def get_settings() -> Settings:
         if settings.jwt_secret in (
             "",
             "dev-only-secret-not-for-production-0123456789abcdef",
+        ) or settings.payment_webhook_secret in (
+            "",
+            "dev-only-webhook-secret-0123456789abcdef",
         ):
-            raise RuntimeError("APP_ENV=production requires a real JWT_SECRET")
+            raise RuntimeError(
+                "APP_ENV=production requires a real JWT_SECRET and PAYMENT_WEBHOOK_SECRET"
+            )
         settings.cookie_secure = True
         settings.debug = False
     return settings
