@@ -92,5 +92,43 @@ seeds for later billing tests.
 
 ---
 
+## Phase 2 - Product catalog: products, plans, prices, taxes (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (30 files), `pytest` 51/51.
+
+**Delivered**
+- `app/core/money.py`: integer-only money core - `round_half_up(value, bp)`,
+  `apply_tax` returning (tax, gross), curated `SUPPORTED_CURRENCIES`
+  whitelist (DECISIONS-011), display-only `format_amount`. No floats for
+  money anywhere; tests pin the half-up rounding boundary.
+- Migration `0003_catalog`: `products`, `plans` (interval_unit/count,
+  draft/active/archived status), `prices` (BigInteger minor units, partial
+  unique `(plan_id, currency) WHERE NOT archived`, DECISIONS-012), and
+  `tax_rates` (basis_points 0..10000, single-default rule).
+- Endpoints: products CRUD (`POST/GET/PATCH /products`,
+  `GET /products/{id}`), plans (`POST/GET /products/{id}/plans`,
+  `GET/PATCH /plans/{id}`), prices (`POST/GET /plans/{id}/prices`), taxes
+  (`POST/GET/PATCH /taxes`, `GET /taxes/{id}`).
+- RBAC: admin writes, staff+admin reads, customers 403; plan status machine
+  enforced in service (draft→active→archived, archived final; illegal move is
+  400 validation_error). Tax default is exclusive (setting a default clears
+  the previous one; default cannot be deactivated directly).
+- Tests: `tests/test_money.py` (6) and `tests/test_catalog.py` (19): product
+  CRUD/404s, plan transitions, price duplicate-currency 409, currency
+  whitelist rejection, float-amount 422 (money never floats), tax
+  default-exclusivity and bounds, staff/customer/anonymous RBAC matrix.
+
+**Next**: Phase 3 - quotes: quote builder (plan + price + discounts + tax),
+quote acceptance → creates customer subscription; state machine groundwork.
+
+**Known issues / notes**
+- FastAPI does not honor `Path(alias=...)` for matching URL segments inside
+  dependencies; path params are therefore declared directly as `uuid.UUID`
+  (malformed values produce the standard 422 envelope, missing resources 404).
+- Customer-facing catalog read comes with the portal (Phase 7); for now only
+  staff/admin can list catalog resources.
+
+---
+
 ---
 

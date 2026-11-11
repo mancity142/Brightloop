@@ -157,3 +157,38 @@ single-use semantics without row locks in application code. Enumeration
 resistance is an explicit brief requirement.
 
 ---
+
+## DECISIONS-011 - Currency acceptance via a curated ISO 4217 whitelist
+
+**Decision**: Prices accept only uppercase alpha-3 codes that are members of
+`SUPPORTED_CURRENCIES` (INR, USD, EUR, GBP, CHF, AUD, CAD, NZD, SGD, JPY, AED
+at this stage). Unknown or lowercase codes are rejected with 400
+`validation_error`.
+
+**Alternatives**: (a) accept any `^[A-Z]{3}$` string; (b) full ISO 4217 table
+package.
+
+**Reason**: Gateways (Razorpay/Stripe) each support a subset; a whitelist keeps
+the catalog aligned with what billing can actually charge. The check is a pure
+function, so extending the list is a one-line change when a gateway
+integration needs it.
+
+---
+
+## DECISIONS-012 - Prices are immutable; changes mean archive + new price
+
+**Decision**: `prices` rows are create-only with an `is_archived` flag and a
+partial unique index `(plan_id, currency) WHERE is_archived = false`. Editing
+a price is not supported; you archive the active price and create a new one.
+
+**Alternatives**: (a) mutable prices; (b) explicit plan/price version tables
+now.
+
+**Reason**: Future subscriptions must keep billing at the price they signed up
+for, so price rows must never change under them. The partial unique index lets
+one active price per plan+currency exist while history stays queryable. Full
+version tables (plan versioning with change audit) arrive with the
+subscription phase if the brief demands them; the archive model already
+provides the invariant those tables would enforce.
+
+---
