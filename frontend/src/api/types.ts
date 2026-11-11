@@ -1,0 +1,144 @@
+/** API types mirroring the backend Pydantic response schemas (subset the UI
+ * consumes). Monetary fields are integer minor units - see lib/format. */
+
+export type Role = "admin" | "staff" | "customer";
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  is_active: boolean;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  description: string | null;
+  is_archived: boolean;
+}
+
+export interface Plan {
+  id: string;
+  product_id: string;
+  name: string;
+  description: string | null;
+  status: "draft" | "active" | "retired";
+  interval_unit: "day" | "week" | "month" | "year";
+  interval_count: number;
+  trial_days: number;
+}
+
+export interface Price {
+  id: string;
+  plan_id: string;
+  currency: string;
+  unit_amount_minor: number;
+  is_archived: boolean;
+}
+
+export interface TaxRate {
+  id: string;
+  name: string;
+  basis_points: number;
+  jurisdiction: string | null;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface Discount {
+  id: string;
+  code: string;
+  name: string;
+  type: "percent" | "fixed";
+  value: number;
+  currency: string | null;
+  duration: "once" | "forever";
+  max_redemptions: number | null;
+  times_redeemed: number;
+  expires_at: string | null;
+  is_active: boolean;
+}
+
+export interface Quote {
+  id: string;
+  customer_id: string;
+  plan_id: string;
+  price_id: string;
+  quantity: number;
+  status: "draft" | "sent" | "accepted" | "declined" | "expired";
+  currency: string;
+  unit_amount_minor: number;
+  subtotal_minor: number;
+  discount_minor: number;
+  tax_minor: number;
+  total_minor: number;
+  expires_at: string;
+}
+
+export interface Subscription {
+  id: string;
+  customer_id: string;
+  plan_id: string;
+  price_id: string;
+  quantity: number;
+  status:
+    | "trialing"
+    | "active"
+    | "past_due"
+    | "paused"
+    | "canceled"
+    | "expired";
+  currency: string;
+  unit_amount_minor: number;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  trial_ends_at: string | null;
+  canceled_at: string | null;
+}
+
+export interface Invoice {
+  id: string;
+  number: string;
+  subscription_id: string;
+  customer_id: string;
+  currency: string;
+  period_start: string;
+  period_end: string;
+  subtotal_minor: number;
+  discount_minor: number;
+  tax_minor: number;
+  total_minor: number;
+  amount_paid_minor: number;
+  status: "open" | "paid" | "void";
+  issued_at: string;
+  due_date: string;
+  paid_at: string | null;
+}
+
+export interface Payment {
+  id: string;
+  invoice_id: string;
+  customer_id: string;
+  gateway: string;
+  gateway_payment_id: string | null;
+  amount_minor: number;
+  currency: string;
+  status: "pending" | "succeeded" | "failed" | "refunded";
+  note: string | null;
+  created_at: string;
+}
+
+export interface CheckoutResponse {
+  payment: Payment;
+  checkout_url: string | null;
+}
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    details: Record<string, unknown> | null;
+    request_id: string | null;
+  };
+}

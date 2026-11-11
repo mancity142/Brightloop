@@ -301,5 +301,52 @@ subscriptions/invoices/pay checkout).
 
 ---
 
+## Phase 7 - React frontend: scaffold, admin portal, customer portal (2026-11-11)
+
+**Status**: complete. `tsc` strict build clean, `vitest` 12/12, production
+bundle builds (185 KB JS / 2.6 KB CSS). Browser smoke test against the live
+API passed end-to-end.
+
+**Delivered**
+- Vite + React 18 + TypeScript scaffold (`frontend/`) with strict tsconfig,
+  Vitest (jsdom) and a dev-server proxy of `/api` to the FastAPI backend so
+  the httpOnly session cookie stays same-origin.
+- `src/api/client.ts`: single fetch wrapper - same-origin credentials, JSON,
+  204 handling, and the backend error envelope parsed into a typed `ApiError`
+  (code, status, request_id) so the UI can display real messages.
+- `src/api/types.ts` + `endpoints.ts`: response types mirrored from the
+  Pydantic schemas and typed wrappers for auth, catalog, discounts, quotes,
+  subscriptions, invoices and payments.
+- Auth: `AuthProvider` context (cookie-session aware via `GET /auth/me`),
+  login/register pages, role-gated routes (`RequireRole`), role-aware nav.
+- Admin portal (admin/staff): catalog read view (products/plans/prices/taxes),
+  quotes (send/accept/decline by status), subscriptions (pause/resume/cancel),
+  invoices (list, record manual payment inline, void), discounts (read view).
+- Customer portal: my subscriptions (pause/resume/cancel, trial banner) and
+  my invoices with "Pay now" mock checkout that creates a pending payment and
+  shows the gateway reference.
+- Shared `lib/format.ts`: integer-minor-unit money formatting (2- and
+  0-decimal currencies, negatives), basis-point tax display, date and
+  enum-title helpers; money is never recomputed client-side.
+- Tests (12): money formatting rules, basis points, title case, and the API
+  client (error envelope, success parse, 204, cookie/JSON headers, generic
+  fallback for non-JSON failures).
+- Browser smoke test: seeded a product/plan/price/tax/discount/subscription/
+  quote through the live API, then verified admin login → catalog/quotes/
+  invoices (INV-000001, ₹1,178.82 = ₹999 + 18% GST, record-payment/void
+  actions) → customer login → my invoices → "Pay now" creating a pending
+  `mockpay_*` payment; zero console errors. Fixed the missing `AuthProvider`
+  wrapper the smoke test caught.
+
+**Next**: Phase 8 - finance dashboards & analytics (aggregates: MRR, revenue,
+dunning status, admin dashboard API + UI).
+
+**Known issues / notes**
+- Admin catalog/quote/subscription creation remains API-first (forms arrive
+  with Phase 8+ polish); portal pages are fully functional reads + actions.
+- Playwright E2E suite is scheduled for Phase 10.
+
+---
+
 ---
 

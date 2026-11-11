@@ -1,0 +1,104 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+
+import { useAuth } from "./auth/AuthContext";
+import { Layout } from "./components/Layout";
+import { Login } from "./pages/Login";
+import { Register } from "./pages/Register";
+import { AdminCatalog } from "./pages/admin/AdminCatalog";
+import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
+import { AdminInvoices } from "./pages/admin/AdminInvoices";
+import { AdminQuotes } from "./pages/admin/AdminQuotes";
+import { AdminSubscriptions } from "./pages/admin/AdminSubscriptions";
+import { CustomerInvoices } from "./pages/customer/CustomerInvoices";
+import { CustomerSubscriptions } from "./pages/customer/CustomerSubscriptions";
+
+function RequireRole({
+  roles,
+  children,
+}: {
+  roles: string[];
+  children: React.ReactNode;
+}) {
+  const { user, loading } = useAuth();
+  if (loading) return <p className="muted">Loading…</p>;
+  if (user === null) return <Navigate to="/login" replace />;
+  if (!roles.includes(user.role)) {
+    return <p className="error-text">You do not have access to this page.</p>;
+  }
+  return children;
+}
+
+function Home() {
+  const { user } = useAuth();
+  if (user === null) return <Navigate to="/login" replace />;
+  return <Navigate to={user.role === "customer" ? "/app/subscriptions" : "/admin/catalog"} replace />;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route path="/" element={<Home />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route
+          path="/admin/catalog"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminCatalog />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/quotes"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminQuotes />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/subscriptions"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminSubscriptions />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/invoices"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminInvoices />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/discounts"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminDiscounts />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/app/subscriptions"
+          element={
+            <RequireRole roles={["customer"]}>
+              <CustomerSubscriptions />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/app/invoices"
+          element={
+            <RequireRole roles={["customer"]}>
+              <CustomerInvoices />
+            </RequireRole>
+          }
+        />
+        <Route path="*" element={<p className="muted">Page not found.</p>} />
+      </Route>
+    </Routes>
+  );
+}

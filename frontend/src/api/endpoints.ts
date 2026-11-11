@@ -1,0 +1,66 @@
+/** Typed endpoint wrappers - one place that knows the API surface. */
+
+import { api } from "./client";
+import type {
+  CheckoutResponse,
+  Discount,
+  Invoice,
+  Payment,
+  Plan,
+  Price,
+  Product,
+  Quote,
+  Subscription,
+  TaxRate,
+  User,
+} from "./types";
+
+export const authApi = {
+  me: () => api.get<User>("/auth/me"),
+  login: (email: string, password: string) =>
+    api.post<User>("/auth/login", { email, password }),
+  logout: () => api.post<void>("/auth/logout"),
+  register: (email: string, password: string, fullName: string) =>
+    api.post<User>("/auth/register", { email, password, full_name: fullName }),
+};
+
+export const catalogApi = {
+  listProducts: () => api.get<Product[]>("/products"),
+  listPlans: (productId: string) => api.get<Plan[]>(`/products/${productId}/plans`),
+  listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
+  listTaxes: () => api.get<TaxRate[]>("/taxes"),
+};
+
+export const discountsApi = {
+  list: () => api.get<Discount[]>("/discounts"),
+};
+
+export const quotesApi = {
+  list: () => api.get<Quote[]>("/quotes"),
+  send: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/send`),
+  accept: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/accept`),
+  decline: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/decline`),
+};
+
+export const subscriptionsApi = {
+  list: () => api.get<Subscription[]>("/subscriptions"),
+  cancel: (id: string) => api.post<Subscription>(`/subscriptions/${id}/cancel`),
+  pause: (id: string) => api.post<Subscription>(`/subscriptions/${id}/pause`),
+  resume: (id: string) => api.post<Subscription>(`/subscriptions/${id}/resume`),
+};
+
+export const invoicesApi = {
+  list: () => api.get<Invoice[]>("/invoices"),
+  void: (invoiceId: string) => api.post<Invoice>(`/invoices/${invoiceId}/void`),
+  recordManualPayment: (invoiceId: string, amountMinor: number, note: string | null) =>
+    api.post<Payment>(`/invoices/${invoiceId}/payments`, {
+      amount_minor: amountMinor,
+      note,
+    }),
+};
+
+export const paymentsApi = {
+  list: () => api.get<Payment[]>("/payments"),
+  checkout: (invoiceId: string, gateway: "mock" | "razorpay" | "stripe") =>
+    api.post<CheckoutResponse>(`/invoices/${invoiceId}/pay`, { gateway }),
+};

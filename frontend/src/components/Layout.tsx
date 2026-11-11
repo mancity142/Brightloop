@@ -1,0 +1,61 @@
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
+
+import { useAuth } from "../auth/AuthContext";
+
+export function Layout() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const isStaff = user !== null && (user.role === "admin" || user.role === "staff");
+
+  const links = isStaff
+    ? [
+        { to: "/admin/catalog", label: "Catalog" },
+        { to: "/admin/quotes", label: "Quotes" },
+        { to: "/admin/subscriptions", label: "Subscriptions" },
+        { to: "/admin/invoices", label: "Invoices" },
+        { to: "/admin/discounts", label: "Discounts" },
+      ]
+    : user !== null
+      ? [
+          { to: "/app/subscriptions", label: "My subscriptions" },
+          { to: "/app/invoices", label: "My invoices" },
+        ]
+      : [];
+
+  async function onLogout() {
+    await logout();
+    navigate("/login");
+  }
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <span className="brand">Brightloop Billing</span>
+        <nav>
+          {links.map((link) => (
+            <NavLink
+              key={link.to}
+              to={link.to}
+              className={({ isActive }) => (isActive ? "active" : undefined)}
+            >
+              {link.label}
+            </NavLink>
+          ))}
+        </nav>
+        <span className="spacer" />
+        {user !== null && (
+          <span className="user-chip">
+            {user.email} ({user.role})
+            <button type="button" className="link" onClick={onLogout}>
+              Log out
+            </button>
+          </span>
+        )}
+      </header>
+      <main>
+        <Outlet />
+      </main>
+    </div>
+  );
+}

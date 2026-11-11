@@ -24,4 +24,11 @@ uv run uvicorn app.main:app --reload
 # API + OpenAPI docs: http://localhost:8000/api/docs
 ```
 
+```bash
+cd ../frontend
+npm install
+npm run dev
+# UI: http://localhost:5173 (proxies /api to the backend)
+```
+
 Full one-command demo (`docker compose up` with seeded data) lands in Phase 11.
