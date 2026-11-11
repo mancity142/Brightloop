@@ -8,6 +8,8 @@ from app.models.catalog import (  # noqa: F401
     Product,
     TaxRate,
 )
+from app.models.quotes import Quote, QuoteStatus  # noqa: F401
+from app.models.subscriptions import Subscription, SubscriptionStatus  # noqa: F401
 from app.models.user import (  # noqa: F401
     PasswordResetToken,
     User,

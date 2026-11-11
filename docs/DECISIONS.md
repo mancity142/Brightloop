@@ -192,3 +192,38 @@ subscription phase if the brief demands them; the archive model already
 provides the invariant those tables would enforce.
 
 ---
+
+## DECISIONS-013 - Customers are users (role=customer); no separate customer entity
+
+**Decision**: Quotes and subscriptions reference `customer_id -> users.id`
+where the user has role `customer`. There is no separate customers table in
+this phase.
+
+**Alternatives**: (a) a dedicated `customers` table linked 1:1 to users;
+(b) accounts/organizations with multiple members.
+
+**Reason**: The brief's portal is single-customer self-service; duplicating
+identity would force sync logic between two sources of truth. A 1:1
+`customers` table (billing profile, GSTIN, addresses) will be introduced in
+Phase 7 (portal) if profile fields beyond auth grow; the FK indirection keeps
+that migration cheap. Services enforce `role == customer` so staff accounts
+cannot be attached to subscriptions.
+
+---
+
+## DECISIONS-014 - Quotes snapshot amounts server-side; one subscription per quote
+
+**Decision**: Quote totals are computed only from the referenced price and tax
+rows (never client input) and stored as immutable snapshots. Accepting a quote
+is the only path to a quote-originated subscription; a second acceptance is a
+409 and a quote can back at most one subscription (checked in service + unique
+index to be added with invoice linkage in Phase 4 if needed).
+
+**Alternatives**: (a) accept client-supplied amounts; (b) recompute totals at
+accept time from the current catalog.
+
+**Reason**: Server-side computation is a security requirement (no amount
+spoofing) and recompute-at-accept would silently change accepted offers when
+catalog prices move. Snapshots make every quote a stable commercial document.
+
+---

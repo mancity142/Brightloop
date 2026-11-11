@@ -1,0 +1,97 @@
+"""Database access for quotes and subscriptions."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, cast
+
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.orm import Session
+
+from app.models.quotes import Quote, QuoteStatus
+from app.models.subscriptions import Subscription, SubscriptionStatus
+
+
+class QuoteRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, **fields: object) -> Quote:
+        quote = Quote(**fields)
+        self._session.add(quote)
+        self._session.flush()
+        return quote
+
+    def get(self, quote_id: uuid.UUID) -> Quote | None:
+        return self._session.get(Quote, quote_id)
+
+    def list_for(self, *, customer_id: uuid.UUID | None, status: QuoteStatus | None,
+                 limit: int, offset: int) -> list[Quote]:
+        stmt = select(Quote).order_by(Quote.created_at.desc())
+        if customer_id is not None:
+            stmt = stmt.where(Quote.customer_id == customer_id)
+        if status is not None:
+            stmt = stmt.where(Quote.status == status)
+        return list(self._session.scalars(stmt.limit(limit).offset(offset)))
+
+
+class SubscriptionRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create(self, **fields: object) -> Subscription:
+        subscription = Subscription(**fields)
+        self._session.add(subscription)
+        self._session.flush()
+        return subscription
+
+    def get(self, subscription_id: uuid.UUID) -> Subscription | None:
+        return self._session.get(Subscription, subscription_id)
+
+    def get_by_quote(self, quote_id: uuid.UUID) -> Subscription | None:
+        return self._session.scalar(
+            select(Subscription).where(Subscription.quote_id == quote_id)
+        )
+
+    def list_for(self, *, customer_id: uuid.UUID | None,
+                 status: SubscriptionStatus | None, limit: int, offset: int
+                 ) -> list[Subscription]:
+        stmt = select(Subscription).order_by(Subscription.created_at.desc())
+        if customer_id is not None:
+            stmt = stmt.where(Subscription.customer_id == customer_id)
+        if status is not None:
+            stmt = stmt.where(Subscription.status == status)
+        return list(self._session.scalars(stmt.limit(limit).offset(offset)))
+
+    def count_active(self) -> int:
+        value = self._session.scalar(
+            select(func.count()).select_from(Subscription).where(
+                Subscription.status.in_(
+                    [SubscriptionStatus.active, SubscriptionStatus.trialing,
+                     SubscriptionStatus.past_due]
+                )
+            )
+        )
+        return int(value) if value is not None else 0
+
+    def expire_finished_trials(self, now: datetime) -> int:
+        """Move trialing subscriptions whose trial ended to ``active``.
+
+        The billing engine (Phase 4) uses this when the first invoice is
+        issued; kept here so the transition rule lives with the data.
+        """
+        result = cast(
+            "CursorResult[Any]",
+            self._session.execute(
+                update(Subscription)
+                .where(
+                    Subscription.status == SubscriptionStatus.trialing,
+                    Subscription.trial_ends_at.isnot(None),
+                    Subscription.trial_ends_at <= now,
+                )
+                .values(status=SubscriptionStatus.active)
+            ),
+        )
+        return int(result.rowcount or 0)

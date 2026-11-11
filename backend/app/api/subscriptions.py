@@ -1,0 +1,92 @@
+"""Subscription routes: create (staff), list/get, cancel/pause/resume."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, require_roles
+from app.core.db import get_db
+from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.models.user import User, UserRole
+from app.schemas.billing import CancelRequest, SubscriptionCreate, SubscriptionOut
+from app.services.subscription_service import SubscriptionService
+
+router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
+
+_write_staff = Depends(require_roles(UserRole.admin, UserRole.staff))
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=SubscriptionOut)
+def create_subscription(
+    payload: SubscriptionCreate,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> Subscription:
+    return SubscriptionService(session).create_direct(
+        actor=actor,
+        customer_id=payload.customer_id,
+        plan_id=payload.plan_id,
+        price_id=payload.price_id,
+        quantity=payload.quantity,
+    )
+
+
+@router.get("", response_model=list[SubscriptionOut])
+def list_subscriptions(
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+    customer_id: uuid.UUID | None = None,
+    subscription_status: Annotated[SubscriptionStatus | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[Subscription]:
+    return SubscriptionService(session).list_subscriptions(
+        actor=actor,
+        customer_id=customer_id,
+        status=subscription_status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{subscription_id}", response_model=SubscriptionOut)
+def get_subscription(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> Subscription:
+    return SubscriptionService(session).get_subscription(subscription_id, actor=actor)
+
+
+@router.post("/{subscription_id}/cancel", response_model=SubscriptionOut)
+def cancel_subscription(
+    subscription_id: uuid.UUID,
+    payload: CancelRequest,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> Subscription:
+    return SubscriptionService(session).cancel(
+        subscription_id, actor=actor, reason=payload.reason
+    )
+
+
+@router.post("/{subscription_id}/pause", response_model=SubscriptionOut)
+def pause_subscription(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> Subscription:
+    return SubscriptionService(session).pause(subscription_id, actor=actor)
+
+
+@router.post("/{subscription_id}/resume", response_model=SubscriptionOut)
+def resume_subscription(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> Subscription:
+    return SubscriptionService(session).resume(subscription_id, actor=actor)

@@ -130,5 +130,47 @@ quote acceptance → creates customer subscription; state machine groundwork.
 
 ---
 
+## Phase 3 - Quotes, subscriptions and the lifecycle state machine (2026-11-11)
+
+**Status**: complete. `ruff` clean, `mypy app` clean (40 files), `pytest` 72/72.
+
+**Delivered**
+- Migration `0004_quotes_subs`: `quotes` (customer/created-by refs, plan+price
+  refs, quantity, server-side integer snapshots of unit/subtotal/discount/tax/
+  total, draft→sent→accepted/declined/expired status, expires_at,
+  accepted_at) and `subscriptions` (customer, plan, price, quote ref,
+  currency+unit snapshot, trialing/active/past_due/paused/canceled/expired
+  status, trial_ends_at, current_period_start/end, canceled_at/reason).
+- `app/core/state_machine.py`: generic transition validator with explicit
+  `ALLOWED_*_TRANSITIONS` maps for subscriptions and quotes; illegal moves are
+  422 `unprocessable` with from/to details. Canceled/expired are terminal.
+- `app/core/periods.py`: calendar-accurate `add_interval` (month/year clamping,
+  e.g. Jan 31 + 1 month stays in February; Feb 29 falls back to Feb 28).
+- Endpoints: `POST/GET /quotes`, `GET /quotes/{id}`, `POST /quotes/{id}/send |
+  decline | accept`, `POST /subscriptions` (staff direct-create),
+  `GET /subscriptions`, `GET /subscriptions/{id}`,
+  `POST /subscriptions/{id}/cancel | pause | resume`.
+- Quote flow: totals computed server-side from price + tax (DECISIONS-014);
+  accept requires sent status + unexpired; accepting creates the subscription
+  in the same transaction with period set from the plan interval (trialing
+  when plan.trial_days > 0, else active). Customers see only their own
+  quotes/subscriptions and cannot send quotes or direct-create subscriptions.
+- Tests `tests/test_quotes_subscriptions.py` (21): total math (2 x 999.00 +
+  18% = 2357.64 INR), zero-tax quotes, non-customer rejection, price/plan
+  mismatch 404, draft-plan 400, draft→accept 422, accept→subscription
+  snapshots, double-accept 409, declined/expired quotes, single subscription
+  per quote, customer-scoped listing, cancel terminality, pause/resume,
+  active↔past_due legality (Phase 4 groundwork), month clamping.
+
+**Next**: Phase 4 - billing engine: invoices, invoice line items, proration
+for quantity changes, APScheduler worker for trial end / renewal runs.
+
+**Known issues / notes**
+- Quote→subscription uniqueness is enforced in the service layer; a DB unique
+  constraint on `subscriptions.quote_id` will be added with Phase 4's
+  invoice/finalization work.
+
+---
+
 ---
 

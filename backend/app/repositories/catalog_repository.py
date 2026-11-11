@@ -54,6 +54,9 @@ class CatalogRepository:
 
     # -- Prices -----------------------------------------------------------
 
+    def get_price(self, price_id: uuid.UUID) -> Price | None:
+        return self._session.get(Price, price_id)
+
     def get_active_price(self, plan_id: uuid.UUID, currency: str) -> Price | None:
         return self._session.scalar(
             select(Price).where(
