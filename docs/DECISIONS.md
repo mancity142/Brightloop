@@ -329,3 +329,31 @@ charge) is the honesty rule applied to money movement: nothing in this phase
 represents itself as a real charge.
 
 ---
+
+## DECISIONS-020 - Phase 9 performance: SQL aggregates, composite indexes, deterministic seed
+
+**Decision**: (1) The analytics snapshot runs as SQL `GROUP BY` aggregates
+instead of loading ORM rows; the per-subscription monthly amount is computed
+in SQL with `floor((amount*bp + 5000) / 10000)`, exactly mirroring
+`core.money.round_half_up`, and rounding stays *per subscription* (sum of
+rounded rows) so figures match the previous implementation exactly.
+(2) Migration `0008_performance_indexes` adds composite/partial indexes for
+the hot paths: customer-scoped list+sort (invoices, subscriptions, quotes),
+partial open-invoice due-date index (past-due scan, analytics overdue),
+payment revenue window (`status, succeeded_at`), and the renewal scan
+(`current_period_end` partial on active). (3) `app/scripts/seed.py` builds a
+deterministic ~94k-row dataset from a seeded RNG (counts/shapes identical
+for the same parameters; UUIDs/timestamps differ); a subscription is
+`past_due` only when its *latest non-void* invoice is open and overdue,
+mirroring the billing engine. (4) `app/scripts/benchmark.py` prints measured
+medians only.
+
+**Alternatives**: (a) keep ORM-loading analytics (fails at scale); (b)
+round-the-sum MRR (silently changes figures vs Phase 8); (c) random seed
+data (unreproducible benchmarks).
+
+**Reason**: Benchmarks must be attributable and repeatable; money semantics
+may not drift as an implementation side effect. Indexes were chosen from the
+actual query shapes in services, not speculatively.
+
+---

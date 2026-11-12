@@ -1,0 +1,6 @@
+# Generated data and models
+data/*.csv
+data/metrics.json
+models/
+.venv/
+__pycache__/

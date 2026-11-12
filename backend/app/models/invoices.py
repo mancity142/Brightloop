@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +36,13 @@ class Invoice(Base):
     __tablename__ = "invoices"
     __table_args__ = (
         Index("ix_invoices_subscription_status", "subscription_id", "status"),
+        # Phase 9 (DECISIONS-020): hot-path indexes for 100k-row workloads.
+        Index("ix_invoices_customer_issued", "customer_id", "issued_at"),
+        Index(
+            "ix_invoices_open_due",
+            "due_date",
+            postgresql_where=text("status = 'open'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

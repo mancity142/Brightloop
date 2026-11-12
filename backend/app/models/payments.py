@@ -41,6 +41,7 @@ class Payment(Base):
             unique=True,
             postgresql_where=None,
         ),
+        Index("ix_payments_status_succeeded", "status", "succeeded_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

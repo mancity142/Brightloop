@@ -379,8 +379,9 @@ dunning status, admin dashboard API + UI).
   the earlier run because Docker Desktop had shut down; restarted containers
   and re-ran).
 
-**Next**: Phase 9 - 100k-row seed script + performance work (indexes,
-query plans) + `ml/` scaffolding per the master prompt.
+**Next**: Phase 10 - E2E tests (Playwright) + docs polish; Phase 11 -
+containers/deploy (Redis-backed rate limiter swap, compose worker service),
+then the Stage A report.
 
 **Known issues / notes**
 - MRR normalisation uses fixed ratios (30-day month, 4-week month, 12-month
@@ -389,6 +390,75 @@ query plans) + `ml/` scaffolding per the master prompt.
   reporting is out of scope for now.
 - Dashboard is read-only; no date-range pickers or exports yet (Phase 10+
   polish if time permits).
+
+---
+
+## 2026-11-12 - Phase 9: 100k-row seed, performance work, ML scaffolding
+
+**Status**: Complete. Committed as Phase 9. Full backend suite 133 passed
+(125 prior + 8 new), ruff + mypy clean, frontend untouched this phase.
+
+**Done**
+- Migration `0008_performance_indexes` (+ mirrored model `__table_args__`):
+  `ix_invoices_customer_issued`, partial `ix_invoices_open_due`
+  (`WHERE status='open'`), `ix_payments_status_succeeded`,
+  `ix_subscriptions_customer_created`, partial
+  `ix_subscriptions_active_period_end`, `ix_quotes_customer_created`.
+  Chosen from the actual query shapes in the service layer; applied to the
+  dev DB via `alembic upgrade head`.
+- Analytics snapshot rewritten from load-every-row ORM loops to SQL
+  `GROUP BY` aggregates. Rounding semantics preserved exactly: the monthly
+  amount is rounded *per subscription* in SQL
+  (`floor((amount*bp + 5000) / 10000)` = same integer half-up formula as
+  `core.money.round_half_up`), never round-the-sum. Same response shape;
+  all 6 Phase 8 tests pass unchanged.
+- `app/scripts/seed.py`: deterministic bulk seed sized from one `--rows`
+  budget (default 100k). Same parameters -> same counts/shapes (seeded RNG);
+  UUIDs/timestamps differ. Refuses production env and non-empty DBs without
+  `--wipe`; inserts exactly what it prints. Past-due rule mirrors the
+  billing engine: a subscription is `past_due` only when its latest
+  non-void invoice is open and overdue. Dev DB seeded: 2,002 users,
+  2,000 subscriptions, 8,000 quotes, 29,332 invoices, 29,332 line items,
+  22,907 payments = 93,582 rows in ~9.5 min.
+- `app/scripts/benchmark.py`: measured medians (7 runs, 1 warm-up) on the
+  seeded volume - local Dockerized Postgres 16:
+  | query | median ms |
+  | --- | --- |
+  | invoice list page (limit 50) | 7.0 |
+  | customer-filtered invoice list | 2.2 |
+  | analytics snapshot | 7.1 |
+  | overdue open-invoice scan | 2.7 |
+  | renewal scan | 1.2 |
+  | payments for one invoice | 1.1 |
+  | invoices for one subscription | 1.2 |
+  These are the only performance numbers the project claims.
+- `ml/` scaffolding (own uv project, not wired into the product):
+  `export_features.py` (per-subscription behavioral features from the DB,
+  integer money, proxy churn label = canceled/expired) and
+  `train_churn.py` (logistic-regression baseline, class_weight=balanced).
+  Measured run on the seeded data: 2,000 subscriptions / 344 churned;
+  accuracy 0.502, churn precision 0.188, recall 0.570, F1 0.282,
+  ROC AUC 0.553. Weak numbers are reported honestly: the baseline proves
+  the pipeline on *simulator* data, it is not a production model, and no
+  model output reaches the API or users.
+- Tests (8 in `tests/test_seed_and_perf.py`): seed counts match the DB and
+  the returned summary; amount invariants (`total = subtotal - discount +
+  tax`, succeeded payments pay in full, no double application); status
+  consistency (past_due <-> latest open overdue invoice; void invoices
+  carry no payments); determinism of composition; all six performance
+  indexes exist; CLI guards (refuses production env, refuses test DB
+  without `--yes`).
+
+**Next**: Phase 10 - Playwright E2E suite + docs polish.
+
+**Known issues / notes**
+- Seed run takes ~9.5 min (row-by-row executemany via SQLAlchemy Core);
+  acceptable for a one-time dev seed, could use COPY later if needed.
+- Seed lands ~93.6k rows at the default mix (payment rate estimate slightly
+  optimistic); pass `--rows 110000` if a strict 100k+ is wanted.
+- The churn label is a proxy (paused subs may return); documented in
+  `ml/README.md`. Metrics live in `data/metrics.json` (gitignored),
+  regenerated per run.
 
 ---
 

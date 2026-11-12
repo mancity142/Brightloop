@@ -1,0 +1,12 @@
+[project]
+name = "brightloop-ml"
+version = "0.1.0"
+description = "Experimental ML scaffolding for Brightloop Billing (Phase 9)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "psycopg[binary]>=3.2",
+    "scikit-learn>=1.6",
+]
+
+[tool.uv]
+package = false

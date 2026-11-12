@@ -4,23 +4,67 @@ All figures are integer minor units grouped by currency (never mixed), and
 every number is derived from committed rows only - no estimates. MRR
 normalizes subscription amounts to monthly (weeks x4, years /12, days x30)
 and counts only subscriptions that currently generate invoices (active,
-past_due, trialing-with-impending-conversion is out until conversion).
+past_due).
+
+Phase 9 (DECISIONS-020): the snapshot runs as SQL aggregates so it stays
+fast on 100k-row databases. Rounding semantics are unchanged: the monthly
+amount is rounded per subscription (sum of rounded rows, never
+round-the-sum) using the same integer half-up formula as
+``core.money.round_half_up`` - Postgres integer division truncates toward
+zero, which is identical for the non-negative values used here.
 """
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    case,
+    func,
+    literal,
+    select,
+    type_coerce,
+)
 from sqlalchemy.orm import Session
 
-from app.core.money import round_half_up
-from app.models.catalog import Plan
+from app.models.catalog import IntervalUnit, Plan
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
+
+# Monthly normalization factors (basis points), shared by the Python helper
+# and the SQL expression below so they can never drift apart.
+_DAY_TO_MONTH_BP = 3000  # x30
+_YEAR_TO_MONTH_BP = 833  # /12
+_WEEK_TO_MONTH = 4
+
+_MONTHLY_DIVISOR = literal(10_000, type_=BigInteger)
+
+
+def _monthly_amount_expr() -> ColumnElement[int]:
+    """Per-subscription monthly amount, rounded exactly like the Python helper.
+
+    ``round_half_up(v, bp) == (v * bp + 5000) // 10000``; Postgres ``/`` on
+    integers truncates, which matches ``//`` for non-negative values.
+    The result is coerced to BigInteger so SUM returns Python ints.
+    """
+    amount = Subscription.unit_amount_minor * Subscription.quantity
+    day_monthly = func.floor(
+        (amount * _DAY_TO_MONTH_BP + 5_000) / _MONTHLY_DIVISOR
+    )
+    year_monthly = func.floor(
+        (amount * _YEAR_TO_MONTH_BP + 5_000) / _MONTHLY_DIVISOR
+    )
+    expr = case(
+        (Plan.interval_unit == IntervalUnit.day, day_monthly),
+        (Plan.interval_unit == IntervalUnit.year, year_monthly),
+        (Plan.interval_unit == IntervalUnit.week, amount * _WEEK_TO_MONTH),
+        else_=amount,
+    )
+    return type_coerce(expr, BigInteger)
 
 
 @dataclass
@@ -35,17 +79,18 @@ class CurrencyTotals:
         return {"currency": self.currency, "amount_minor": self.minor}
 
 
-def _normalize_to_month(amount_minor: int, unit: str, count: int) -> int:
-    if count <= 0:
-        return amount_minor
-    per_period = amount_minor
+def normalize_to_month(amount_minor: int, unit: str) -> int:
+    """Normalize one subscription's amount to monthly (Python-side helper).
+
+    Kept for non-SQL callers and tests; mirrors ``_monthly_amount_expr``.
+    """
     if unit == "day":
-        per_period = round_half_up(amount_minor, 3000)  # x30
-    elif unit == "week":
-        per_period = amount_minor * 4
-    elif unit == "year":
-        per_period = round_half_up(amount_minor, 833)  # /12
-    return per_period * count
+        return (amount_minor * _DAY_TO_MONTH_BP + 5_000) // 10_000
+    if unit == "week":
+        return amount_minor * _WEEK_TO_MONTH
+    if unit == "year":
+        return (amount_minor * _YEAR_TO_MONTH_BP + 5_000) // 10_000
+    return amount_minor
 
 
 class AnalyticsService:
@@ -59,57 +104,55 @@ class AnalyticsService:
         )
 
         mrr: dict[str, CurrencyTotals] = {}
-        subscriptions = self._session.scalars(select(Subscription)).all()
-        plans: dict[uuid.UUID, Plan] = {
-            plan.id: plan
-            for plan in self._session.scalars(select(Plan)).all()
-        }
         status_counts: dict[str, int] = {}
-        for sub in subscriptions:
-            status_counts[sub.status.value] = (
-                status_counts.get(sub.status.value, 0) + 1
+        sub_rows = self._session.execute(
+            select(
+                Subscription.currency,
+                Subscription.status,
+                func.count(),
+                func.sum(_monthly_amount_expr()),
             )
-            if sub.status in (
+            .join(Plan, Subscription.plan_id == Plan.id, isouter=True)
+            .group_by(Subscription.currency, Subscription.status)
+        ).all()
+        for currency, status, count, monthly_sum in sub_rows:
+            status_counts[status.value] = (
+                status_counts.get(status.value, 0) + int(count)
+            )
+            if status in (
                 SubscriptionStatus.active,
                 SubscriptionStatus.past_due,
             ):
-                plan = plans.get(sub.plan_id)
-                interval_unit = (
-                    plan.interval_unit.value if plan is not None else "month"
-                )
-                mrr_amount = _normalize_to_month(
-                    sub.unit_amount_minor, interval_unit, 1
-                )
-                bucket = mrr.setdefault(
-                    sub.currency, CurrencyTotals(sub.currency)
-                )
-                bucket.add(mrr_amount * sub.quantity)
-
+                bucket = mrr.setdefault(currency, CurrencyTotals(currency))
+                bucket.add(int(monthly_sum or 0))
         revenue: dict[str, CurrencyTotals] = {}
-        payments = self._session.scalars(
-            select(Payment).where(
+        revenue_rows = self._session.execute(
+            select(Payment.currency, func.sum(Payment.amount_minor))
+            .where(
                 Payment.status == PaymentStatus.succeeded,
                 Payment.succeeded_at >= month_start,
             )
+            .group_by(Payment.currency)
         ).all()
-        for payment in payments:
-            bucket = revenue.setdefault(
-                payment.currency, CurrencyTotals(payment.currency)
-            )
-            bucket.add(payment.amount_minor)
+        for currency, amount_sum in revenue_rows:
+            bucket = revenue.setdefault(currency, CurrencyTotals(currency))
+            bucket.add(int(amount_sum or 0))
 
         receivables: dict[str, CurrencyTotals] = {}
         overdue_count = 0
-        open_invoices = self._session.scalars(
-            select(Invoice).where(Invoice.status == InvoiceStatus.open)
-        ).all()
-        for invoice in open_invoices:
-            bucket = receivables.setdefault(
-                invoice.currency, CurrencyTotals(invoice.currency)
+        open_rows = self._session.execute(
+            select(
+                Invoice.currency,
+                func.sum(Invoice.total_minor - Invoice.amount_paid_minor),
+                func.count().filter(Invoice.due_date < now),
             )
-            bucket.add(invoice.total_minor - invoice.amount_paid_minor)
-            if invoice.due_date < now:
-                overdue_count += 1
+            .where(Invoice.status == InvoiceStatus.open)
+            .group_by(Invoice.currency)
+        ).all()
+        for currency, remaining_sum, overdue in open_rows:
+            bucket = receivables.setdefault(currency, CurrencyTotals(currency))
+            bucket.add(int(remaining_sum or 0))
+            overdue_count += overdue or 0
 
         return {
             "as_of": now.isoformat(),
