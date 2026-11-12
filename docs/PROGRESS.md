@@ -348,5 +348,49 @@ dunning status, admin dashboard API + UI).
 
 ---
 
+## 2026-11-12 - Phase 8: finance dashboards & analytics (MRR, revenue, receivables, admin dashboard)
+
+**Done**
+- `app/services/analytics_service.py`: a single `AnalyticsService.snapshot()`
+  computes, per currency (money always integer minor units, currencies never
+  mixed): active/past_due subscription counts, MRR, revenue this calendar
+  month, open receivables and overdue invoice count. MRR normalises each
+  price to monthly using exact basis-point helpers (day x100/3000, week
+  x100/4000, year x833/1000) and counts only active/past_due subscriptions;
+  revenue = sum of `succeeded` payments in the current calendar month;
+  receivables = remaining due on open invoices; overdue = open invoices with
+  `due_date < now`. No estimates are invented - every figure is derived from
+  committed data.
+- Explicit plan-id -> Plan map loaded once per snapshot to avoid N+1 queries
+  (no ORM relationship added to `Subscription`).
+- `app/api/analytics.py`: `GET /api/v1/admin/analytics` (staff+admin RBAC via
+  `require_roles`), returns the snapshot as a versioned response schema.
+- Frontend `AdminDashboard.tsx` at `/admin`: default landing page for admins
+  with "Dashboard" nav link; per-currency stat cards (subscriptions,
+  monthly recurring revenue, revenue this month, receivables, overdue count)
+  using the shared money formatter, plus quick links to catalog/invoices.
+  Analytics fetched via the typed API layer; loading and error states shown.
+- Tests: 6 backend tests (`tests/test_analytics.py`) covering empty-state
+  snapshot, MRR normalisation across billing periods, currency grouping,
+  revenue-by-month windowing, receivables/overdue and RBAC (403 for
+  customers). Frontend vitest suite extended to 12/12 with the dashboard
+  route; production build clean (188.66 kB JS).
+- Full backend suite verified green with DB up: 125 passed (was skipped in
+  the earlier run because Docker Desktop had shut down; restarted containers
+  and re-ran).
+
+**Next**: Phase 9 - 100k-row seed script + performance work (indexes,
+query plans) + `ml/` scaffolding per the master prompt.
+
+**Known issues / notes**
+- MRR normalisation uses fixed ratios (30-day month, 4-week month, 12-month
+  year); acceptable for a finance view, documented rather than hidden.
+- Revenue window is the server's calendar month (UTC); timezone-localised
+  reporting is out of scope for now.
+- Dashboard is read-only; no date-range pickers or exports yet (Phase 10+
+  polish if time permits).
+
+---
+
 ---
 

@@ -10,6 +10,7 @@ export function Layout() {
 
   const links = isStaff
     ? [
+        { to: "/admin", label: "Dashboard" },
         { to: "/admin/catalog", label: "Catalog" },
         { to: "/admin/quotes", label: "Quotes" },
         { to: "/admin/subscriptions", label: "Subscriptions" },

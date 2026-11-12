@@ -18,7 +18,7 @@ export function Login() {
     setError(null);
     try {
       const user = await login(email, password);
-      navigate(user.role === "customer" ? "/app/subscriptions" : "/admin/catalog");
+      navigate(user.role === "customer" ? "/app/subscriptions" : "/admin");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Login failed.");
     } finally {

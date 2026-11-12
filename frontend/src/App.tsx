@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
 import { AdminCatalog } from "./pages/admin/AdminCatalog";
+import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
 import { AdminInvoices } from "./pages/admin/AdminInvoices";
 import { AdminQuotes } from "./pages/admin/AdminQuotes";
@@ -31,7 +32,7 @@ function RequireRole({
 function Home() {
   const { user } = useAuth();
   if (user === null) return <Navigate to="/login" replace />;
-  return <Navigate to={user.role === "customer" ? "/app/subscriptions" : "/admin/catalog"} replace />;
+  return <Navigate to={user.role === "customer" ? "/app/subscriptions" : "/admin"} replace />;
 }
 
 export default function App() {
@@ -41,6 +42,14 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route
+          path="/admin"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminDashboard />
+            </RequireRole>
+          }
+        />
         <Route
           path="/admin/catalog"
           element={
