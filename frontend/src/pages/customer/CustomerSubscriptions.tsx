@@ -32,7 +32,17 @@ export function CustomerSubscriptions() {
     }
   }
 
-  if (subs === null) return <p className="muted">Loading your subscriptions…</p>;
+  if (subs === null) {
+    // A failed first fetch must surface as an error, not spin forever.
+    if (error !== null) {
+      return (
+        <Section title="My subscriptions">
+          <ErrorNote message={error} />
+        </Section>
+      );
+    }
+    return <p className="muted">Loading your subscriptions…</p>;
+  }
 
   return (
     <Section title="My subscriptions">
@@ -67,24 +77,14 @@ export function CustomerSubscriptions() {
               </td>
               <td>
                 {sub.status === "active" && (
-                  <>
-                    <button type="button" onClick={() => act(sub, "pause")}>
-                      Pause
-                    </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
-                    </button>
-                  </>
+                  <button type="button" onClick={() => act(sub, "cancel")}>
+                    Cancel
+                  </button>
                 )}
                 {sub.status === "paused" && (
-                  <>
-                    <button type="button" onClick={() => act(sub, "resume")}>
-                      Resume
-                    </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
-                    </button>
-                  </>
+                  <button type="button" onClick={() => act(sub, "cancel")}>
+                    Cancel
+                  </button>
                 )}
                 {sub.status === "trialing" && (
                   <span className="muted">Trial ends {formatDate(sub.trial_ends_at)}</span>

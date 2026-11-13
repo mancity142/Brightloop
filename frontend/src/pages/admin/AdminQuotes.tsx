@@ -32,7 +32,16 @@ export function AdminQuotes() {
     }
   }
 
-  if (quotes === null) return <p className="muted">Loading quotes…</p>;
+  if (quotes === null) {
+    if (error !== null) {
+      return (
+        <Section title="Quotes">
+          <ErrorNote message={error} />
+        </Section>
+      );
+    }
+    return <p className="muted">Loading quotes…</p>;
+  }
 
   return (
     <Section title="Quotes">

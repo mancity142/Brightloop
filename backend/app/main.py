@@ -26,7 +26,7 @@ from app.api import (
     taxes,
     webhooks,
 )
-from app.api.middleware import RequestContextMiddleware
+from app.api.middleware import DbTransactionMiddleware, RequestContextMiddleware
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_engine
 from app.core.errors import register_error_handlers
@@ -61,6 +61,10 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "X-Request-ID", "Idempotency-Key"],
         expose_headers=["X-Request-ID"],
     )
+    # Transaction commits must happen before responses are delivered
+    # (DECISIONS-021); the request-context middleware stays outermost so the
+    # access log also covers commit time.
+    app.add_middleware(DbTransactionMiddleware)
     app.add_middleware(RequestContextMiddleware)
 
     register_error_handlers(app)

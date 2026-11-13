@@ -32,7 +32,16 @@ export function AdminSubscriptions() {
     }
   }
 
-  if (subs === null) return <p className="muted">Loading subscriptions…</p>;
+  if (subs === null) {
+    if (error !== null) {
+      return (
+        <Section title="Subscriptions">
+          <ErrorNote message={error} />
+        </Section>
+      );
+    }
+    return <p className="muted">Loading subscriptions…</p>;
+  }
 
   return (
     <Section title="Subscriptions">

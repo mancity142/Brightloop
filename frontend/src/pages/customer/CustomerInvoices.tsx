@@ -44,7 +44,16 @@ export function CustomerInvoices() {
     }
   }
 
-  if (invoices === null) return <p className="muted">Loading your invoices…</p>;
+  if (invoices === null) {
+    if (error !== null) {
+      return (
+        <Section title="My invoices">
+          <ErrorNote message={error} />
+        </Section>
+      );
+    }
+    return <p className="muted">Loading your invoices…</p>;
+  }
 
   return (
     <Section title="My invoices">

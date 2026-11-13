@@ -54,7 +54,19 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI dependency yielding a request-scoped session."""
+    """FastAPI dependency yielding the request-scoped session.
+
+    The transaction is owned by ``DbTransactionMiddleware`` (commit before
+    the response is delivered); this dependency only supplies the session.
+    If no middleware-owned session exists (non-HTTP usage), it falls back to
+    owning one itself.
+    """
+    from app.api.middleware import get_request_session
+
+    session = get_request_session()
+    if session is not None:
+        yield session
+        return
     session = get_session_factory()()
     try:
         yield session

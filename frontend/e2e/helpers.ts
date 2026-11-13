@@ -1,0 +1,180 @@
+import { createHmac, randomBytes } from "node:crypto";
+
+import { expect, type APIRequestContext } from "@playwright/test";
+
+export const API = "http://localhost:8000/api/v1";
+export const WEBHOOK_URL = "http://localhost:8000/webhooks/mock";
+export const PASSWORD = "Str0ng!Pass";
+
+// Webhook secret used by the dev/test backend (see backend .env.example).
+const DEV_WEBHOOK_SECRET = "dev-only-webhook-secret-0123456789abcdef";
+
+// Admin account the dev/seed database is expected to provide
+// (overridable; see docs/E2E.md).
+export const ADMIN_EMAIL =
+  process.env.E2E_ADMIN_EMAIL ?? "seed-admin@example.com";
+
+/** Unique-per-run suffix so reruns never collide on unique columns. */
+export function runId(): string {
+  return randomBytes(4).toString("hex");
+}
+
+/** Login through the API; cookies land on the request context. */
+export async function apiLogin(
+  request: APIRequestContext,
+  email: string,
+  password: string = PASSWORD,
+): Promise<void> {
+  const resp = await request.post(`${API}/auth/login`, {
+    data: { email, password },
+  });
+  expect(resp.status(), `login failed for ${email}: ${await resp.text()}`).toBe(200);
+}
+
+export async function registerCustomer(
+  request: APIRequestContext,
+  email: string,
+): Promise<void> {
+  const resp = await request.post(`${API}/auth/register`, {
+    data: { email, password: PASSWORD, full_name: "E2E Customer" },
+  });
+  expect(
+    resp.status(),
+    `register failed for ${email}: ${await resp.text()}`,
+  ).toBe(201);
+}
+
+/** Create a customer account as admin; returns the user id. */
+export async function createCustomer(
+  request: APIRequestContext,
+  email: string,
+): Promise<string> {
+  const resp = await request.post(`${API}/admin/users`, {
+    data: { email, password: PASSWORD, full_name: "E2E Customer", role: "customer" },
+  });
+  const user = (await resp.json()) as { id?: string };
+  expect(resp.status(), await resp.text()).toBe(201);
+  if (!user.id) throw new Error("user creation returned no id");
+  return user.id;
+}
+
+export interface CatalogRef {
+  product_id: string;
+  plan_id: string;
+  price_id: string;
+}
+
+/** Create a minimal active catalog entry (INR monthly price). */
+export async function ensureCatalog(
+  request: APIRequestContext,
+  tag: string,
+): Promise<CatalogRef> {
+  const product = (await (
+    await request.post(`${API}/products`, { data: { name: `E2E Suite ${tag}` } })
+  ).json()) as { id: string };
+  const plan = (await (
+    await request.post(`${API}/products/${product.id}/plans`, {
+      data: { name: `E2E Pro ${tag}`, interval_unit: "month", interval_count: 1 },
+    })
+  ).json()) as { id: string };
+  const activate = await request.patch(`${API}/plans/${plan.id}`, {
+    data: { status: "active" },
+  });
+  expect(activate.status(), await activate.text()).toBe(200);
+  const price = (await (
+    await request.post(`${API}/plans/${plan.id}/prices`, {
+      data: { currency: "INR", unit_amount_minor: 99_900 },
+    })
+  ).json()) as { id: string };
+  return { product_id: product.id, plan_id: plan.id, price_id: price.id };
+}
+
+export interface SubscriptionRef {
+  subscription_id: string;
+  invoice_id: string;
+  invoice_number: string;
+  invoice_total: number;
+}
+
+/** Create a subscription; the billing engine issues invoice #1 (prepaid). */
+export async function createSubscription(
+  request: APIRequestContext,
+  customer_id: string,
+  catalog: CatalogRef,
+): Promise<SubscriptionRef> {
+  const resp = await request.post(`${API}/subscriptions`, {
+    data: {
+      customer_id,
+      plan_id: catalog.plan_id,
+      price_id: catalog.price_id,
+      quantity: 1,
+    },
+  });
+  const sub = (await resp.json()) as { id: string };
+  expect(resp.status(), await resp.text()).toBe(201);
+  const invoices = (await (
+    await request.get(`${API}/invoices`, {
+      params: { subscription_id: sub.id },
+    })
+  ).json()) as Array<{
+    id: string;
+    number: string;
+    total_minor: number;
+    status: string;
+  }>;
+  expect(invoices.length).toBeGreaterThanOrEqual(1);
+  const invoice = invoices[0];
+  return {
+    subscription_id: sub.id,
+    invoice_id: invoice.id,
+    invoice_number: invoice.number,
+    invoice_total: invoice.total_minor,
+  };
+}
+
+export interface QuoteRef {
+  quote_id: string;
+  total_minor: number;
+}
+
+/** Create a draft quote for a customer (admin session required). */
+export async function createQuote(
+  request: APIRequestContext,
+  customer_id: string,
+  catalog: CatalogRef,
+): Promise<QuoteRef> {
+  const resp = await request.post(`${API}/quotes`, {
+    data: {
+      customer_id,
+      plan_id: catalog.plan_id,
+      price_id: catalog.price_id,
+      quantity: 2,
+    },
+  });
+  const quote = (await resp.json()) as { id: string; total_minor: number };
+  expect(resp.status(), await resp.text()).toBe(201);
+  return { quote_id: quote.id, total_minor: quote.total_minor };
+}
+
+/** HMAC-SHA256 hex of the raw body, as the backend verifies it. */
+export function sign(body: string): string {
+  return createHmac("sha256", DEV_WEBHOOK_SECRET).update(body).digest("hex");
+}
+
+/** Complete a pending mock payment through the signed webhook. */
+export async function completeMockPayment(
+  request: APIRequestContext,
+  gatewayPaymentId: string,
+  amountMinor: number,
+): Promise<void> {
+  const body = JSON.stringify({
+    gateway_payment_id: gatewayPaymentId,
+    amount_minor: amountMinor,
+    status: "succeeded",
+  });
+  const resp = await request.post(WEBHOOK_URL, {
+    headers: { "X-Signature": sign(body), "Content-Type": "application/json" },
+    data: body,
+  });
+  expect(resp.status(), await resp.text()).toBe(200);
+}

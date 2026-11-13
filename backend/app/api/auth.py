@@ -41,11 +41,31 @@ def _client_ip(request: Request) -> str:
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=UserOut)
 def register(
-    payload: RegisterRequest, session: Session = Depends(get_db)
+    payload: RegisterRequest,
+    response: Response,
+    session: Session = Depends(get_db),
 ) -> User:
-    return _get_service(session).register_customer(
+    """Create a customer account and immediately establish the session.
+
+    Registering logs the user in: without the cookie the very next API call
+    fails with 401 and the just-registered user lands in a logged-out portal
+    (caught by the Phase 10 E2E suite).
+    """
+    user = _get_service(session).register_customer(
         email=payload.email, password=payload.password, full_name=payload.full_name
     )
+    settings = get_settings()
+    token = create_access_token(user.id, user.role.value)
+    response.set_cookie(
+        key=settings.cookie_name,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        max_age=settings.access_token_minutes * 60,
+        path="/",
+    )
+    return user
 
 
 @router.post("/login", response_model=UserOut)

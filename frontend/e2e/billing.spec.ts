@@ -1,0 +1,95 @@
+import { expect, test, type APIRequestContext } from "@playwright/test";
+
+import {
+  ADMIN_EMAIL,
+  apiLogin,
+  completeMockPayment,
+  createCustomer,
+  createSubscription,
+  ensureCatalog,
+  runId,
+} from "./helpers";
+
+let tag: string;
+let customerEmail: string;
+let invoiceNumber: string;
+let invoiceTotal: number;
+let manualInvoiceNumber: string;
+let manualInvoiceTotal: number;
+let subscriptionId: string;
+
+test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
+  tag = runId();
+  customerEmail = `e2e-billing-${tag}@example.com`;
+  await apiLogin(request, ADMIN_EMAIL);
+  const catalog = await ensureCatalog(request, tag);
+  const customerId = await createCustomer(request, customerEmail);
+  const first = await createSubscription(request, customerId, catalog);
+  const second = await createSubscription(request, customerId, catalog);
+  subscriptionId = first.subscription_id;
+  invoiceNumber = first.invoice_number;
+  invoiceTotal = first.invoice_total;
+  manualInvoiceNumber = second.invoice_number;
+  manualInvoiceTotal = second.invoice_total;
+});
+
+test("customer pays an open invoice through mock checkout + webhook", async ({
+  page,
+}) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(customerEmail);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "My invoices" }).click();
+
+  const row = page.locator("tr", { has: page.getByText(invoiceNumber) });
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Open", { exact: true })).toBeVisible();
+
+  await row.getByRole("button", { name: "Pay now" }).click();
+  await expect(page.getByText(/Payment started \(ref mockpay_/)).toBeVisible();
+  await expect(row.getByText("Open", { exact: true })).toBeVisible();
+
+  // Extract the gateway reference from the notice and complete the payment
+  // the way the real gateway would: a signed webhook call.
+  const notice = await page.getByText(/Payment started \(ref mockpay_/).textContent();
+  const ref = notice?.match(/ref (mockpay_[A-Za-z0-9]+)\)\./)?.[1];
+  expect(ref, "checkout notice should contain the gateway ref").toBeTruthy();
+  await completeMockPayment(page.request, ref as string, invoiceTotal);
+
+  await page.reload();
+  const paidRow = page.locator("tr", { has: page.getByText(invoiceNumber) });
+  await expect(paidRow.getByText("Paid", { exact: true })).toBeVisible();
+});
+
+test("admin pauses and resumes a subscription", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "Subscriptions" }).click();
+
+  const row = page.locator("tr", { has: page.getByText(subscriptionId.slice(0, 8)) });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Pause" }).click();
+  await expect(row.getByText("Paused", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Resume" }).click();
+  await expect(row.getByText("Active", { exact: true })).toBeVisible();
+});
+
+test("staff records a manual payment from the admin invoices page", async ({
+  page,
+}) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "Invoices" }).click();
+
+  const row = page.locator("tr", { has: page.getByText(manualInvoiceNumber) });
+  await expect(row).toBeVisible();
+  await row.getByPlaceholder("Amount (minor)").fill(String(manualInvoiceTotal));
+  await row.getByPlaceholder("Note (optional)").fill("E2E bank transfer");
+  await row.getByRole("button", { name: "Record payment" }).click();
+  await expect(row.getByText("Paid", { exact: true })).toBeVisible();
+});
