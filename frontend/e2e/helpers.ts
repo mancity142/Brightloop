@@ -2,8 +2,10 @@ import { createHmac, randomBytes } from "node:crypto";
 
 import { expect, type APIRequestContext } from "@playwright/test";
 
-export const API = "http://localhost:8000/api/v1";
-export const WEBHOOK_URL = "http://localhost:8000/webhooks/mock";
+// Dedicated E2E ports (DECISIONS-025): never the developer's :8000/:5173
+// servers and never the container demo stack.
+export const API = "http://localhost:8010/api/v1";
+export const WEBHOOK_URL = "http://localhost:8010/webhooks/mock";
 export const PASSWORD = "Str0ng!Pass";
 
 // Webhook secret used by the dev/test backend (see backend .env.example).

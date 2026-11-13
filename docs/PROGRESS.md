@@ -525,3 +525,73 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Phase 11 - container deploy: Redis rate limiter, worker, one-command demo (2026-11-13)
+
+**Status**: Done. Stage A complete.
+
+**Done**
+- Redis-backed rate limiter (`core/rate_limit.py`): when `REDIS_URL` is
+  set, the sliding window lives in a Redis sorted set so the limit is
+  shared across processes/replicas/restarts (DECISIONS-023). Rejected
+  attempts do not extend the window; keys are hashed (no emails/IPs in
+  Redis); checks fail open with a loud warning if Redis is unreachable.
+  The in-process limiter remains the zero-config default, same
+  interface, so dev/E2E behaviour is unchanged.
+- 7 new tests (`tests/test_rate_limit_redis.py`) using fakeredis with an
+  injectable clock: limit/block, key isolation, full + partial window
+  expiry, reset, fail-open on connection errors, no-PII keys.
+  Backend suite now **140/140**.
+- Compose stack (`infra/docker-compose.yml`) is now the full demo:
+  Postgres, Mailpit, **Redis** (healthcheck), backend
+  (healthcheck; runs `alembic upgrade head`, then
+  `python -m app.scripts.seed --if-empty`, then uvicorn), the
+  **billing worker** (`python -m app.worker`, gated on backend health so
+  migrations finish first), and the **frontend** (Vite dev server with
+  `VITE_API_PROXY=http://backend:8000`). One command:
+  `cd infra && docker compose up -d --build`.
+- `app/scripts/seed.py` gained `--if-empty` (skips when the DB already
+  has data) so container restarts are fast while the first run seeds
+  ~94k rows.
+- Backend Dockerfile hardened: multi-stage (uv `--frozen --no-dev` into
+  a copied venv), non-root user, bytecode compiled; compose commands no
+  longer need uv. Frontend Dockerfile + `.dockerignore` for both.
+- `vite.config.ts` proxy target now overridable via `VITE_API_PROXY`
+  (container stack points at the backend service); `@types/node` added
+  so the config type-checks.
+- Fix: `CORS_ORIGINS` as a plain comma-separated env string crashed
+  pydantic-settings (it JSON-parses complex fields before validators);
+  annotated with `NoDecode` so `_split_origins` handles strings
+  (`.env.example` documented accordingly).
+- Verified live in the container stack: all 6 containers healthy; login
+  through the frontend proxy 200; 6th login from one source IP blocked
+  with 429 via the Redis limiter (key visible with `redis-cli --scan
+  --pattern "bl:rl:*"`); worker cycle committed (`past_due_marked=1003`
+  on the seeded dev DB - the real engine running); seed correctly
+  skipped on restart (`Database already seeded; skipping (--if-empty)`).
+- E2E moved to dedicated ports (frontend 5174 with `--strictPort` and
+  `VITE_API_PROXY=http://localhost:8010`; backend 8010) - found live
+  that a running demo stack caused Playwright to reuse the *container*
+  servers on 5173/8000 (real rate limits, no env overrides) and 4 of 9
+  tests silently did not run. Dedicated ports make the suite immune to
+  whatever else is running (DECISIONS-025); E2E re-verified 9/9 with
+  the container stack still up.
+- Docs: Stage A report (`docs/STAGE_A_REPORT.md`), README one-command
+  demo section + status banner, DECISIONS-023/024/025, `docs/E2E.md`
+  port notes.
+- Gates at close: backend 140/140 pytest, ruff + mypy clean; frontend
+  build clean, vitest 12/12.
+
+**Next**: Stage B - Phase 12 (per master prompt; Stage B phases 12-19).
+
+**Known issues / notes**
+- The worker runs the real billing cycle every minute on whatever DB it
+  points at; on the seeded dev DB it marks past-due subscriptions as
+  part of normal operation (expected, but dev data does evolve).
+- Rate limiting fails open during a Redis outage (DECISIONS-023) -
+  documented trade-off, revisit if abuse becomes a real threat.
+- The frontend container runs the Vite dev server (demo parity with the
+  developer workflow); a static production build behind nginx is
+  deferred to Stage B.
+
+---
+

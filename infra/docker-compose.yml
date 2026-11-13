@@ -1,6 +1,7 @@
-# Brightloop Billing - development stack.
-# `docker compose up -d` starts Postgres + Mailpit + the backend.
-# The backend container runs migrations then the API server.
+# Brightloop Billing - full demo stack.
+# `docker compose up -d --build` from infra/ starts Postgres + Mailpit +
+# Redis + the backend (migrations + seed + API) + the billing worker +
+# the frontend. First run seeds ~94k rows (~10 min); later runs skip it.
 services:
   db:
     image: postgres:16-alpine
@@ -27,23 +28,70 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: "1"
       MP_SMTP_AUTH_ALLOW_INSECURE: "1"
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   backend:
     build:
       context: ../backend
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://brightloop:brightloop@db:5432/brightloop
+      REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-only-change-me
       LOG_LEVEL: INFO
       CORS_ORIGINS: http://localhost:5173
+      SMTP_HOST: mailpit
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     command: >
-      sh -c "uv run alembic upgrade head &&
-             uv run uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      sh -c "alembic upgrade head &&
+             python -m app.scripts.seed --if-empty &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build:
+      context: ../backend
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://brightloop:brightloop@db:5432/brightloop
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: INFO
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m app.worker"
+
+  frontend:
+    build:
+      context: ../frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      VITE_API_PROXY: http://backend:8000
+    ports:
+      - "5173:5173"
 
 volumes:
   pgdata:

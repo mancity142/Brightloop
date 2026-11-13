@@ -8,10 +8,10 @@ split (development | test | production). Never commit secrets; see
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, PostgresDsn, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     cookie_name: str = "bl_session"
     cookie_secure: bool = False  # forced True in production on startup
 
-    # -- Rate limiting (per-process; see DECISIONS-007) ----------------------
+    # -- Rate limiting (per-process unless REDIS_URL is set; DECISIONS-023) ---
+    redis_url: str = ""  # e.g. redis://redis:6379/0 -> shared sliding window
     login_rate_limit: int = 5
     login_rate_window_seconds: int = 300
     forgot_rate_limit: int = 3
@@ -66,7 +67,11 @@ class Settings(BaseSettings):
     reset_base_url: str = "http://localhost:5173/reset-password"
 
     # -- CORS ---------------------------------------------------------------
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
+    # NoDecode: CORS_ORIGINS arrives as a comma-separated string, not JSON;
+    # the `_split_origins` validator below parses it (DECISIONS-024 note).
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:5173"]
+    )
 
     # -- Misc ---------------------------------------------------------------
     default_currency: str = "INR"

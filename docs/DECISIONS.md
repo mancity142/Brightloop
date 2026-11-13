@@ -404,3 +404,76 @@ reruns collision-free without cleanup jobs. Real limits stay in place
 outside E2E (documented in `docs/E2E.md`).
 
 ---
+
+## DECISIONS-025 - Phase 11: E2E runs on dedicated ports 5174/8010
+
+**Decision**: The Playwright stack binds its own Vite dev server to
+`5174` (`--strictPort`, `VITE_API_PROXY=http://localhost:8010`) and its
+own backend to `8010`, instead of the developer's `5173`/`8000`.
+`reuseExistingServer` stays on, but can now only ever match a previous
+E2E server (same command, same port, same env overrides).
+
+**Alternatives**: (a) keep sharing 5173/8000 - Playwright happily reuses
+whatever is listening there: the developer's dev server, or (worse) the
+Phase 11 container demo stack, whose backend enforces the real rate
+limits (no `LOGIN_RATE_LIMIT=50` override) and 429s the suite into
+skipped tests; (b) document "stop everything before running E2E" -
+fragile, easy to forget, and slows the edit/test loop.
+
+**Reason**: Discovered live during Phase 11: with the demo stack running,
+the E2E run reused the containerized servers and 4 of 9 tests did not
+run. Dedicated ports make the suite hermetic against every other way the
+same ports can be occupied - the same class of confusion that made the
+Phase 10 "customer pays" failure so hard to diagnose.
+
+---
+
+## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
+
+**Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a
+Redis sorted set (`bl:rl:<sha256(key)>`): each check prunes entries older
+than the window, counts the remainder, and only records the hit when under
+the limit (rejected attempts do not extend the window - a retry storm
+cannot permanently lock a key). The check-then-write is two round-trips, so
+concurrent requests can slightly over-admit; this is accepted because the
+bias is permissive, never stricter than configured. Without `REDIS_URL` the
+behaviour is unchanged (in-process limiter, same interface). If Redis is
+unreachable, checks fail **open** (request allowed) with a loud
+`rate_limiter_unavailable` warning.
+
+**Alternatives**: (a) fail closed on Redis outage - one blip would lock all
+authentication out of the system, converting a cache outage into a total
+one; (b) fixed-window INCR/EXPIRE - simpler but allows 2x bursts at window
+boundaries; (c) Lua script for full atomicity - strictest, but harder to
+test and the over-admit race has no security consequence for auth limits.
+
+**Reason**: The limiter exists to slow brute force, not to be a single
+point of failure. Keeping the in-process limiter as the zero-config
+default preserves the dev/test/E2E behaviour and keeps `fakeredis`-based
+tests honest (real sorted-set semantics, injectable clock).
+
+---
+
+## DECISIONS-024 - Phase 11: container demo stack shape
+
+**Decision**: `infra/docker-compose.yml` runs the full demo: Postgres,
+Mailpit, Redis, backend (multi-stage, non-root image; command runs
+`alembic upgrade head`, then `python -m app.scripts.seed --if-empty`, then
+uvicorn), the APScheduler billing worker (`python -m app.worker`, gated on
+backend health so migrations have completed), and the frontend as the Vite
+dev server with the API proxy target pointed at the backend service
+(`VITE_API_PROXY=http://backend:8000`).
+
+**Alternatives**: (a) build the frontend static bundle and serve behind
+nginx - closer to production, but the demo would diverge from the dev
+workflow and need a second proxy config for the API; deferred to Stage B;
+(b) seed inside the entrypoint unconditionally - wastes ~10 minutes on
+every restart; (c) run migrations from the worker only - couples worker
+startup to API startup order.
+
+**Reason**: One command must reproduce the developer experience
+(`docs/E2E.md` environment) with zero host tooling beyond Docker. The
+`--if-empty` seed flag makes restarts fast while the first run remains
+complete. Images run as non-root with locked deps (`uv sync --frozen`).
+
+---

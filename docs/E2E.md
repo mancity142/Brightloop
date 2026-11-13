@@ -1,8 +1,14 @@
 # E2E testing (Playwright)
 
 The end-to-end suite lives in `frontend/e2e/` and drives the real stack:
-Chromium against the Vite dev server, which proxies `/api` to the FastAPI
-backend, which talks to the seeded PostgreSQL dev database. No mocks.
+Chromium against its own Vite dev server, which proxies `/api` to its own
+FastAPI backend, which talks to the seeded PostgreSQL dev database. No
+mocks.
+
+The suite runs on **dedicated ports** - frontend `5174`, backend `8010`
+(DECISIONS-025) - so it never reuses a developer's dev servers
+(`5173`/`8000`) or the container demo stack (which enforces real rate
+limits). You can run E2E while `npm run dev` or the demo stack is up.
 
 ## Prerequisites
 

@@ -6,7 +6,7 @@ automated recurring invoicing (GST-aware, India compliance), discounts, payments
 gateway webhooks, dunning, bank-statement reconciliation, finance dashboards and a
 customer portal.
 
-> Status: **Stage A in progress** (Phase 0 done). See `docs/PROGRESS.md`.
+> Status: **Stage A complete** (Phases 0-11 done; Stage B pending). See `docs/PROGRESS.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Data model: `docs/ER_DIAGRAM.md`
@@ -51,4 +51,23 @@ uv run train_churn.py
 
 See `ml/README.md` for scope and honesty notes.
 
-Full one-command demo (`docker compose up` with seeded data) lands in Phase 11.
+## One-command demo (Phase 11)
+
+Starts the full stack in containers - Postgres, Mailpit, Redis, backend
+(migrations + seed + API), billing worker, frontend:
+
+```bash
+cd infra && docker compose up -d --build
+# UI:        http://localhost:5173
+# API docs:  http://localhost:8000/api/docs
+# Mail UI:   http://localhost:8025
+```
+
+First run seeds ~94k demo rows (~10 min, honest); every later start skips
+the seed (`--if-empty`) and is fast. Demo accounts come from the seed
+(`seed-admin@example.com` / `Str0ng!Pass`). The backend and worker share
+the rate limiter state through Redis (DECISIONS-023); on the host without
+Redis the per-process in-memory limiter is used.
+
+Stop with `docker compose down` (add `-v` to also drop the database
+volume and force a reseed next time).

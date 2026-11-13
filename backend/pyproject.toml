@@ -16,6 +16,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "pyjwt>=2.15.1",
     "apscheduler>=3.11.3",
+    "redis>=5.0",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +32,7 @@ dev = [
     "argon2-cffi>=23.1",
     "pyjwt>=2.10",
     "freezegun>=1.5",
+    "fakeredis>=2.40.0",
 ]
 
 [tool.uv]

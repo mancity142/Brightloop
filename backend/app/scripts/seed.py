@@ -491,6 +491,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Delete existing rows first (required when the DB is not empty)",
     )
+    parser.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="Exit 0 without seeding when the database already has data "
+        "(used by the container startup so restarts stay fast)",
+    )
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -504,9 +510,13 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = create_engine(url, future=True)
     with Session(engine) as session:
+        has_data = bool(session.scalar(select(func.count()).select_from(Invoice)))
+        if has_data and args.if_empty:
+            print("Database already seeded; skipping (--if-empty).")
+            return 0
         if args.wipe:
             _wipe(session)
-        elif session.scalar(select(func.count()).select_from(Invoice)):
+        elif has_data:
             print(
                 "The database already contains invoices; refusing to seed on "
                 "top of existing data. Re-run with --wipe to replace it."

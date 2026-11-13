@@ -1,9 +1,11 @@
 import { defineConfig } from "@playwright/test";
 
-// E2E suite (Phase 10). Starts (or reuses) the Vite dev server and the
-// backend against the local development database; see docs/E2E.md.
-const FRONTEND = "http://localhost:5173";
-const BACKEND = "http://localhost:8000";
+// E2E suite (Phase 10). Starts (or reuses) its own Vite dev server and
+// backend on DEDICATED ports (DECISIONS-025) so the suite never reuses a
+// developer's dev server or the container demo stack (different rate
+// limits, different proxy wiring). See docs/E2E.md.
+const FRONTEND = "http://localhost:5174";
+const BACKEND = "http://localhost:8010";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -20,13 +22,19 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "npm run dev",
+      // strictPort: never silently drift to another port - the browser,
+      // proxy and helpers all agree on 5174.
+      command: "npm run dev -- --port 5174 --strictPort",
       url: FRONTEND,
       reuseExistingServer: true,
       timeout: 120_000,
+      env: {
+        // Proxy /api to the E2E backend, not the developer's :8000 server.
+        VITE_API_PROXY: "http://localhost:8010",
+      },
     },
     {
-      command: "uv run uvicorn app.main:app --port 8000",
+      command: "uv run uvicorn app.main:app --port 8010",
       cwd: "../backend",
       url: `${BACKEND}/api/v1/health`,
       reuseExistingServer: true,
