@@ -71,3 +71,15 @@ Redis the per-process in-memory limiter is used.
 
 Stop with `docker compose down` (add `-v` to also drop the database
 volume and force a reseed next time).
+
+### Production frontend (Phase 12)
+
+The demo serves the UI with the Vite dev server for parity with the
+developer workflow. A production build (static bundle behind nginx, with
+the same-origin `/api` proxy) is available via an override file:
+
+```bash
+cd infra
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# UI: http://localhost:8080
+```

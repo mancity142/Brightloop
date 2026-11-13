@@ -581,7 +581,7 @@ compose worker service, one-command demo) and the Stage A report.
 - Gates at close: backend 140/140 pytest, ruff + mypy clean; frontend
   build clean, vitest 12/12.
 
-**Next**: Stage B - Phase 12 (per master prompt; Stage B phases 12-19).
+**Next**: Stage B - Phase 13 (real gateway + SMTP adapter completion).
 
 **Known issues / notes**
 - The worker runs the real billing cycle every minute on whatever DB it
@@ -592,6 +592,35 @@ compose worker service, one-command demo) and the Stage A report.
 - The frontend container runs the Vite dev server (demo parity with the
   developer workflow); a static production build behind nginx is
   deferred to Stage B.
+
+---
+
+## Stage B Phase 12 - production frontend serving (2026-11-13)
+
+**Status**: Done.
+
+**Done**
+- `frontend/Dockerfile.prod`: multi-stage image - `npm run build` then
+  nginx serving the static bundle. `frontend/nginx/default.conf`:
+  immutable cache for fingerprinted assets, no-cache SPA shell with
+  index.html fallback, `/api` reverse-proxied to the backend service
+  (same-origin httpOnly cookie contract preserved), `/webhooks`
+  intentionally 404 at the frontend tier.
+- `infra/docker-compose.prod.yml` override swaps the demo's Vite dev
+  frontend for the nginx build on port 8080:
+  `docker compose -f docker-compose.yml -f docker-compose.prod.yml up
+  -d --build` (DECISIONS-026). The default demo stack is unchanged.
+- Verified live: prod UI 200 on `/` and SPA fallback `/login`; login
+  through the nginx `/api` proxy returns 200 with the session cookie;
+  `/api/v1/health` through nginx 200; dev frontend restored afterwards.
+- README: production frontend section.
+
+**Next**: Stage B Phase 13 - real gateway + SMTP adapter completion.
+
+**Known issues / notes**
+- TLS/real domain termination is environment-specific (reverse proxy /
+  cloud LB) and intentionally not baked into the compose files; the
+  backend already forces `cookie_secure` when `APP_ENV=production`.
 
 ---
 

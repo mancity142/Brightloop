@@ -1,0 +1,13 @@
+# Production override for the demo stack.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Same data plane (Postgres, Redis, Mailpit, backend, worker); the frontend
+# is swapped from the Vite dev server to the nginx static build (DECISIONS-026).
+services:
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile.prod
+    ports: !override
+      - "8080:80"

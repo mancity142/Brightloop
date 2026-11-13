@@ -428,6 +428,31 @@ Phase 10 "customer pays" failure so hard to diagnose.
 
 ---
 
+## DECISIONS-026 - Stage B Phase 12: production frontend = nginx static build with same-origin API proxy
+
+**Decision**: `frontend/Dockerfile.prod` builds the static Vite bundle and
+serves it with nginx; `frontend/nginx/default.conf` serves fingerprinted
+assets immutable-cached, the SPA shell no-cache with an index.html
+fallback, and reverse-proxies `/api` to the backend service - the same
+same-origin cookie contract as the dev proxy. `/webhooks` deliberately
+404s at the frontend tier (gateway callbacks hit the backend directly).
+The prod stack is a compose override
+(`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`)
+replacing the dev frontend on port 8080.
+
+**Alternatives**: (a) serve the SPA from FastAPI (StaticFiles) - couples
+releases and couples an nginx-able concern to the Python process; (b) put
+the API on a different origin and use CORS + cross-site cookies - breaks
+the httpOnly same-origin cookie model the whole auth design relies on;
+(c) keep the Vite dev server in "production" - not shippable.
+
+**Reason**: One build artifact, one standard serving layer, and the
+cookie/session behavior in production is byte-for-byte the behavior the
+tests verify. The override file keeps the one-command demo intact while
+making the prod path explicit.
+
+---
+
 ## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
 
 **Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a
