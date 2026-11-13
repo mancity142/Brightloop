@@ -462,5 +462,66 @@ then the Stage A report.
 
 ---
 
+## Phase 10 - Playwright E2E suite + docs polish (2026-11-13)
+
+**Status**: Done.
+
+**Done**
+- Playwright E2E suite in `frontend/e2e/` (`auth`, `admin-portal`,
+  `billing` specs + shared `helpers.ts`): **9/9 passing**. The config
+  auto-starts the Vite dev server and the backend against the seeded dev
+  database (`reuseExistingServer`), with dev-only raised rate limits so
+  shared seed accounts don't trip 429s. Runs are sequential (1 worker) by
+  design - the specs share the dev DB. Docs: `docs/E2E.md`.
+- Bug fix: `POST /auth/register` now sets the session cookie like
+  `login` does - registering logs the user in (the customer portal
+  "land after signup" flow was broken without it).
+- Bug fix: customer/admin list pages (`CustomerSubscriptions`,
+  `CustomerInvoices`, `AdminQuotes`, `AdminInvoices`,
+  `AdminSubscriptions`) now surface fetch errors as an in-page error
+  state instead of an endless "Loading..." placeholder. A generic
+  wrapper component was rejected: JSX children evaluate eagerly, so the
+  wrapper crashed on null data before the fallback could render; the
+  pages use explicit early returns instead.
+- Bug fix: customer subscription actions show only Cancel - pause/resume
+  are staff-only operations (UI now matches server-side RBAC).
+- DECISIONS-021: `DbTransactionMiddleware` owns the per-request session
+  and commits (status < 400) before the response is delivered, fixing the
+  FastAPI yield-dependency teardown ordering (teardown runs after the
+  response). Registered in `main.py` (CORS -> DbTransaction ->
+  RequestContext outermost); `core/db.get_db` yields the middleware
+  session with a non-HTTP fallback. This closes the checkout->webhook
+  race window for real gateways. 133/133 backend tests still pass.
+- DECISIONS-022: E2E runs against the seeded dev DB (not a hermetic test
+  DB) with unique-per-run data - documented trade-off.
+- Root cause of the last red test, for the record: the "customer pays"
+  spec extracted the gateway payment reference from the UI notice with
+  `/ref (mockpay_\S+?)\./`, and `\S` happily consumed the closing
+  parenthesis, so the webhook was called with `mockpay_...)` - a ref that
+  never existed -> deterministic 404. The checkout row was always
+  committed correctly. Fixed to `/ref (mockpay_[A-Za-z0-9]+)\)\./`. Two
+  red herrings cost real time: (a) `uv run` buffers the child's stdout
+  when piped, so temporary DEBUG log lines never appeared in Playwright's
+  `[WebServer]` capture while the same lines showed in a manual run; (b)
+  `netstat -ano` shows inert PID-0 listeners on :8000 after killed
+  processes, which looked like a split-brain server. A
+  write-to-file instrumentation in the service finally proved the same
+  PID served checkout and webhook - and revealed the `)` in the ref.
+- Quality gates: backend 133/133 pytest, ruff + mypy clean; frontend
+  vitest 12/12; `tsc -b && vite build` clean; E2E 9/9.
+
+**Next**: Phase 11 - containers/deploy (Redis-backed rate limiter swap,
+compose worker service, one-command demo) and the Stage A report.
+
+**Known issues / notes**
+- Killing the `uv` parent of a Playwright-spawned backend can orphan the
+  uvicorn grandchild; kill strays (`node,uv,uvicorn,python`) before
+  rerunning, or `reuseExistingServer` may hand tests a stale server.
+- E2E leaves rows in the dev DB (unique-per-run emails/refs prevent
+  collisions); acceptable, documented in `docs/E2E.md`.
+- Playwright stores its E2E output in `frontend/test-results/` and
+  `playwright-report/` (gitignored); run logs written to
+  `frontend/e2e-*.log` during debugging were deleted before commit.
+
 ---
 

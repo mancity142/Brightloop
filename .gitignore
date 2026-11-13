@@ -14,6 +14,11 @@ node_modules/
 frontend/dist/
 *.tsbuildinfo
 
+# Playwright E2E artifacts
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e-*.log
+
 # Env & secrets
 .env
 .env.*

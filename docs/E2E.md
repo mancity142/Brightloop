@@ -1,0 +1,66 @@
+# E2E testing (Playwright)
+
+The end-to-end suite lives in `frontend/e2e/` and drives the real stack:
+Chromium against the Vite dev server, which proxies `/api` to the FastAPI
+backend, which talks to the seeded PostgreSQL dev database. No mocks.
+
+## Prerequisites
+
+- PostgreSQL and Mailpit containers running:
+  `docker compose -f infra/docker-compose.yml up -d db mailpit` (from the
+  repo root). The dev database must be seeded (Phase 9):
+  `uv run python -m app.scripts.seed` from `backend/`.
+- Playwright browsers installed once: `npx playwright install chromium`
+  (from `frontend/`).
+
+## Running
+
+From `frontend/`:
+
+```bash
+npm run e2e            # whole suite (sequential, 1 worker)
+npx playwright test billing.spec.ts -g "customer pays"   # one test
+npx playwright test --headed   # watch it run
+npx playwright show-trace test-results/.../trace.zip     # debug a failure
+```
+
+The config (`playwright.config.ts`) starts both servers itself
+(`reuseExistingServer: true`, so an already-running dev server is reused)
+and raises the login/forgot/reset rate limits for the backend process only
+(`LOGIN_RATE_LIMIT=50` etc.) because several specs log in as the same seed
+accounts within the limiter's window. Real limits are unchanged outside E2E.
+
+## Accounts and data expectations
+
+- Admin: `seed-admin@example.com` / `Str0ng!Pass` (created by the seed;
+  override with `E2E_ADMIN_EMAIL` if your seed differs).
+- Customer accounts are registered per run
+  (`e2e-billing-<random>@example.com`), so reruns never collide on unique
+  columns. Some specs also log in as `seed-cust-000001@example.com`.
+- The suite runs against the **dev database** and leaves rows behind
+  (invoices, payments, customers). That is intentional: it is the same
+  environment `npm run dev` uses, and cleanup jobs are not part of the
+  product. Invoices created by E2E runs start after `INV-029xxx`.
+- The mock gateway webhook in `helpers.ts` signs
+  `POST /webhooks/mock` with the dev webhook secret
+  (`dev-only-webhook-secret-0123456789abcdef`, see
+  `backend/.env.example`), exactly like a real gateway integration would.
+
+## Suites
+
+- `auth.spec.ts` — register, login, logout, wrong-password, session cookie.
+- `admin-portal.spec.ts` — admin login, product/plan/price management,
+  customers, quotes.
+- `billing.spec.ts` — subscription → invoice → mock checkout → signed
+  webhook → invoice paid; staff manual payment recording.
+
+## Notes / gotchas (Windows dev box)
+
+- Redirect test output to a file (`npm run e2e > e2e-run.log 2>&1`);
+  uvicorn access logs in the console make failures hard to read.
+- Playwright starts the backend via `uv run`; when the `uv` parent is
+  killed forcibly the uvicorn grandchild can be orphaned — check
+  `Get-Process python,uv,uvicorn` and kill strays before rerunning, or the
+  next run may reuse a stale server (`reuseExistingServer`).
+- `netstat -ano` may show `:8000 LISTENING` entries owned by PID 0; these
+  are inert kernel artifacts of killed processes, not hidden servers.

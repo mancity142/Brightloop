@@ -357,3 +357,50 @@ may not drift as an implementation side effect. Indexes were chosen from the
 actual query shapes in services, not speculatively.
 
 ---
+
+## DECISIONS-021 - Phase 10: middleware-owned request transaction
+
+**Decision**: A `DbTransactionMiddleware` owns the per-request SQLAlchemy
+session (stored in a `ContextVar`, surfaced via `get_request_session()`;
+`core.db.get_db` yields it for HTTP requests with a direct-session fallback
+for non-HTTP contexts). The middleware commits when the response status is
+< 400 *before* the response is returned to the caller, and rolls back
+otherwise. Registered in `main.py` as CORS -> DbTransaction ->
+RequestContext (outermost).
+
+**Alternatives**: (a) commit in a `yield`-dependency teardown (previous
+design) - FastAPI runs that teardown *after* the response is delivered, so
+a client can act on a write (e.g. fire a payment webhook) before it is
+committed; (b) explicit `commit()` in every service method - scatters
+transaction control and misses multi-service requests; (c) serialise
+gateway flows so callers poll instead of calling back - changes the
+integration contract to hide a framework quirk.
+
+**Reason**: For a billing system, "the caller saw success" must imply "the
+write is durable". The middleware makes that ordering structural instead of
+per-route discipline. Routes materialize their JSON responses before
+returning, so closing the session in the middleware is safe (no lazy loads
+after close). 133 backend tests pass unchanged.
+
+---
+
+## DECISIONS-022 - Phase 10: E2E runs against the seeded dev database
+
+**Decision**: The Playwright suite drives the real stack (Vite dev server +
+FastAPI + the seeded dev PostgreSQL) with `reuseExistingServer`, one worker,
+and unique-per-run identifiers (`e2e-billing-<random>@example.com`, fresh
+`mockpay_` refs). The backend process gets dev-only raised rate limits via
+env (`LOGIN_RATE_LIMIT=50`, `FORGOT_RATE_LIMIT=50`, `RESET_RATE_LIMIT=50`)
+because several specs share seed accounts within the limiter's window.
+
+**Alternatives**: (a) a hermetic per-run test database - cleaner isolation
+but duplicates the seed/migration machinery for little gain at this scale
+and diverges from the environment developers actually run; (b) mocked
+API responses in Playwright - fast but tests nothing about the backend.
+
+**Reason**: The suite's value is proving the cookie/session/proxy/webhook
+wiring end-to-end exactly as a developer runs it. Unique-per-run data makes
+reruns collision-free without cleanup jobs. Real limits stay in place
+outside E2E (documented in `docs/E2E.md`).
+
+---
