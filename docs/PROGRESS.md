@@ -624,3 +624,50 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 13 - real gateway (Razorpay) + SMTP adapter completion (2026-11-13)
+
+**Status**: Done.
+
+**Done**
+- Razorpay adapter is real (`services/gateways.py`, DECISIONS-027):
+  `create_intent` calls the Payment Links API (hosted checkout page)
+  with per-request Basic auth, integer minor units, partial payments
+  and Razorpay-side notifications off. Injected `httpx.Client` transport
+  (tests use `MockTransport` and assert the exact request). Unconfigured
+  keys -> loud "not configured" error; API failures -> new
+  `GatewayError` (502) with Razorpay's error description.
+- Razorpay webhook ingestion (`POST /webhooks/razorpay`): HMAC-SHA256
+  raw-body signature verified with `RAZORPAY_WEBHOOK_SECRET` in
+  `X-Razorpay-Signature`; `payment_link.paid/expired` and
+  `payment.captured/failed` events normalized to the app's webhook
+  contract. Mock gateways keep `X-Signature`/`PAYMENT_WEBHOOK_SECRET`.
+  Both signatures enforced (missing header -> 400).
+- Stripe adapter now honestly reports "not implemented in this build"
+  instead of implying it just needs a key.
+- SMTP sender completed: optional AUTH (`SMTP_USER`/`SMTP_PASSWORD`)
+  and TLS modes (`SMTP_TLS`: none | starttls | ssl). Delivery failures
+  are logged (`email_send_failed`) and swallowed - an SMTP outage must
+  not 500 a password-reset request (the previous code logged then
+  re-raised, contradicting its own comment).
+- 12 new tests (adapter request shape/parsing/failure mapping, webhook
+  signature + event normalization, and a full
+  checkout -> signed webhook -> invoice paid flow through the real app
+  and test DB). Backend suite now **152/152**; ruff + mypy clean.
+- Verified live: password-reset email delivered through real SMTP to
+  the Mailpit container (subject + recipient asserted via Mailpit API).
+  E2E re-verified 9/9 (webhook route changed).
+
+**Next**: Stage B Phase 14 - refunds + credit notes.
+
+**Known issues / notes**
+- Live Razorpay calls cannot be exercised without real keys; the adapter
+  is verified against the documented request/response contract with a
+  mocked transport, and the webhook flow is exercised end-to-end with
+  real HMAC signatures. When keys are provided, the only remaining
+  verification is one sandbox order (documented in `docs/E2E.md`
+  follow-up).
+- `GatewayError` intentionally does not retry: payment-link creation is
+  user-initiated and idempotency is handled at the webhook layer.
+
+---
+

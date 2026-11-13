@@ -453,6 +453,38 @@ making the prod path explicit.
 
 ---
 
+## DECISIONS-027 - Stage B Phase 13: Razorpay Payment Links adapter, per-gateway webhook auth, honest Stripe
+
+**Decision**: The Razorpay adapter is real now: `create_intent` calls the
+Payment Links API (`POST /v1/payment_links`) with Basic auth per request,
+integer minor units, partial payments off, and Razorpay's own
+notifications/reminders off (the app hands the customer the URL). The
+gateway calls `POST /webhooks/razorpay`, authenticated by
+HMAC-SHA256(raw body) in `X-Razorpay-Signature` with
+`RAZORPAY_WEBHOOK_SECRET`; `payment_link.paid|expired` and
+`payment.captured|failed` events are normalized to the app's
+`(ref, amount, status)` webhook contract. The mock keeps
+`X-Signature`/`PAYMENT_WEBHOOK_SECRET`. HTTP requests go through an
+injectable `httpx.Client` (tests: `httpx.MockTransport`, exact request
+asserted, zero live calls). Unconfigured Razorpay keys raise a loud
+"not configured" error at use time; the Stripe adapter states plainly
+that it is not implemented rather than blaming configuration.
+
+**Alternatives**: (a) Razorpay Orders API + frontend checkout.js - needs
+frontend SDK work and a different callback shape; Payment Links gives a
+hosted page with the same server-side flow as the mock gateway;
+(b) one shared webhook secret for all gateways - impossible, Razorpay
+signs with the secret configured in its dashboard; (c) client-level
+httpx auth - invisible in tests that inject a client; per-request
+credentials keep the exact request testable.
+
+**Reason**: Same interface as the mock, so `PaymentService` is unchanged;
+the webhook normalizer keeps gateway-specific payload shapes out of the
+billing core. The two hard lines hold: no charge is ever simulated
+(unconfigured = loud failure), and every callback is signature-verified.
+
+---
+
 ## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
 
 **Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a

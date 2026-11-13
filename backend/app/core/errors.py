@@ -78,6 +78,12 @@ class UnprocessableError(AppError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
+class GatewayError(AppError):
+    """Upstream payment-gateway failure (network, rejection, outage)."""
+    code = "gateway_error"
+    status_code = status.HTTP_502_BAD_GATEWAY
+
+
 def _error_body(code: str, message: str, details: dict | None) -> dict:
     return {
         "error": {

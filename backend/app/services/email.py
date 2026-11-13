@@ -30,6 +30,14 @@ class InMemoryEmailSender:
 
 
 class SmtpEmailSender:
+    """Real SMTP delivery with optional AUTH and TLS (none | starttls | ssl).
+
+    Delivery failures are logged at error level and swallowed: callers
+    return a generic response either way (no user enumeration via error
+    codes), and an SMTP outage must not 500 a password-reset request.
+    Operators watch the ``email_send_failed`` log signal.
+    """
+
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
@@ -39,15 +47,24 @@ class SmtpEmailSender:
             f"Subject: {subject}\r\n\r\n{body}"
         )
         try:
-            with smtplib.SMTP(
-                self._settings.smtp_host, self._settings.smtp_port, timeout=10
-            ) as smtp:
-                smtp.sendmail(self._settings.email_from, [to], message)
+            s: smtplib.SMTP
+            if self._settings.smtp_tls == "ssl":
+                s = smtplib.SMTP_SSL(
+                    self._settings.smtp_host, self._settings.smtp_port, timeout=10
+                )
+            else:
+                s = smtplib.SMTP(
+                    self._settings.smtp_host, self._settings.smtp_port, timeout=10
+                )
+            with s:
+                if self._settings.smtp_tls == "starttls":
+                    s.starttls()
+                if self._settings.smtp_user and self._settings.smtp_password:
+                    s.login(self._settings.smtp_user, self._settings.smtp_password)
+                s.sendmail(self._settings.email_from, [to], message)
         except Exception:
-            # Delivery problems must never turn into a 5xx for the caller;
-            # they are surfaced in logs for operators to investigate.
+            # Surfaced in logs for operators; never a 5xx for the caller.
             logger.error("email_send_failed", to=to, subject=subject)
-            raise
 
 
 def build_email_sender(settings: Settings) -> EmailSender:

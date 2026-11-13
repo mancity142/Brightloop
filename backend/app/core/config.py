@@ -58,11 +58,15 @@ class Settings(BaseSettings):
     payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
     stripe_secret_key: str = ""
 
     # -- Email ---------------------------------------------------------------
     smtp_host: str = "localhost"
     smtp_port: int = 1025
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_tls: Literal["none", "starttls", "ssl"] = "none"
     email_from: str = "billing@brightloop.test"
     reset_base_url: str = "http://localhost:5173/reset-password"
 
