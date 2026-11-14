@@ -27,7 +27,11 @@ from app.api import (
     taxes,
     webhooks,
 )
-from app.api.middleware import DbTransactionMiddleware, RequestContextMiddleware
+from app.api.middleware import (
+    DbTransactionMiddleware,
+    MetricsMiddleware,
+    RequestContextMiddleware,
+)
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_engine
 from app.core.errors import register_error_handlers
@@ -67,6 +71,8 @@ def create_app() -> FastAPI:
     # access log also covers commit time.
     app.add_middleware(DbTransactionMiddleware)
     app.add_middleware(RequestContextMiddleware)
+    # Metrics must be outermost (added last) so timings cover everything.
+    app.add_middleware(MetricsMiddleware)
 
     register_error_handlers(app)
 

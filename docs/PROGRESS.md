@@ -780,3 +780,41 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 16 - observability & ops (2026-11-14)
+
+**Status**: Done.
+
+**Done**
+- Metrics (DECISIONS-030): outermost `MetricsMiddleware` records
+  `bl_requests_total{method,route,status}` and a latency histogram
+  (`_bucket/_sum/_count/_max`) per route into an in-process registry;
+  `GET /api/v1/metrics` renders Prometheus text format
+  (`text/plain; version=0.0.4`) with zero new dependencies. Route labels
+  are prefix-included templates (never raw paths - bounded cardinality);
+  all histogram buckets are always exposed, including zero-filled ones.
+  Endpoint is staff/admin only - no unauthenticated metrics leak.
+- `/health` (liveness, no DB touch) and `/ready` (DB `SELECT 1`) probes
+  documented; container healthchecks already use them.
+- `docs/OPERATIONS.md` runbook: stack table, probes, metrics series +
+  RBAC scraping note, log fields and the domain events to watch,
+  migrations, seed, pg_dump backup/restore commands, a money-incident
+  checklist (refunds, bad imports, webhook replays, rate-limiter lockout)
+  and an honest list of operational limits (no automated backups, no
+  alerting pipeline, single-process metrics).
+- 5 backend tests (counter/class buckets, cumulative histogram buckets,
+  text-format validity line-by-line, RBAC on `/metrics`, probes, route
+  templates incl. `unmatched` and no raw-path leakage).
+
+**Next**: Stage B Phase 17 - CI/CD pipeline + promised docs
+(`docs/ARCHITECTURE.md`, `docs/ER_DIAGRAM.md`).
+
+**Known issues / notes**
+- Metrics are per-process (reset on restart); documented in the runbook.
+  A multi-replica deployment would want the standard Prometheus
+  multi-replica conventions - out of scope here.
+- The route template resolution reads FastAPI's effective route context
+  (its private scope entry) with safe fallbacks; the pinned FastAPI
+  version keeps this stable.
+
+---
+

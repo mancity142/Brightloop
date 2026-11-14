@@ -554,6 +554,36 @@ system records only what it can prove.
 
 ---
 
+## DECISIONS-030 - Stage B Phase 16: in-process Prometheus metrics behind staff RBAC, no exporter dependency
+
+**Decision**: Metrics are recorded by an outermost middleware into an
+in-process registry (`app/core/metrics.py`) and exposed at
+`GET /api/v1/metrics` in Prometheus text format - hand-rendered, no
+`prometheus_client` dependency. Series: `bl_requests_total
+{method,route,status}`, a latency histogram (`_bucket/_sum/_count`, all
+buckets always present including zero-filled ones) plus a `_max` gauge
+per route. Cardinality is bounded by construction: routes are recorded
+as the **prefix-included path template** (resolved from FastAPI's
+effective route context, falling back to the Starlette route and then
+`unmatched`) - never raw request paths. The endpoint sits behind
+staff/admin RBAC: scraping must present credentials, there is no
+unauthenticated metrics leak. `/health` (liveness, no DB) and `/ready`
+(DB `SELECT 1`) were already present and are documented for scraping.
+
+**Alternatives**: (a) `prometheus_client` - one more dependency for
+~80 lines of code we can own and test byte-exactly; (b) an
+unauthenticated `/metrics` - standard for internal clusters but this
+build runs anywhere, including exposed demo ports; (c) OpenTelemetry
+tracing - valuable later, out of the phase's budget.
+
+**Reason**: The registry is per-process and honest about it (documented
+in the runbook); observability here is about having dependable signals
+(counts, latency, slowest-request) without new infrastructure. Ops
+practice - probes, logs, migrations, backups, incident checklists - is
+written down in `docs/OPERATIONS.md` so it can actually be followed.
+
+---
+
 ## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
 
 **Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a

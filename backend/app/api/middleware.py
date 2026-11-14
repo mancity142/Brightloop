@@ -103,3 +103,53 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request_id=request_id,
         )
         return response
+
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    """Records per-request counters and latency into the metrics registry.
+
+    Must be the outermost middleware (added last) so timings cover the full
+    request. Routes are recorded as path templates, never raw paths, so
+    label cardinality stays bounded (see app.core.metrics).
+    """
+
+    async def dispatch(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Unhandled exceptions become 500s in the error handlers for
+            # requests that reach routing; count those that escape even that.
+            _observe(request, status=500, start=start)
+            raise
+        _observe(request, status=response.status_code, start=start)
+        return response
+
+
+def _observe(request: Request, *, status: int, start: float) -> None:
+    from app.core.metrics import observe_request
+
+    route_template = _route_template(request)
+    observe_request(
+        method=request.method,
+        route=route_template,
+        status=status,
+        duration_seconds=time.perf_counter() - start,
+    )
+
+
+def _route_template(request: Request) -> str:
+    """The prefix-included path template (e.g. ``/api/v1/invoices/{id}``).
+
+    FastAPI keeps the effective route context (with the mounted prefix) in
+    its private scope entry; fall back to the Starlette route and then to
+    ``unmatched`` so unknown-version behavior degrades safely.
+    """
+    fastapi_scope = request.scope.get("fastapi") or {}
+    context = fastapi_scope.get("effective_route_context")
+    path = getattr(context, "path", None)
+    if not path:
+        path = getattr(request.scope.get("route"), "path", None)
+    return path if path else "unmatched"
