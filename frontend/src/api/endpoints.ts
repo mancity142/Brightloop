@@ -10,6 +10,7 @@ import type {
   Price,
   Product,
   Quote,
+  Refund,
   Subscription,
   TaxRate,
   User,
@@ -57,6 +58,17 @@ export const invoicesApi = {
       amount_minor: amountMinor,
       note,
     }),
+  recordRefund: (
+    invoiceId: string,
+    amountMinor: number,
+    reason: string | null,
+  ) =>
+    api.post<Refund[]>(`/invoices/${invoiceId}/refunds`, {
+      amount_minor: amountMinor,
+      reason,
+    }),
+  listRefunds: (invoiceId: string) =>
+    api.get<Refund[]>(`/invoices/${invoiceId}/refunds`),
 };
 
 export const paymentsApi = {

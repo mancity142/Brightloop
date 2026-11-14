@@ -485,6 +485,41 @@ billing core. The two hard lines hold: no charge is ever simulated
 
 ---
 
+## DECISIONS-028 - Stage B Phase 14: refunds as staff-recorded credit notes with FIFO allocation
+
+**Decision**: Refunds are records, not gateway calls: staff record a refund
+against a **paid** invoice; the requested amount is allocated FIFO across
+the invoice's succeeded payments (oldest capture first), producing one
+immutable `Refund` row per allocation - each with a sequential credit-note
+number (`CN-` via the row-locked `document_counters`) and a copy of the
+payment's gateway identity. A payment fully covered by refunds flips to
+`refunded` (terminal for webhooks; a replayed webhook for a refunded
+payment is ignored, never resurrected). Refunding the invoice's whole paid
+amount reopens it (`open`, `paid_at` cleared, `amount_paid_minor` 0, so it
+can genuinely be paid again); a partial refund leaves the invoice `paid`.
+Refunding more than the refundable amount is rejected with the exact
+`refundable_minor` figure. Analytics report gross revenue and refunds as
+separate month-to-date lines - refunds are never silently netted into
+revenue. Gateway-initiated refunds (`refund.processed` webhooks and
+gateway-side refund APIs) are explicitly out of scope for this phase.
+
+**Alternatives**: (a) net the refund into `amount_paid_minor` immediately -
+contradicts the "paid means fully paid" invariant and makes a partially
+refunded invoice look open with a fake outstanding balance; (b) single
+aggregate refund row per request - loses the per-payment audit trail that
+makes reconciliation (Phase 15) possible; (c) wait for real gateway refund
+APIs - Stripe is unimplemented and Razorpay refunds are dashboard-first;
+recording the truth staff-side now keeps the ledger honest meanwhile.
+
+**Reason**: Every money row is a recorded fact: credit notes reference
+exactly one payment, amounts are capped by the paid amount, and the
+invoice state machine stays simple (paid/open only transitions the
+existing statuses). This is the accounting-correct model for the phase's
+budget; the gateway-integration path can be added behind the same
+service method when a real gateway credential exists.
+
+---
+
 ## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
 
 **Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a

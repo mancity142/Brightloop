@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.models.catalog import IntervalUnit, Plan
 from app.models.invoices import Invoice, InvoiceStatus
-from app.models.payments import Payment, PaymentStatus
+from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
 
 # Monthly normalization factors (basis points), shared by the Python helper
@@ -138,6 +138,18 @@ class AnalyticsService:
             bucket = revenue.setdefault(currency, CurrencyTotals(currency))
             bucket.add(int(amount_sum or 0))
 
+        # Refunds are recorded facts, not netted silently into revenue: the
+        # snapshot reports gross revenue and refunds side by side.
+        refunds: dict[str, CurrencyTotals] = {}
+        refund_rows = self._session.execute(
+            select(Refund.currency, func.sum(Refund.amount_minor))
+            .where(Refund.created_at >= month_start)
+            .group_by(Refund.currency)
+        ).all()
+        for currency, amount_sum in refund_rows:
+            bucket = refunds.setdefault(currency, CurrencyTotals(currency))
+            bucket.add(int(amount_sum or 0))
+
         receivables: dict[str, CurrencyTotals] = {}
         overdue_count = 0
         open_rows = self._session.execute(
@@ -160,6 +172,9 @@ class AnalyticsService:
             "mrr_by_currency": [b.as_dict() for b in mrr.values()],
             "revenue_this_month_by_currency": [
                 b.as_dict() for b in revenue.values()
+            ],
+            "refunds_this_month_by_currency": [
+                b.as_dict() for b in refunds.values()
             ],
             "open_receivables_by_currency": [
                 b.as_dict() for b in receivables.values()

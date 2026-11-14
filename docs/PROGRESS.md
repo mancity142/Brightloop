@@ -671,3 +671,63 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 14 - refunds + credit notes (2026-11-14)
+
+**Status**: Done.
+
+**Done**
+- `Refund` model (`app/models/payments.py`) + migration `0009_refunds`:
+  one immutable row per FIFO allocation against a succeeded payment,
+  sequential credit-note number (`CN-` via the row-locked
+  `document_counters`), gateway identity copied from the payment
+  (DECISIONS-028).
+- `PaymentService.record_refund` (staff-only): refunds only on **paid**
+  invoices; amount allocated FIFO across succeeded payments (oldest
+  capture first); a payment fully covered by refunds flips to
+  `refunded` (`refunded_at` set); refunding the whole paid amount
+  reopens the invoice (`open`, `paid_at` cleared, `amount_paid_minor`
+  back to 0 - it can genuinely be paid again); partial refunds keep the
+  invoice `paid`. Over-refunding is rejected with the exact
+  `refundable_minor` figure. Unknown/targeted-payment mismatches 404;
+  zero/negative amounts 422.
+- Webhook safety: a replayed webhook for a **refunded** payment is
+  ignored (logged `webhook_replay_ignored_refunded`) - refunded is
+  terminal, a payment is never resurrected.
+- API: `POST /invoices/{id}/refunds` (201, admin+staff, returns the
+  created allocations), `GET /invoices/{id}/refunds` (staff + owning
+  customer), `GET /refunds` (admin+staff, `invoice_id`/`customer_id`
+  filters), `GET /refunds/{id}` (staff + owning customer; another
+  customer's refund 403).
+- Analytics snapshot: `refunds_this_month_by_currency` reported beside
+  gross revenue - refunds are never silently netted into revenue.
+- 12 backend tests (full/partial/split-FIFO/targeted refunds, invoice
+  reopen + genuine repay, over-refund, open/void invoice rejection,
+  zero amounts, unknown payment, RBAC 403s, listing filters, credit-note
+  sequence) - suite **164/164**; ruff + mypy clean.
+- Frontend: `Refund` type + `invoicesApi.recordRefund/listRefunds`;
+  admin invoices page shows an inline refund form (amount + reason) on
+  paid invoices; vitest 12/12, build clean.
+- E2E: new scenario - staff pays an invoice manually, records a partial
+  refund (invoice stays `Paid`), then the full refund (invoice returns
+  to `Open`): **10/10** on the dedicated ports. Dev database migrated
+  (`alembic upgrade head`) for the E2E host server.
+
+**Next**: Stage B Phase 15 - bank-statement reconciliation.
+
+**Known issues / notes**
+- Gateway-initiated refunds (`refund.processed` webhooks, gateway-side
+  refund APIs) are intentionally out of scope; recorded refunds are the
+  source of truth until a real gateway credential exists (documented in
+  DECISIONS-028).
+- Found and fixed a latent Phase 13 bug while rebuilding the demo stack:
+  `httpx` (now a runtime dependency of the Razorpay adapter) was only
+  declared in the dev dependency group, so the production image crashed
+  on import (`ModuleNotFoundError: No module named 'httpx'`). It is now
+  a main dependency in `pyproject.toml` and the rebuilt backend/worker
+  containers are verified healthy.
+- The `paymentstatus` enum already contained `refunded` from Stage A, so
+  no enum migration was needed; the analytics snapshot gained a key
+  (`refunds_this_month_by_currency`) which is additive for API clients.
+
+---
+

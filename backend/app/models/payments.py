@@ -1,7 +1,8 @@
-"""Payment model: every attempted capture against an invoice.
+"""Payment models: attempted captures (payments) and refunds.
 
 ``(gateway, gateway_payment_id)`` is unique so webhook replays cannot create
-double payments; manual payments have no gateway reference.
+double payments; manual payments have no gateway reference. Refunds are
+immutable staff-recorded allocations against succeeded payments.
 """
 
 from __future__ import annotations
@@ -67,3 +68,41 @@ class Payment(Base):
     )
     succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Refund(Base):
+    """A staff-recorded refund against a succeeded payment (DECISIONS-028).
+
+    A refund request is allocated FIFO across the invoice's succeeded
+    payments; each allocation becomes one immutable row referencing exactly
+    one payment, with a sequential credit-note number (``CN-``). Gateway
+    identity is copied from the payment so the row stays self-describing.
+    Money is never recomputed here - amounts are recorded facts.
+    """
+
+    __tablename__ = "refunds"
+    __table_args__ = (
+        Index("ix_refunds_invoice_created", "invoice_id", "created_at"),
+        Index("ix_refunds_customer_created", "customer_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False
+    )
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("payments.id", ondelete="RESTRICT"), nullable=False
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    gateway: Mapped[str] = mapped_column(String(30), nullable=False)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

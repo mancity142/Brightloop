@@ -16,6 +16,8 @@ let invoiceNumber: string;
 let invoiceTotal: number;
 let manualInvoiceNumber: string;
 let manualInvoiceTotal: number;
+let refundInvoiceNumber: string;
+let refundInvoiceTotal: number;
 let subscriptionId: string;
 
 test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
@@ -26,11 +28,14 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   const customerId = await createCustomer(request, customerEmail);
   const first = await createSubscription(request, customerId, catalog);
   const second = await createSubscription(request, customerId, catalog);
+  const third = await createSubscription(request, customerId, catalog);
   subscriptionId = first.subscription_id;
   invoiceNumber = first.invoice_number;
   invoiceTotal = first.invoice_total;
   manualInvoiceNumber = second.invoice_number;
   manualInvoiceTotal = second.invoice_total;
+  refundInvoiceNumber = third.invoice_number;
+  refundInvoiceTotal = third.invoice_total;
 });
 
 test("customer pays an open invoice through mock checkout + webhook", async ({
@@ -92,4 +97,36 @@ test("staff records a manual payment from the admin invoices page", async ({
   await row.getByPlaceholder("Note (optional)").fill("E2E bank transfer");
   await row.getByRole("button", { name: "Record payment" }).click();
   await expect(row.getByText("Paid", { exact: true })).toBeVisible();
+});
+
+test("staff records a partial then a full refund from the admin invoices page", async ({
+  page,
+}) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "Invoices" }).click();
+
+  const row = page.locator("tr", { has: page.getByText(refundInvoiceNumber) });
+  await expect(row).toBeVisible();
+
+  // Make it paid first (manual payment), then refund a part of it.
+  await row.getByPlaceholder("Amount (minor)").fill(String(refundInvoiceTotal));
+  await row.getByPlaceholder("Note (optional)").fill("E2E refund setup");
+  await row.getByRole("button", { name: "Record payment" }).click();
+  await expect(row.getByText("Paid", { exact: true })).toBeVisible();
+
+  await row.getByPlaceholder("Refund (minor)").fill("100");
+  await row.getByPlaceholder("Reason (optional)").fill("E2E partial credit");
+  await row.getByRole("button", { name: "Refund" }).click();
+  await expect(row.getByText("Paid", { exact: true })).toBeVisible();
+
+  // Full refund reopens the invoice.
+  await row
+    .getByPlaceholder("Refund (minor)")
+    .fill(String(refundInvoiceTotal - 100));
+  await row.getByPlaceholder("Reason (optional)").fill("E2E full credit");
+  await row.getByRole("button", { name: "Refund" }).click();
+  await expect(row.getByText("Open", { exact: true })).toBeVisible();
 });

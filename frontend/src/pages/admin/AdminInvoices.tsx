@@ -12,6 +12,9 @@ export function AdminInvoices() {
   // Per-invoice manual payment form state.
   const [amountDraft, setAmountDraft] = useState<Record<string, string>>({});
   const [noteDraft, setNoteDraft] = useState<Record<string, string>>({});
+  // Per-invoice refund form state (paid invoices only).
+  const [refundDraft, setRefundDraft] = useState<Record<string, string>>({});
+  const [reasonDraft, setReasonDraft] = useState<Record<string, string>>({});
 
   const reload = useCallback(async () => {
     try {
@@ -50,6 +53,27 @@ export function AdminInvoices() {
       );
       setAmountDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       setNoteDraft((draft) => ({ ...draft, [invoice.id]: "" }));
+      await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String((err as Error).message));
+    }
+  }
+
+  async function recordRefund(invoice: Invoice) {
+    setError(null);
+    const amount = Number(refundDraft[invoice.id] ?? "");
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setError("Enter the refund amount as a positive integer in minor units.");
+      return;
+    }
+    try {
+      await invoicesApi.recordRefund(
+        invoice.id,
+        amount,
+        reasonDraft[invoice.id] || null,
+      );
+      setRefundDraft((draft) => ({ ...draft, [invoice.id]: "" }));
+      setReasonDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       await reload();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
@@ -133,6 +157,36 @@ export function AdminInvoices() {
                       </button>
                       <button type="button" onClick={() => voidInvoice(invoice)}>
                         Void
+                      </button>
+                    </div>
+                  )}
+                  {invoice.status === "paid" && (
+                    <div className="inline-form">
+                      <input
+                        type="number"
+                        placeholder="Refund (minor)"
+                        min={1}
+                        value={refundDraft[invoice.id] ?? ""}
+                        onChange={(e) =>
+                          setRefundDraft((d) => ({
+                            ...d,
+                            [invoice.id]: e.target.value,
+                          }))
+                        }
+                      />
+                      <input
+                        type="text"
+                        placeholder="Reason (optional)"
+                        value={reasonDraft[invoice.id] ?? ""}
+                        onChange={(e) =>
+                          setReasonDraft((d) => ({
+                            ...d,
+                            [invoice.id]: e.target.value,
+                          }))
+                        }
+                      />
+                      <button type="button" onClick={() => recordRefund(invoice)}>
+                        Refund
                       </button>
                     </div>
                   )}

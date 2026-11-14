@@ -129,6 +129,20 @@ export interface Payment {
   created_at: string;
 }
 
+export interface Refund {
+  id: string;
+  number: string;
+  invoice_id: string;
+  payment_id: string;
+  customer_id: string;
+  gateway: string;
+  gateway_payment_id: string | null;
+  amount_minor: number;
+  currency: string;
+  reason: string | null;
+  created_at: string;
+}
+
 export interface CheckoutResponse {
   payment: Payment;
   checkout_url: string | null;

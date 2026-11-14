@@ -1,4 +1,4 @@
-"""Payment routes: list/get, manual records (staff), gateway checkout."""
+"""Payment routes: list/get, manual records (staff), gateway checkout, refunds."""
 
 from __future__ import annotations
 
@@ -10,13 +10,15 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
-from app.models.payments import Payment, PaymentStatus
+from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.user import User, UserRole
 from app.schemas.payments import (
     CheckoutRequest,
     CheckoutResponse,
     ManualPaymentCreate,
     PaymentOut,
+    RefundCreate,
+    RefundOut,
 )
 from app.services.payment_service import PaymentService
 
@@ -87,3 +89,68 @@ def start_checkout(
     return CheckoutResponse(
         payment=payment, checkout_url=session.info.get("checkout_url")
     )
+
+
+# -- Refunds (DECISIONS-028) --------------------------------------------------
+
+
+@router.post(
+    "/invoices/{invoice_id}/refunds",
+    status_code=status.HTTP_201_CREATED,
+    response_model=list[RefundOut],
+)
+def record_refund(
+    invoice_id: uuid.UUID,
+    payload: RefundCreate,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.staff))],
+) -> list[Refund]:
+    """Record a refund against a paid invoice (allocated FIFO across its
+    succeeded payments; each allocation is one credit note)."""
+    return PaymentService(session).record_refund(
+        invoice_id,
+        actor=actor,
+        amount_minor=payload.amount_minor,
+        reason=payload.reason,
+        payment_id=payload.payment_id,
+    )
+
+
+@router.get("/invoices/{invoice_id}/refunds", response_model=list[RefundOut])
+def list_invoice_refunds(
+    invoice_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[Refund]:
+    return PaymentService(session).list_refunds(
+        actor=actor, invoice_id=invoice_id, customer_id=None, limit=limit, offset=offset
+    )
+
+
+@router.get("/refunds", response_model=list[RefundOut])
+def list_refunds(
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    invoice_id: uuid.UUID | None = None,
+    customer_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[Refund]:
+    return PaymentService(session).list_refunds(
+        actor=actor,
+        invoice_id=invoice_id,
+        customer_id=customer_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/refunds/{refund_id}", response_model=RefundOut)
+def get_refund(
+    refund_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> Refund:
+    return PaymentService(session).get_refund(refund_id, actor=actor)

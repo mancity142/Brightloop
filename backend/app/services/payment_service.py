@@ -1,4 +1,4 @@
-"""Payments: manual records, gateway checkout and webhook application.
+"""Payments: manual records, gateway checkout, webhook application, refunds.
 
 Payment application rules (one transaction):
 - A payment applies only to an OPEN invoice; the invoice's ``amount_paid``
@@ -8,6 +8,15 @@ Payment application rules (one transaction):
   ``active`` when its open invoice is fully paid.
 - ``(gateway, gateway_payment_id)`` is unique: a replayed webhook is answered
   200 without applying anything again (idempotency).
+
+Refund rules (DECISIONS-028, one transaction):
+- Staff record refunds against PAID invoices; the amount is allocated FIFO
+  across the invoice's succeeded payments, one immutable ``Refund`` row per
+  allocation, each with a sequential credit-note number (``CN-``).
+- A payment fully covered by refunds flips to ``refunded``.
+- Refunding the invoice's whole paid amount reopens it (``open``, no
+  ``paid_at``); a partial refund leaves it ``paid`` with a recorded credit.
+- Refunding more than the paid amount is rejected - money is never invented.
 """
 
 from __future__ import annotations
@@ -18,7 +27,7 @@ import uuid
 from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -30,17 +39,34 @@ from app.core.errors import (
     ValidationError,
 )
 from app.core.state_machine import assert_subscription_transition
-from app.models.invoices import Invoice, InvoiceStatus
-from app.models.payments import Payment, PaymentStatus
+from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
+from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.gateways import MANUAL_GATEWAY, get_gateway
 
 logger = structlog.get_logger(__name__)
 
+CREDIT_NOTE_PREFIX = "CN"
+
 
 def _remaining_minor(invoice: Invoice) -> int:
     return invoice.total_minor - invoice.amount_paid_minor
+
+
+def next_credit_note_number(session: Session) -> str:
+    """Sequential credit-note number, guarded by a row lock on the counter."""
+    counter = session.scalar(
+        select(DocumentCounter)
+        .where(DocumentCounter.name == "credit_note")
+        .with_for_update()
+    )
+    if counter is None:
+        counter = DocumentCounter(name="credit_note", value=0)
+        session.add(counter)
+        session.flush()
+    counter.value += 1
+    return f"{CREDIT_NOTE_PREFIX}-{counter.value:06d}"
 
 
 class PaymentService:
@@ -226,6 +252,13 @@ class PaymentService:
                 gateway_payment_id=gateway_payment_id,
             )
             return payment  # idempotent replay: nothing applied again
+        if payment.status == PaymentStatus.refunded:
+            logger.info(
+                "webhook_replay_ignored_refunded",
+                gateway=gateway_name,
+                gateway_payment_id=gateway_payment_id,
+            )
+            return payment  # refunded is terminal; never resurrect a refund
         if payment.status == PaymentStatus.failed:
             raise ConflictError("This payment attempt already failed.")
 
@@ -273,3 +306,165 @@ class PaymentService:
             amount_minor=payment.amount_minor,
             invoice_status=invoice.status.value,
         )
+
+    # -- Refunds (DECISIONS-028) ----------------------------------------------
+
+    def _refunded_per_payment(self, payment_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+        if not payment_ids:
+            return {}
+        rows = self._session.execute(
+            select(Refund.payment_id, func.coalesce(func.sum(Refund.amount_minor), 0))
+            .where(Refund.payment_id.in_(payment_ids))
+            .group_by(Refund.payment_id)
+        ).all()
+        return {payment_id: int(total) for payment_id, total in rows}
+
+    def _invoice_refunded_minor(self, invoice_id: uuid.UUID) -> int:
+        return int(
+            self._session.scalar(
+                select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(
+                    Refund.invoice_id == invoice_id
+                )
+            )
+            or 0
+        )
+
+    def _payments_for_refund(self, invoice: Invoice, payment_id: uuid.UUID | None) -> list[Payment]:
+        stmt = (
+            select(Payment)
+            .where(
+                Payment.invoice_id == invoice.id,
+                Payment.status.in_((PaymentStatus.succeeded, PaymentStatus.refunded)),
+            )
+            .order_by(Payment.succeeded_at.asc(), Payment.created_at.asc())
+        )
+        if payment_id is not None:
+            stmt = stmt.where(Payment.id == payment_id)
+        return list(self._session.scalars(stmt))
+
+    def record_refund(
+        self,
+        invoice_id: uuid.UUID,
+        *,
+        actor: User,
+        amount_minor: int,
+        reason: str | None,
+        payment_id: uuid.UUID | None = None,
+    ) -> list[Refund]:
+        """Record a refund against a paid invoice (staff-only, one transaction).
+
+        The amount is allocated FIFO across the invoice's succeeded payments;
+        each allocation becomes one immutable ``Refund`` row with its own
+        credit-note number. Returns every allocation created.
+        """
+        if amount_minor <= 0:
+            raise ValidationError(
+                "Refund amount must be positive.", details={"field": "amount_minor"}
+            )
+        invoice = self._load_invoice(invoice_id)
+        if invoice.status != InvoiceStatus.paid:
+            raise ConflictError(
+                f"Refunds are only possible on paid invoices "
+                f"(invoice is {invoice.status.value})."
+            )
+
+        candidate_payments = self._payments_for_refund(invoice, payment_id)
+        if payment_id is not None and not candidate_payments:
+            raise NotFoundError(
+                "Payment not found for this invoice, or not refundable."
+            )
+
+        refunded_per_payment = self._refunded_per_payment(
+            [payment.id for payment in candidate_payments]
+        )
+        room_total = sum(
+            payment.amount_minor - refunded_per_payment.get(payment.id, 0)
+            for payment in candidate_payments
+        )
+        already_refunded = self._invoice_refunded_minor(invoice.id)
+        if amount_minor > room_total or already_refunded + amount_minor > invoice.total_minor:
+            raise UnprocessableError(
+                "Refund exceeds the refundable amount.",
+                details={
+                    "field": "amount_minor",
+                    "requested_minor": amount_minor,
+                    "refundable_minor": min(room_total, invoice.total_minor - already_refunded),
+                },
+            )
+
+        now = datetime.now(UTC)
+        refunds: list[Refund] = []
+        remaining = amount_minor
+        for payment in candidate_payments:
+            if remaining <= 0:
+                break
+            room = payment.amount_minor - refunded_per_payment.get(payment.id, 0)
+            if room <= 0:
+                continue
+            take = min(room, remaining)
+            refund = Refund(
+                number=next_credit_note_number(self._session),
+                invoice_id=invoice.id,
+                payment_id=payment.id,
+                customer_id=invoice.customer_id,
+                gateway=payment.gateway,
+                gateway_payment_id=payment.gateway_payment_id,
+                amount_minor=take,
+                currency=invoice.currency,
+                reason=reason,
+                created_by_id=actor.id,
+                created_at=now,
+            )
+            self._session.add(refund)
+            refunds.append(refund)
+            refunded_per_payment[payment.id] = (
+                refunded_per_payment.get(payment.id, 0) + take
+            )
+            if refunded_per_payment[payment.id] >= payment.amount_minor:
+                payment.status = PaymentStatus.refunded
+                payment.refunded_at = now
+            remaining -= take
+
+        total_refunded = already_refunded + amount_minor
+        if total_refunded >= invoice.total_minor:
+            # Whole invoice refunded: the money is back with the customer.
+            invoice.status = InvoiceStatus.open
+            invoice.paid_at = None
+            invoice.amount_paid_minor = 0
+        self._session.flush()
+        logger.info(
+            "refund_recorded",
+            invoice_number=invoice.number,
+            amount_minor=amount_minor,
+            allocations=[str(r.id) for r in refunds],
+            invoice_status=invoice.status.value,
+        )
+        return refunds
+
+    def list_refunds(
+        self,
+        *,
+        actor: User,
+        invoice_id: uuid.UUID | None,
+        customer_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> list[Refund]:
+        stmt = select(Refund).order_by(Refund.created_at.desc())
+        if actor.role == UserRole.customer:
+            stmt = stmt.where(Refund.customer_id == actor.id)
+        else:
+            if invoice_id is not None:
+                stmt = stmt.where(Refund.invoice_id == invoice_id)
+            if customer_id is not None:
+                stmt = stmt.where(Refund.customer_id == customer_id)
+        stmt = stmt.limit(limit).offset(offset)
+        return list(self._session.scalars(stmt))
+
+    def get_refund(self, refund_id: uuid.UUID, *, actor: User) -> Refund:
+        refund = self._session.get(Refund, refund_id)
+        if refund is None:
+            raise NotFoundError("Refund not found.")
+        if actor.role == UserRole.customer and refund.customer_id != actor.id:
+            raise PermissionDeniedError("This refund belongs to another customer.")
+        return refund
