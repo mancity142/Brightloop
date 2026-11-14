@@ -731,3 +731,52 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 15 - bank-statement reconciliation (2026-11-14)
+
+**Status**: Done.
+
+**Done**
+- `BankStatement`/`BankStatementRow` models + migration
+  `0010_reconciliation`: statements are hash-identified (SHA-256 of the
+  exact content - re-import is a 409, no double payments) and rows store
+  the bank facts plus the deterministic decision and a human-readable
+  note (DECISIONS-029).
+- `ReconciliationService`: strict CSV parsing (line-numbered validation
+  errors for header/dates/amounts/currency), then per-row matching:
+  invoice-number reference + exact remaining due -> manual payment via
+  `PaymentService.record_manual` (audited note cites file and line);
+  wrong amount/currency/closed invoice -> flagged, nothing recorded;
+  no reference + exactly one open invoice with that remaining due ->
+  matched; several -> `ambiguous`; none -> `unmatched`. A row never
+  creates a partial payment.
+- API: `POST /reconciliation/statements` (admin+staff, returns the
+  statement with rows + per-status counts + recorded total),
+  `GET /reconciliation/statements`, `GET /reconciliation/statements/{id}`
+  (404 on unknown). Customers are 403 everywhere.
+- Frontend: admin "Reconciliation" page with CSV file upload, per-row
+  result table (status badges + notes) and import history; route
+  `/admin/reconciliation` and nav link (staff/admin only).
+- 10 backend tests (reference match, amount mismatch, unique-amount
+  match, ambiguity, unknown reference, currency mismatch, same-invoice
+  double-row refused, re-import 409, malformed CSVs with line numbers,
+  RBAC, listing round-trip) - suite **174/174**; ruff + mypy clean
+  (65 files).
+- E2E: admin uploads a statement through the UI file input and sees
+  Matched: 1 / Unmatched: 1 with row notes - **11/11**. Dev database
+  migrated for the E2E host server.
+- Fixed two latent issues exposed by the growing demo database:
+  `GET /products` now lists newest first (the oldest-first order pushed
+  new products past the 50-row page), and the catalog page gained
+  previous/next pagination instead of silently truncating.
+
+**Next**: Stage B Phase 16 - observability & ops.
+
+**Known issues / notes**
+- Statement rows must reference an invoice number or match a unique
+  remaining amount; ambiguous rows require the operator to re-submit
+  with a reference (by design - no guessing).
+- Gateway-side statement formats (MT940/CAMT) are out of scope; the CSV
+  contract is documented on the page itself.
+
+---
+

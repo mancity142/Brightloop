@@ -21,6 +21,11 @@ from app.models.invoices import (  # noqa: F401
 )
 from app.models.payments import Payment, PaymentStatus  # noqa: F401
 from app.models.quotes import Quote, QuoteStatus  # noqa: F401
+from app.models.reconciliation import (  # noqa: F401
+    BankStatement,
+    BankStatementRow,
+    StatementRowStatus,
+)
 from app.models.subscriptions import Subscription, SubscriptionStatus  # noqa: F401
 from app.models.user import (  # noqa: F401
     PasswordResetToken,

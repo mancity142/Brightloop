@@ -520,6 +520,40 @@ service method when a real gateway credential exists.
 
 ---
 
+## DECISIONS-029 - Stage B Phase 15: bank-statement reconciliation with deterministic matching, no guessing
+
+**Decision**: Staff upload a bank-statement CSV (strict documented
+columns: `date, description, amount_minor, currency`; ISO dates, integer
+minor units). Each row is matched by deterministic rules, in order: (1)
+the description references an invoice number (`INV-######`) and the
+amount equals that invoice's remaining due in its currency -> matched and
+recorded as a manual payment through `PaymentService.record_manual` (the
+same audited path as a hand-entered transfer); (2) a referenced invoice
+with a disagreeing amount/currency/status is flagged `amount_mismatch` or
+`unmatched`, never recorded; (3) without a reference, exactly one open
+invoice with that remaining due -> matched with an explanatory note; (4)
+several candidates -> `ambiguous`; (5) otherwise `unmatched`. A row
+matched earlier in the same statement pays the invoice in full, so a
+second row for it is refused (`not open`). Re-importing the same file is
+rejected on the SHA-256 content hash - no double payments. Rows never
+create partial payments: a bank row must equal a full remaining due,
+because guessing how to split a payment would be inventing money.
+
+**Alternatives**: (a) fuzzy matching (amount ± tolerance, description
+similarity) - silently creates wrong ledger entries and hides mismatches;
+(b) CSV column auto-detection - banks differ infinitely; a fixed format
+with hard validation errors (line numbers in messages) is teachable and
+testable; (c) apply arbitrary partial payments from statement rows -
+requires an allocation policy that does not exist yet.
+
+**Reason**: Reconciliation is the control that catches money errors, so
+its own logic must produce zero false positives. Every decision is
+stored on the row (`matched/unmatched/ambiguous/amount_mismatch` +
+human-readable note), so an operator can review and act manually; the
+system records only what it can prove.
+
+---
+
 ## DECISIONS-023 - Phase 11: Redis-backed rate limiter, fail open on store outage
 
 **Decision**: When `REDIS_URL` is set, the sliding-window limiter moves to a

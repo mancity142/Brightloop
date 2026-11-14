@@ -50,6 +50,13 @@ async function request<T>(
 
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
+  getWithQuery: <T>(path: string, params: Record<string, string | number>) =>
+    request<T>(
+      "GET",
+      `${path}?${new URLSearchParams(
+        Object.entries(params).map(([k, v]) => [k, String(v)]),
+      ).toString()}`,
+    ),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
 };

@@ -12,15 +12,20 @@ interface CatalogState {
   taxes: TaxRate[];
 }
 
+const PAGE_SIZE = 50;
+
 export function AdminCatalog() {
   const [state, setState] = useState<CatalogState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const products = await catalogApi.listProducts();
+        const products = await catalogApi.listProducts(page * PAGE_SIZE, PAGE_SIZE);
+        if (!cancelled) setHasMore(products.length === PAGE_SIZE);
         const plans: Record<string, Plan[]> = {};
         const prices: Record<string, Price[]> = {};
         for (const product of products) {
@@ -40,7 +45,7 @@ export function AdminCatalog() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [page]);
 
   if (error !== null) return <ErrorNote message={error} />;
   if (state === null) return <p className="muted">Loading catalog…</p>;
@@ -84,6 +89,26 @@ export function AdminCatalog() {
             )}
           </tbody>
         </table>
+        <p className="muted">
+          Showing products {page * PAGE_SIZE + 1}–
+          {page * PAGE_SIZE + state.products.length} (newest first){" "}
+          <button
+            type="button"
+            className="link"
+            disabled={page === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+          >
+            Previous
+          </button>{" "}
+          <button
+            type="button"
+            className="link"
+            disabled={!hasMore}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            Next
+          </button>
+        </p>
       </Section>
       <Section title="Tax rates">
         <table>

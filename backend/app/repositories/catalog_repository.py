@@ -28,7 +28,7 @@ class CatalogRepository:
     def list_products(self, *, limit: int, offset: int) -> list[Product]:
         return list(
             self._session.scalars(
-                select(Product).order_by(Product.created_at).limit(limit).offset(offset)
+                select(Product).order_by(Product.created_at.desc()).limit(limit).offset(offset)
             )
         )
 

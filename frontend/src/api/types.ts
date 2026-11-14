@@ -143,6 +143,30 @@ export interface Refund {
   created_at: string;
 }
 
+export interface BankStatementRow {
+  id: string;
+  statement_id: string;
+  line_number: number;
+  occurred_on: string;
+  description: string;
+  amount_minor: number;
+  currency: string;
+  status: "matched" | "unmatched" | "ambiguous" | "amount_mismatch";
+  invoice_id: string | null;
+  payment_id: string | null;
+  note: string | null;
+}
+
+export interface BankStatement {
+  id: string;
+  filename: string;
+  row_count: number;
+  created_at: string;
+  rows?: BankStatementRow[];
+  status_counts?: Record<string, number>;
+  recorded_payments_minor?: number;
+}
+
 export interface CheckoutResponse {
   payment: Payment;
   checkout_url: string | null;

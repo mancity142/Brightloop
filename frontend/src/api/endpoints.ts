@@ -2,6 +2,7 @@
 
 import { api } from "./client";
 import type {
+  BankStatement,
   CheckoutResponse,
   Discount,
   Invoice,
@@ -26,7 +27,8 @@ export const authApi = {
 };
 
 export const catalogApi = {
-  listProducts: () => api.get<Product[]>("/products"),
+  listProducts: (offset = 0, limit = 50) =>
+    api.getWithQuery<Product[]>("/products", { offset, limit }),
   listPlans: (productId: string) => api.get<Plan[]>(`/products/${productId}/plans`),
   listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
   listTaxes: () => api.get<TaxRate[]>("/taxes"),
@@ -75,4 +77,13 @@ export const paymentsApi = {
   list: () => api.get<Payment[]>("/payments"),
   checkout: (invoiceId: string, gateway: "mock" | "razorpay" | "stripe") =>
     api.post<CheckoutResponse>(`/invoices/${invoiceId}/pay`, { gateway }),
+};
+
+export const reconciliationApi = {
+  importStatement: (filename: string, content: string) =>
+    api.post<BankStatement>("/reconciliation/statements", {
+      filename,
+      content,
+    }),
+  listStatements: () => api.get<BankStatement[]>("/reconciliation/statements"),
 };

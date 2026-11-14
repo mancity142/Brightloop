@@ -16,6 +16,7 @@ export function Layout() {
         { to: "/admin/subscriptions", label: "Subscriptions" },
         { to: "/admin/invoices", label: "Invoices" },
         { to: "/admin/discounts", label: "Discounts" },
+        { to: "/admin/reconciliation", label: "Reconciliation" },
       ]
     : user !== null
       ? [

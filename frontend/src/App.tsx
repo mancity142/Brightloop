@@ -9,6 +9,7 @@ import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
 import { AdminInvoices } from "./pages/admin/AdminInvoices";
 import { AdminQuotes } from "./pages/admin/AdminQuotes";
+import { AdminReconciliation } from "./pages/admin/AdminReconciliation";
 import { AdminSubscriptions } from "./pages/admin/AdminSubscriptions";
 import { CustomerInvoices } from "./pages/customer/CustomerInvoices";
 import { CustomerSubscriptions } from "./pages/customer/CustomerSubscriptions";
@@ -87,6 +88,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin", "staff"]}>
               <AdminDiscounts />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/reconciliation"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminReconciliation />
             </RequireRole>
           }
         />

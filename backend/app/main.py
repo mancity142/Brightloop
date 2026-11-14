@@ -22,6 +22,7 @@ from app.api import (
     invoices,
     payments,
     quotes,
+    reconciliation,
     subscriptions,
     taxes,
     webhooks,
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
     app.include_router(invoices.router, prefix="/api/v1")
     app.include_router(discounts.router, prefix="/api/v1")
     app.include_router(payments.router, prefix="/api/v1")
+    app.include_router(reconciliation.router, prefix="/api/v1")
     # Webhooks are gateway-facing: no /api/v1 prefix, no session auth.
     app.include_router(webhooks.router)
 
