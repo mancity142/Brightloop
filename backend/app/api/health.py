@@ -6,11 +6,10 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import get_metrics_actor
 from app.core.db import get_db
 from app.core.metrics import render_prometheus
 from app.core.version import APP_VERSION
-from app.models.user import UserRole
 
 router = APIRouter(tags=["health"])
 
@@ -32,7 +31,7 @@ def ready(db: Session = Depends(get_db)) -> dict:
     response_class=Response,
 )
 def metrics(
-    _actor: object = Depends(require_roles(UserRole.admin, UserRole.staff)),
+    _actor: object = Depends(get_metrics_actor),
 ) -> Response:
     return Response(
         content=render_prometheus(),

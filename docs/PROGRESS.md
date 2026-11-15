@@ -1087,3 +1087,45 @@ provisioning + runbook queries.
   BACKUPS.md and the scope doc (DECISIONS-034).
 - The drill database is dropped at the end; promotion of a restored copy
   is intentionally manual.
+
+---
+
+## Stage C Phase 23 - monitoring: Prometheus + Grafana wired to the metrics endpoint (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- `/api/v1/metrics` now accepts `Authorization: Bearer
+  <METRICS_SCRAPE_TOKEN>` (constant-time compare, empty = disabled) in
+  addition to the staff/admin session cookie (`get_metrics_actor` in
+  `app/api/deps.py`); cookie behavior unchanged. New
+  `METRICS_SCRAPE_TOKEN` setting + `.env.example` entry.
+- Compose profile `monitoring`: `prometheus` (scrapes backend:8000 with
+  the token, `infra/monitoring/prometheus.yml`) and `grafana`
+  (auto-provisioned datasource + `Brightloop Billing` dashboard with four
+  panels: request rate by status class, p95 latency per route, 5xx rate,
+  slowest route - only series that exist).
+- Demo stack sets a matching demo token with an explicit change-me
+  comment. `docs/OPERATIONS.md`: metrics section rewritten (two
+  authenticators, monitoring stack commands, useful queries); backup
+  section replaced with a pointer to `docs/BACKUPS.md`; the "known
+  operational limits" list updated (backups exist, alerting still not
+  bundled). Scope doc metrics bullet updated.
+
+**Verification (measured)**
+- pytest **215 passed / 0 failed / 0 skipped** (211 + 4 new bearer-token
+  tests: accepted, wrong token 401, customer cookie 403, unset token
+  401); ruff clean; mypy clean (67 files).
+- Live stack: `--profile monitoring up -d --build prometheus` ->
+  `up{job="brightloop-backend"}` = **1** with `bl_requests_total` series
+  present in Prometheus; Grafana `/api/health` 200 (v13.3.1), datasource
+  `prometheus` health OK, dashboard `brightloop-billing` HTTP 200.
+
+**Next**: Stage C Phase 24 - hardened production compose (no published
+backend port, TLS edge, secrets hygiene) + verification against it.
+
+**Known issues / notes**
+- No alert rules shipped (environment-specific; documented as remaining
+  gap).
+- Demo Grafana credentials admin/admin and demo scrape token are
+  explicitly change-me values for the demo profile only.

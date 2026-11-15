@@ -54,6 +54,9 @@ services:
       LOG_LEVEL: INFO
       CORS_ORIGINS: http://localhost:5173
       SMTP_HOST: mailpit
+      # Demo value only; matches prometheus.yml credentials (DECISIONS-035).
+      # A real deployment must change it (see docs/OPERATIONS.md).
+      METRICS_SCRAPE_TOKEN: metrics-scrape-demo-token-change-me
     ports:
       - "8000:8000"
     healthcheck:
@@ -117,6 +120,36 @@ services:
       VITE_API_PROXY: http://backend:8000
     ports:
       - "5173:5173"
+
+  # Prometheus + Grafana (DECISIONS-035). Opt-in profile:
+  #   docker compose -f infra/docker-compose.yml --profile monitoring up -d
+  # Prometheus scrapes /api/v1/metrics with METRICS_SCRAPE_TOKEN (must match
+  # the backend's token above); Grafana is auto-provisioned with the
+  # datasource + a Brightloop dashboard, http://localhost:3000 (admin/admin).
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["monitoring"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["monitoring"]
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin # demo only; change for anything real
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
 
 volumes:
   pgdata:

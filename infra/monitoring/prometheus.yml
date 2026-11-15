@@ -1,0 +1,17 @@
+# Prometheus scrape configuration for the Brightloop demo stack (Phase 23).
+# The backend exposes /api/v1/metrics (staff/admin session, or a static
+# bearer token via METRICS_SCRAPE_TOKEN). The token below must match the
+# backend's METRICS_SCRAPE_TOKEN in infra/docker-compose.yml.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: brightloop-backend
+    metrics_path: /api/v1/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials: metrics-scrape-demo-token-change-me
+    static_configs:
+      - targets: ["backend:8000"]

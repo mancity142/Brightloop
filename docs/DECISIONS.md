@@ -800,3 +800,37 @@ logical dumps plus a *proven* restore path - a backup that has never been
 restored is a hope, not a capability.
 
 ---
+
+## DECISIONS-035 - Stage C Phase 23: Prometheus/Grafana profile + bearer scrape token
+
+**Decision**: `/api/v1/metrics` accepts a second authenticator: a static
+bearer token (`Authorization: Bearer <METRICS_SCRAPE_TOKEN>`, constant-time
+compare; unset/empty disables token scraping) alongside the existing
+staff/admin session cookie. The `monitoring` compose profile ships a
+Prometheus server (`infra/monitoring/prometheus.yml` scraping
+`backend:8000` with that token) and Grafana with auto-provisioned
+datasource + a Brightloop dashboard (`infra/monitoring/grafana/`).
+
+**Alternatives / trade-offs (stated honestly)**:
+- An unauthenticated metrics endpoint was rejected outright - the doc and
+  DECISIONS-030 promised there would never be one.
+- Session-cookie scraping would require the scraper to log in and hold a
+  rotating JWT; a static, rotatable token is the standard scraping model.
+- A metrics-bearer dependency is new code in the auth path; it is covered
+  by four tests (accepted, wrong token, customer cookie 403, unset token
+  401) and the cookie path is unchanged for humans.
+- The dashboard's four panels only query series that actually exist
+  (`bl_requests_total`, `bl_request_duration_seconds_*`); nothing invented.
+- Alerting is still not bundled: alert rules are environment-specific
+  (route mail/Slack/PagerDuty). Honest gap, restated in the scope doc.
+
+**Measured (2026-11-15, demo stack)**: Prometheus `up{job="brightloop-backend"}`
+= **1** with `bl_requests_total` series flowing; Grafana `/api/health` 200
+(v13.3.1), datasource uid `prometheus` health OK, dashboard
+`brightloop-billing` provisioned (HTTP 200).
+
+**Reason**: Phase 19 listed "no Prometheus server wired" as a gap. This
+closes it with the smallest mechanism that keeps the no-unauthenticated-
+metrics promise.
+
+---

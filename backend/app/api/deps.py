@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from collections.abc import Callable
 
@@ -18,7 +19,13 @@ from app.models.user import User, UserRole
 from app.repositories.user_repository import UserRepository
 from app.services.email import EmailSender
 
-__all__ = ["get_current_user", "get_db", "get_email_sender", "require_roles"]
+__all__ = [
+    "get_current_user",
+    "get_db",
+    "get_email_sender",
+    "get_metrics_actor",
+    "require_roles",
+]
 
 
 def get_current_user(request: Request, session: Session = Depends(get_db)) -> User:
@@ -57,6 +64,28 @@ def require_roles(*allowed: UserRole) -> Callable[..., User]:
         return user
 
     return dependency
+
+
+def get_metrics_actor(
+    request: Request, session: Session = Depends(get_db)
+) -> object:
+    """Authenticate a metrics scrape: staff/admin cookie session, or a static
+    bearer token when ``METRICS_SCRAPE_TOKEN`` is configured (Phase 23).
+
+    The token exists so a Prometheus server can scrape without a browser
+    session; the comparison is constant-time. An unset/empty token disables
+    bearer scraping entirely (cookie sessions still work).
+    """
+    settings = get_settings()
+    header = request.headers.get("Authorization", "")
+    if settings.metrics_scrape_token and header.startswith("Bearer "):
+        presented = header[len("Bearer "):].encode()
+        if hmac.compare_digest(presented, settings.metrics_scrape_token.encode()):
+            return "metrics-scraper"
+    user = get_current_user(request, session)
+    if user.role not in (UserRole.admin, UserRole.staff):
+        raise PermissionDeniedError("You do not have permission to perform this action.")
+    return user
 
 
 def get_email_sender(request: Request) -> EmailSender:

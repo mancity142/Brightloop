@@ -28,10 +28,17 @@ cd infra && docker compose -f docker-compose.yml \
 
 ## Metrics
 
-`GET /api/v1/metrics` returns the registry in Prometheus text format
-(staff/admin session required - scrape with an authenticated job, e.g.
-`authorization` header or a session cookie; there is intentionally no
-unauthenticated metrics endpoint).
+`GET /api/v1/metrics` returns the registry in Prometheus text format,
+authenticated one of two ways (there is intentionally no unauthenticated
+metrics endpoint):
+
+- **Session cookie** of a staff/admin user (browser/SRE debugging).
+- **Static bearer token**: `Authorization: Bearer <METRICS_SCRAPE_TOKEN>`
+  when the setting is configured (Phase 23) - how the Prometheus server in
+  the `monitoring` compose profile scrapes. Comparison is constant-time;
+  an empty/unset token disables token scraping. Demo stack value:
+  `metrics-scrape-demo-token-change-me` (see
+  `infra/monitoring/prometheus.yml`; change both together).
 
 Exposed series (all prefixed `bl_`):
 
@@ -45,6 +52,23 @@ Exposed series (all prefixed `bl_`):
 
 Registry is per-process (resets on restart) - fine for a single-replica
 deployment; for multiple replicas, note the per-replica view when reading.
+
+### Monitoring stack (compose profile `monitoring`)
+
+```bash
+docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus grafana
+```
+
+- Prometheus UI: http://localhost:9090 - scrape target
+  `brightloop-backend` (`up{job="brightloop-backend"}` should be `1`).
+- Grafana UI: http://localhost:3000 (`admin`/`admin` demo credentials) -
+  datasource `Prometheus` and the `Brightloop Billing` dashboard are
+  provisioned automatically (`infra/monitoring/grafana/`); panels cover
+  request rate by status class, p95 latency per route, 5xx rate, and
+  slowest route.
+- Useful queries: `sum(rate(bl_requests_total[5m]))`,
+  `histogram_quantile(0.95, sum by (route, le) (rate(bl_request_duration_seconds_bucket[5m])))`,
+  `sum(rate(bl_requests_total{status="5xx"}[5m]))`.
 
 ## Logs
 
@@ -87,16 +111,20 @@ Demo login: `seed-admin@example.com` / `Str0ng!Pass`.
 
 ## Database backup / restore
 
-Hosted Postgres (compose volume `infra_db-data`):
+Automated since Phase 22: the `backup` compose service runs scheduled
+`pg_dump` (custom format) with retention and sha256 manifests. The full
+runbook - restore steps, the restore drill, and measured results - lives
+in `docs/BACKUPS.md`. Quick reference:
 
 ```bash
-docker exec infra-db-1 pg_dump -U brightloop brightloop > backup.sql
-docker exec infra-db-1 createdb -U brightloop brightloop_restore
-docker exec -i infra-db-1 psql -U brightloop -d brightloop_restore < backup.sql
+# List dumps / take one now / run the restore drill
+docker compose -f infra/docker-compose.yml --profile backups run --rm backup \
+  sh -c "ls -1t /backups/*.dump"
+docker compose -f infra/docker-compose.yml --profile backups run --rm \
+  -e BACKUP_ONESHOT=1 backup sh /scripts/backup.sh
+docker compose -f infra/docker-compose.yml --profile backups run --rm \
+  backup sh /scripts/drill.sh
 ```
-
-There is no automated backup job in this build - schedule `pg_dump` from
-your infrastructure tooling (cron/k8s CronJob/managed snapshots).
 
 ## Money-incident checklist
 
@@ -116,7 +144,8 @@ your infrastructure tooling (cron/k8s CronJob/managed snapshots).
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).
-- No automated backups, no alerting wiring - the signals exist (logs +
-  metrics) but shipping an alert pipeline is environment-specific.
+- Scheduled backups exist (Phase 22); **no alerting wiring** - the
+  signals exist (logs + metrics + the Prometheus/Grafana profile) but
+  shipping alert rules/pipelines is environment-specific.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.

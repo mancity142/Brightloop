@@ -1,0 +1,12 @@
+# Dashboard provider: load dashboards from /etc/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: brightloop
+    orgId: 1
+    folder: Brightloop
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards

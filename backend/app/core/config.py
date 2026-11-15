@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     reset_token_minutes: int = 30
     cookie_name: str = "bl_session"
     cookie_secure: bool = False  # forced True in production on startup
+    metrics_scrape_token: str = ""  # static bearer token for /metrics scraping
 
     # -- Rate limiting (per-process unless REDIS_URL is set; DECISIONS-023) ---
     redis_url: str = ""  # e.g. redis://redis:6379/0 -> shared sliding window
