@@ -818,3 +818,54 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 17 - CI/CD + promised docs (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- CI (`.github/workflows/ci.yml`): added the `frontend` job (node 20,
+  `npm ci`, vitest, `tsc && vite build` with npm cache keyed on
+  `package-lock.json`). The backend job (ruff + mypy + pytest against a
+  Postgres service) was already in place. **E2E is intentionally not in
+  CI** - it needs a seeded database and browser download; the local run
+  on dedicated ports (DECISIONS-025) is the verified path. A comment in
+  the workflow records this decision.
+- `docs/ARCHITECTURE.md`: the promised architecture document - the
+  money rule (integer minor units, ISO 4217), the layered structure
+  (routers/services/repositories/models), middleware stack, domain
+  model summary, gateways + webhook auth model, frontend serving,
+  worker, observability, testing posture, and deliberate non-goals.
+- `docs/ER_DIAGRAM.md`: Mermaid `erDiagram` of all 16 tables with
+  FK semantics (`RESTRICT` on financial documents, `CASCADE` on
+  catalog children and line items), unique constraints
+  (`uq_payments_gateway_reference` composite, content-hash idempotency,
+  document numbering), and snapshot/audit notes.
+- README updated: docs links no longer marked "(Phase 17)"; status line
+  now "Stage B phases 12-17 done".
+
+**Verification**
+- Every claim in the new docs was checked against the source models
+  before commit; corrections made where the first draft drifted:
+  quotes also have a `declined` status; discount durations are
+  `once | forever` (no `repeating`, no `duration_months` column);
+  discounts carry `code` (unique), optional `currency` (required for
+  fixed), `max_redemptions/times_redeemed/expires_at/is_active`;
+  quote snapshots include `unit_amount_minor/subtotal_minor/
+  discount_minor/tax_minor` and `quantity`; invoice
+  `period_start/period_end/due_date` are timestamps (not dates);
+  products use `is_archived` (not `is_active`); subscriptions carry
+  `canceled_reason`.
+- Backend suite re-run: **179/179** (no code changes this phase).
+- No new backend/frontend code, so no container rebuild was needed.
+
+**Next**: Stage B Phase 18 - security hardening review + fixes.
+
+**Known issues / notes**
+- Docs-only phase; no DECISIONS entry (nothing was decided - the
+  documents describe existing, already-decided behavior).
+- CI has never run yet (no remote configured); the workflow follows
+  the exact commands verified locally (`npm run test`, `npm run build`,
+  `uv run pytest`), so first push will exercise it as-is.
+
+---
+
