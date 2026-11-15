@@ -76,10 +76,13 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   election; running two workers against one database would double-run
   billing windows unless the DB-level idempotency holds. The demo runs
   exactly one.
-- **No automated backups, no disaster recovery, no blue/green or
-  rollback story.** The compose stack has volumes but no backup job,
-  restore runbook, or migration-rollback procedure beyond Alembic
-  downgrade being theoretically possible.
+- **Backups are scheduled logical dumps; disaster recovery is manual.**
+  The `backup` service (compose profile `backups`) runs `pg_dump` on an
+  interval into a local volume with retention + sha256 manifests
+  (DECISIONS-034); `docs/BACKUPS.md` holds the restore runbook and the
+  drill (restoration verified end to end against the seeded demo
+  database). No WAL archiving / point-in-time recovery, no off-site
+  copies, no automated failover, no blue/green or rollback story.
 - **Demo topology, demo secrets.** The container stack runs with
   `APP_ENV=development`, known seed credentials
   (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and

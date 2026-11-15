@@ -83,6 +83,30 @@ services:
       sh -c "alembic upgrade head &&
              python -m app.worker"
 
+  # Scheduled pg_dump backups (DECISIONS-034). Opt-in profile so the demo
+  # stack stays minimal: `docker compose -f infra/docker-compose.yml
+  # --profile backups up -d backup`. Dumps land in the `pgbackups` volume;
+  # see docs/BACKUPS.md for the restore runbook and drill.
+  backup:
+    image: postgres:16-alpine
+    profiles: ["backups"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: brightloop
+      PGPASSWORD: brightloop
+      PGDATABASE: brightloop
+      BACKUP_INTERVAL_HOURS: "24"
+      BACKUP_RETENTION_COUNT: "14"
+    volumes:
+      - ./backup:/scripts:ro
+      - pgbackups:/backups
+    command: ["sh", "/scripts/backup.sh"]
+
+
   frontend:
     build:
       context: ../frontend
@@ -96,3 +120,4 @@ services:
 
 volumes:
   pgdata:
+  pgbackups:

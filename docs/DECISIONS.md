@@ -759,3 +759,44 @@ config already had `STRIPE_SECRET_KEY`; shipping a stub that errors loudly
 was honest but left one of the two most-wanted gateways unimplemented.
 
 ---
+
+## DECISIONS-034 - Stage C Phase 22: scheduled pg_dump backups + verified restore drill
+
+**Decision**: The `backup` compose service (image `postgres:16-alpine`,
+opt-in via the `backups` profile) runs `infra/backup/backup.sh`: a
+`pg_dump -Fc` loop (`BACKUP_INTERVAL_HOURS`, default 24) into the
+`pgbackups` volume, with a `sha256sum` manifest per dump and retention of
+the newest `BACKUP_RETENTION_COUNT` (default 14). `BACKUP_ONESHOT=1`
+supports externally-driven schedules (host cron). `restore.sh` verifies
+the manifest, refuses to restore over the live database, and needs
+`--replace` for destructive targets. `drill.sh` is the repeatable drill:
+one-shot dump -> checksum-verified restore into a throwaway database ->
+row-count comparison of core tables -> drop. `docs/BACKUPS.md` is the
+runbook with measured values.
+
+**Alternatives / trade-offs (stated honestly)**:
+- WAL archiving / PITR would cut the recovery window from hours to
+  seconds, but needs continuous archiving infrastructure (sidecar,
+  object storage) that does not exist on this single host. Chosen gap,
+  documented: recovery point = last dump.
+- A volume snapshot would be faster, but snapshots are opaque: they are
+  only restorable if the Docker storage backend is healthy, and cannot be
+  version-inspected. Logical dumps are self-describing, checksummed, and
+  restorable into any Postgres 16.
+- The drill restores into a throwaway database (`brightloop_drill`) and
+  compares row counts, then drops it - the promotion step in the runbook
+  is deliberately manual (`DROP live; RENAME scratch`) so the destructive
+  action always has a human in the loop.
+- Off-site copies are not automated; the runbook documents a one-liner to
+  copy the volume out. Single-host durability is an accepted limitation.
+
+**Measured (drill, 2026-11-15)**: 7.3 MB dump, checksum OK, restore clean,
+row counts matched exactly (users 2084, products 63, plans 71, prices 80,
+subscriptions 2102, invoices 29434, payments 22967).
+
+**Reason**: Phase 19 shipped with "no backups/DR" as an explicit gap. The
+least-mechanism fix that closes it without new infrastructure is scheduled
+logical dumps plus a *proven* restore path - a backup that has never been
+restored is a hope, not a capability.
+
+---

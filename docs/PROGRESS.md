@@ -1045,3 +1045,45 @@ pg_dump service) + restore runbook + executed restore drill.
   adapter correctness is pinned by MockTransport byte-level tests and
   real-HMAC integration tests. Live-key exercise remains open in
   `docs/SCOPE_AND_LIMITATIONS.md` alongside Razorpay.
+
+---
+
+## Stage C Phase 22 - backups: scheduled pg_dump service + restore runbook + executed drill (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- Compose service `backup` (profile `backups`, image postgres:16-alpine):
+  interval loop `pg_dump -Fc` into the new `pgbackups` volume, sha256
+  manifest per dump, retention (default 14), `BACKUP_ONESHOT=1` for
+  externally-driven schedules.
+- `infra/backup/restore.sh`: checksum verification (refuses on mismatch),
+  target-db creation, refusal to restore over the live database,
+  `--replace` for throwaway targets.
+- `infra/backup/drill.sh`: repeatable drill (dump -> verified restore ->
+  row-count comparison -> drop, exit 0 = pass).
+- `docs/BACKUPS.md` runbook: start/one-shot commands, incident restore
+  steps with a deliberate manual promotion step, measured drill values,
+  limitations (logical dumps, single host, demo credentials).
+- `docs/SCOPE_AND_LIMITATIONS.md` backup bullet rewritten to the new
+  state (scheduled dumps + verified restore; no PITR/off-site/failover).
+
+**Verification (measured)**
+- Drill executed against the seeded demo database: dump **7.3 MB**,
+  checksum OK, `pg_restore` clean, row counts matched exactly (users
+  **2084**, products **63**, plans **71**, prices **80**, subscriptions
+  **2102**, invoices **29434**, payments **22967**), drill db dropped.
+  `docker compose --profile backups run --rm backup sh /scripts/drill.sh`
+  exits 0.
+- No app code changed (infra/docs phase), so the pytest/ruff/mypy gates
+  were not re-run; last measured values stand (pytest 211/211).
+
+**Next**: Stage C Phase 23 - monitoring wiring: Prometheus (compose
+profile) scraping the existing RBAC-guarded metrics endpoint + Grafana
+provisioning + runbook queries.
+
+**Known issues / notes**
+- No WAL/PITR, no off-site automation, no failover - documented in
+  BACKUPS.md and the scope doc (DECISIONS-034).
+- The drill database is dropped at the end; promotion of a restored copy
+  is intentionally manual.
