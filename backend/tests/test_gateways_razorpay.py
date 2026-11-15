@@ -114,10 +114,12 @@ def test_create_intent_maps_gateway_rejection_to_gateway_error() -> None:
         gateway.create_intent(_FakeInvoice(), amount_minor=99900)
 
 
-def test_stripe_error_is_honest_about_not_being_implemented() -> None:
+def test_stripe_gateway_requires_configuration() -> None:
     from app.services.gateways import get_gateway
 
-    with pytest.raises(ValidationError, match="not implemented"):
+    # Honest error: the default adapter has no keys in tests, so checkout via
+    # Stripe fails loudly instead of pretending to charge (DECISIONS-027).
+    with pytest.raises(ValidationError, match="not configured"):
         get_gateway("stripe").create_intent(_FakeInvoice(), amount_minor=99900)
 
 

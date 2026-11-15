@@ -12,8 +12,9 @@ os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_test",
 )
-# Razorpay webhook secret for the razorpay webhook tests (DECISIONS-027).
+# Razorpay/Stripe webhook secrets for the webhook integration tests (DECISIONS-027).
 os.environ.setdefault("RAZORPAY_WEBHOOK_SECRET", "test-rzp-wh-secret")
+os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "test-stripe-wh-secret")
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

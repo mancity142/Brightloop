@@ -719,3 +719,43 @@ cannot revoke"); a billing product needs a working logout. This is the
 least-mechanism fix consistent with the existing Redis/fail-open decisions.
 
 ---
+
+## DECISIONS-033 - Stage C Phase 21: real Stripe adapter (Payment Links + signed header webhooks)
+
+**Decision**: The Stripe adapter is no longer a stub. `StripeGateway`
+creates a Stripe **Payment Link** per checkout (form-encoded
+`line_items[0][price_data]...` with `unit_amount` = integer minor units,
+lowercase currency, invoice metadata), stores the link id (`plink_...`) as
+the payment's `gateway_payment_id`, and hands the hosted Checkout URL back
+to the caller - the same Payment-Links shape the Razorpay adapter uses.
+
+Webhooks: `POST /webhooks/stripe` verifies the `Stripe-Signature` header
+per Stripe's scheme - `t=<ts>,v1=<hex>` where the HMAC-SHA256 is over
+`"<t>.<raw body>"` keyed by the new `STRIPE_WEBHOOK_SECRET` setting, every
+`v1` compared with `hmac.compare_digest`, and the timestamp rejected when
+outside a 300s tolerance (replay protection). Supported events:
+`checkout.session.completed` (ref = the session's `payment_link` field -
+the reference stored at checkout) and `checkout.session.expired`.
+
+**Alternatives / trade-offs (stated honestly)**:
+- Checkout Sessions created directly (`/v1/checkout/sessions`) were the
+  alternative; Payment Links keep both real gateways structurally
+  identical (link id as stored reference, hosted URL handed to the
+  customer, webhook maps back by link id), so no new columns, statuses,
+  or payment flows were needed.
+- The webhook ref is taken from `data.object.payment_link` only. A
+  completed session without that field is rejected, not matched by some
+  other field - the no-guessing rule (DECISIONS-029) applied to Stripe.
+- The 300s timestamp tolerance is Stripe's recommended default; a longer
+  window would widen replay exposure, a shorter one risks dropping
+  legitimate retries through slow networks.
+- Live keys are still never exercised in this build (no Stripe account on
+  the host); correctness is pinned by MockTransport unit tests asserting
+  exact request bytes and full integration tests with real HMAC headers.
+  This is documented in `docs/SCOPE_AND_LIMITATIONS.md`.
+
+**Reason**: `CheckoutRequest` already offered `gateway: "stripe"` and the
+config already had `STRIPE_SECRET_KEY`; shipping a stub that errors loudly
+was honest but left one of the two most-wanted gateways unimplemented.
+
+---

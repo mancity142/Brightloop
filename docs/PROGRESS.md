@@ -1004,3 +1004,44 @@ Stripe-Signature webhook verification alongside Razorpay).
 - Revocation checks fail open during a store outage (DECISIONS-032): logout
   returns 204 but may not revoke. Logged loudly; accepted as the same
   availability trade-off as the rate limiter.
+
+---
+
+## Stage C Phase 21 - Stripe adapter: real Payment Links + signed webhooks (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- `StripeGateway` implemented in `app/services/gateways.py`: creates a
+  Stripe Payment Link (form-encoded, integer minor units, invoice
+  metadata), returns `{id, url}`; injectable `httpx.Client` for tests;
+  honest `ValidationError` when unconfigured, `GatewayError` (502) on
+  API errors/unreachable - same contract as the Razorpay adapter.
+- Stripe webhook auth: `verify_stripe_signature` (HMAC-SHA256 over
+  `<t>.<body>`, all `v1` digests compared, 300s timestamp tolerance) +
+  `parse_stripe_webhook` (`checkout.session.completed`/`expired`; ref =
+  `payment_link`, no guessing). New `STRIPE_WEBHOOK_SECRET` setting;
+  `POST /webhooks/stripe` routed in `app/api/webhooks.py`.
+- `.env.example`: `STRIPE_SECRET_KEY` comment updated, `STRIPE_WEBHOOK_SECRET`
+  added. `set_stripe_gateway` test hook mirrors `set_razorpay_gateway`.
+- New tests: `test_gateways_stripe.py` (19 unit: request bytes, auth
+  header, config/API/unreachable errors, signature accept/tamper/stale/
+  malformed/missing-secret, event normalization incl. unpaid and
+  missing-ref rejection) and `test_webhook_stripe_flow.py` (2
+  integration: full checkout->signed webhook->paid + replay idempotency +
+  bad-signature 400; expired-session failure path).
+- Replaced the honest-stub test with `test_stripe_gateway_requires_
+  configuration` (empty-key behavior is now "not configured").
+
+**Verification**
+- pytest **211 passed / 0 failed / 0 skipped** (190 previous + 21 new);
+  ruff clean; mypy clean (67 files).
+
+**Next**: Stage C Phase 22 - automated Postgres backups (scheduled
+pg_dump service) + restore runbook + executed restore drill.
+
+**Known issues / notes**
+- No live Stripe keys were exercised (none available on this host);
+  adapter correctness is pinned by MockTransport byte-level tests and
+  real-HMAC integration tests. Live-key exercise remains open in
+  `docs/SCOPE_AND_LIMITATIONS.md` alongside Razorpay.

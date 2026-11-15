@@ -1,14 +1,13 @@
 """Payment gateway abstraction.
 
-``mock`` is the deterministic dev/test gateway. ``razorpay`` is a real
-adapter against Razorpay's Payment Links API (hosted checkout page; the
-gateway calls back via signed webhooks). ``stripe`` is intentionally not
-implemented and says so - the adapters never silently pretend to charge
-(DECISIONS-027).
+``mock`` is the deterministic dev/test gateway. ``razorpay`` and ``stripe``
+are real adapters against their hosted Payment Links / Checkout (the gateway
+calls back via signed webhooks). The adapters never silently pretend to
+charge (DECISIONS-027).
 
-The Razorpay adapter talks HTTP through an injectable ``httpx.Client``
-(default: a real client); tests inject ``httpx.MockTransport`` and assert
-on the exact request bytes. No network access in unit tests.
+Both real adapters talk HTTP through an injectable ``httpx.Client``
+(default: a real client); tests inject ``httpx.MockTransport`` and assert on
+the exact request bytes. No network access in unit tests.
 """
 
 from __future__ import annotations
@@ -17,6 +16,8 @@ import base64
 import hashlib
 import hmac
 import json
+import time
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
@@ -30,6 +31,10 @@ logger = structlog.get_logger(__name__)
 
 RAZORPAY_API_BASE = "https://api.razorpay.com/v1"
 RAZORPAY_TIMEOUT_SECONDS = 15.0
+
+STRIPE_API_BASE = "https://api.stripe.com/v1"
+STRIPE_TIMEOUT_SECONDS = 15.0
+STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300  # replay window for the signed timestamp
 
 
 class PaymentIntent(Protocol):
@@ -154,14 +159,77 @@ class RazorpayGateway:
 
 
 class StripeGateway:
+    """Real Stripe adapter via Payment Links (hosted Checkout page).
+
+    ``create_intent`` creates a Stripe Payment Link for the invoice amount;
+    the customer pays on Stripe's hosted Checkout, and Stripe calls
+    ``POST /webhooks/stripe`` with a ``Stripe-Signature`` header
+    (``t=<ts>,v1=<hex>,...``) verified with ``STRIPE_WEBHOOK_SECRET``.
+
+    ``http`` is injectable for tests (``httpx.MockTransport``). When
+    ``None`` a real client is created lazily.
+    """
+
     name = "stripe"
 
+    def __init__(self, secret_key: str = "", http: httpx.Client | None = None) -> None:
+        self._secret_key = secret_key
+        self._http = http
+
+    def _client(self) -> httpx.Client:
+        if self._http is None:
+            self._http = httpx.Client(
+                base_url=STRIPE_API_BASE,
+                timeout=STRIPE_TIMEOUT_SECONDS,
+            )
+        return self._http
+
     def create_intent(self, invoice: Invoice, *, amount_minor: int) -> MockPaymentIntent:
-        # Honest message: this is not a configuration problem.
-        raise ValidationError(
-            "The Stripe adapter is not implemented in this build; use the "
-            "mock gateway in development."
-        )
+        settings = get_settings()
+        if not self._secret_key:
+            raise ValidationError(
+                "Stripe gateway is not configured (missing STRIPE_SECRET_KEY)."
+            )
+        if not settings.stripe_webhook_secret:
+            raise ValidationError(
+                "Stripe gateway requires STRIPE_WEBHOOK_SECRET so the payment "
+                "callbacks can be authenticated."
+            )
+        # Stripe accepts form-encoded parameters (not JSON) and lowercase
+        # currency codes. unit_amount is the integer minor-unit amount, the
+        # same convention the rest of the app uses.
+        payload: dict[str, Any] = {
+            "line_items[0][quantity]": 1,
+            "line_items[0][price_data][currency]": invoice.currency.lower(),
+            "line_items[0][price_data][unit_amount]": amount_minor,
+            "line_items[0][price_data][product_data][name]": f"Invoice {invoice.number}",
+            "metadata[invoice_id]": str(invoice.id),
+            "metadata[invoice_number]": invoice.number,
+        }
+        try:
+            resp = self._client().post(
+                "/payment_links", data=payload, auth=(self._secret_key, "")
+            )
+        except httpx.HTTPError as exc:
+            raise GatewayError(f"Stripe API unreachable: {exc}") from exc
+        if resp.status_code >= 400:
+            detail = self._error_detail(resp)
+            logger.warning("stripe_create_intent_failed", status=resp.status_code)
+            raise GatewayError(f"Stripe rejected the payment link request: {detail}")
+        data = resp.json()
+        link_id = data.get("id")
+        checkout_url = data.get("url")
+        if not link_id or not checkout_url:
+            raise GatewayError("Stripe returned an unexpected payment link response.")
+        return MockPaymentIntent(gateway_payment_id=link_id, checkout_url=checkout_url)
+
+    @staticmethod
+    def _error_detail(resp: httpx.Response) -> str:
+        try:
+            err = resp.json().get("error", {})
+            return str(err.get("message") or resp.text[:200])
+        except ValueError:
+            return resp.text[:200]
 
 
 _GATEWAYS: dict[str, PaymentGateway] = {
@@ -170,7 +238,7 @@ _GATEWAYS: dict[str, PaymentGateway] = {
         key_id=get_settings().razorpay_key_id,
         key_secret=get_settings().razorpay_key_secret,
     ),
-    "stripe": StripeGateway(),
+    "stripe": StripeGateway(secret_key=get_settings().stripe_secret_key),
 }
 
 MANUAL_GATEWAY = "manual"
@@ -188,6 +256,11 @@ def get_gateway(name: str) -> PaymentGateway:
 def set_razorpay_gateway(gateway: RazorpayGateway) -> None:
     """Replace the Razorpay adapter (tests inject a mock-transport client)."""
     _GATEWAYS["razorpay"] = gateway
+
+
+def set_stripe_gateway(gateway: StripeGateway) -> None:
+    """Replace the Stripe adapter (tests inject a mock-transport client)."""
+    _GATEWAYS["stripe"] = gateway
 
 
 def verify_razorpay_signature(body: bytes, signature: str) -> None:
@@ -244,5 +317,99 @@ def parse_razorpay_webhook(body: bytes) -> tuple[str, int, str]:
     else:
         raise ValidationError(
             f"Unsupported Razorpay event {event!r}.", details={"field": "event"}
+        )
+    return str(ref), int(amount), status
+
+
+def verify_stripe_signature(
+    body: bytes,
+    signature_header: str,
+    *,
+    tolerance_seconds: int = STRIPE_WEBHOOK_TOLERANCE_SECONDS,
+    clock: Callable[[], float] = time.time,
+) -> None:
+    """Authenticate a Stripe webhook against its ``Stripe-Signature`` header.
+
+    Header format: ``t=<unix-ts>,v1=<hex-hmac>[,v1=...]``. The signed payload
+    is ``"<t>.<raw body>"``; the HMAC is SHA-256 keyed by
+    ``STRIPE_WEBHOOK_SECRET``. The timestamp must be within
+    ``tolerance_seconds`` of *now* (replay protection).
+    """
+    secret = get_settings().stripe_webhook_secret
+    if not secret:
+        raise ValidationError(
+            "STRIPE_WEBHOOK_SECRET is not configured; cannot authenticate "
+            "Stripe webhooks."
+        )
+    try:
+        timestamp_s: str | None = None
+        candidates: list[str] = []
+        for part in signature_header.split(","):
+            name, _, value = part.strip().partition("=")
+            if name == "t" and timestamp_s is None:
+                timestamp_s = value
+            elif name == "v1":
+                candidates.append(value)
+    except ValueError:
+        raise ValidationError(
+            "Malformed Stripe-Signature header.",
+            details={"field": "Stripe-Signature"},
+        ) from None
+    if not timestamp_s or not candidates:
+        raise ValidationError(
+            "Malformed Stripe-Signature header.",
+            details={"field": "Stripe-Signature"},
+        )
+    try:
+        timestamp = int(timestamp_s)
+    except ValueError:
+        raise ValidationError(
+            "Malformed Stripe-Signature header.",
+            details={"field": "Stripe-Signature"},
+        ) from None
+    signed_payload = f"{timestamp}.".encode() + body
+    expected = hmac.new(secret.encode(), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected, candidate) for candidate in candidates):
+        raise ValidationError(
+            "Invalid webhook signature.", details={"field": "Stripe-Signature"}
+        )
+    if abs(clock() - timestamp) > tolerance_seconds:
+        raise ValidationError(
+            "Webhook signature timestamp outside the tolerance window.",
+            details={"field": "Stripe-Signature"},
+        )
+
+
+def parse_stripe_webhook(body: bytes) -> tuple[str, int, str]:
+    """Normalize a Stripe webhook to ``(gateway_payment_id, amount_minor,
+    status)`` for :meth:`PaymentService.process_webhook`.
+
+    Supported events (the ones a Payment Links integration produces):
+    ``checkout.session.completed`` (ref = the session's ``payment_link`` id,
+    the reference we stored at checkout) and ``checkout.session.expired``.
+    No guessing: a completed session without a ``payment_link`` reference is
+    rejected rather than matched by another field.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError as exc:
+        raise ValidationError("Malformed webhook body.") from exc
+    event = data.get("event", "")
+    obj = data.get("data", {}).get("object", {}) or {}
+    ref = obj.get("payment_link")
+    amount = obj.get("amount_total")
+    if not ref or amount is None:
+        raise ValidationError(
+            "Stripe webhook session is missing a payment_link reference or "
+            "amount_total.",
+            details={"field": "object"},
+        )
+    if event == "checkout.session.completed":
+        status = "succeeded" if obj.get("payment_status", "paid") == "paid" else "failed"
+    elif event == "checkout.session.expired":
+        status = "failed"
+    else:
+        raise ValidationError(
+            f"Unsupported Stripe event {event!r}.", details={"field": "event"}
         )
     return str(ref), int(amount), status
