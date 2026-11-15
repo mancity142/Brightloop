@@ -965,3 +965,42 @@ push -u origin main`) - which will also run CI for the first time.
 
 
 
+
+---
+
+## Stage C Phase 20 - session revocation: logout kills JWTs, password reset kills all sessions (2026-11-15)
+
+**Status**: Done. Stage C opened.
+
+**Done**
+- Access tokens carry a `jti` claim; `app/core/session_revocation.py` adds
+  `RedisRevocationStore` (when `REDIS_URL` is set; keys `bl:rev:jti:*` /
+  `bl:rev:user:*`, bounded TTLs) and `InProcessRevocationStore` fallback,
+  both fail-open on store outage (DECISIONS-032, mirrors DECISIONS-023).
+- `POST /auth/logout` now revokes the token server-side (TTL = remaining
+  life), not just clearing the cookie.
+- `AuthService.reset_password` sets a per-user `iat` cutoff: every session
+  issued before a password reset dies immediately.
+- `get_current_user` checks revocation before any DB lookup; tokens without
+  `jti` (pre-rollout) still authenticate so deploy forces no global logout.
+- `.env.example` rate-limit section documents the revocation role of Redis;
+  `docs/SCOPE_AND_LIMITATIONS.md` limitation rewritten (was: "logout cannot
+  revoke").
+- New tests: 6 unit (fakeredis + injectable clock, broken-client fail-open,
+  TTL bounds, in-process parity) + 4 integration (logout replay 401, reset
+  kills old session, fail-open integration, legacy-token compatibility).
+
+**Verification**
+- pytest **190 passed / 0 failed / 0 skipped** with the dev database up
+  (180 previous + 10 new); ruff clean; mypy clean (67 files).
+
+**Next**: Stage C Phase 21 - Stripe gateway adapter (Payment Links +
+Stripe-Signature webhook verification alongside Razorpay).
+
+**Known issues / notes**
+- Without `REDIS_URL`, revocation is per-process best effort (restarts clear
+  it) - honest limitation, documented; the compose stack always sets
+  `REDIS_URL`, so the demo stack gets durable revocation.
+- Revocation checks fail open during a store outage (DECISIONS-032): logout
+  returns 204 but may not revoke. Logged loudly; accepted as the same
+  availability trade-off as the rate limiter.

@@ -675,3 +675,47 @@ breakage would have made per-IP limits global in the demo stack.
 
 ---
 
+
+## DECISIONS-032 - Stage C Phase 20: server-side session revocation (denylist, fail-open)
+
+**Decision**: Access tokens now carry a `jti` claim, and a revocation store
+rejects listed tokens before any database lookup:
+
+1. **Logout revokes the token**: `POST /auth/logout` denylists the token's
+   `jti` with a TTL equal to the token's remaining life. The cookie is still
+   cleared; the replayed token now fails authentication (previously it stayed
+   valid for up to 24 hours).
+2. **Password reset revokes all sessions**: `AuthService.reset_password` sets
+   a per-user cutoff (by token `iat`), so every token issued before the reset
+   dies - not just future logins.
+3. **Storage mirrors the rate limiter (DECISIONS-023)**: `REDIS_URL` set ->
+   shared Redis denylist (`bl:rev:jti:*`, `bl:rev:user:*`, bounded TTLs);
+   empty -> per-process in-process store (best effort, resets on restart).
+4. **Fail open on store outage**: if the store is unreachable, `is_revoked`
+   returns "not revoked" and logout returns 204 without revoking - logged
+   loudly (`revocation_store_unavailable`), availability over strictness,
+   same trade-off the rate limiter already made.
+
+**Alternatives / trade-offs (stated honestly)**:
+- A *fail-closed* revocation check would guarantee logout works, but any
+  Redis outage would lock every user out of the system - rejected; it trades
+  a narrow security window for total unavailability, and the outage window
+  is already logged and observable.
+- An *allowlist* (session table: token valid only if listed) would make
+  revocation fail-closed by construction, but every request then depends on
+  the store being up, and it reintroduces the session-table design the
+  stateless-JWT decision avoided. The denylist is the smallest honest step:
+  normal operation needs no store round trip beyond one Redis `GET`/`EXISTS`.
+- Tokens minted before this rollout have no `jti`; they are still accepted
+  (the `iat` cutoff covers them) so deploying does not force a global
+  logout. No database migration was needed (nothing is persisted in
+  Postgres).
+- `InProcessRevocationStore` is honest about what it is: without Redis,
+  "revoked" means revoked in that process only. Documented in
+  `.env.example` and `docs/SCOPE_AND_LIMITATIONS.md`, not papered over.
+
+**Reason**: Phase 19 shipped with an explicitly documented gap ("logout
+cannot revoke"); a billing product needs a working logout. This is the
+least-mechanism fix consistent with the existing Redis/fail-open decisions.
+
+---

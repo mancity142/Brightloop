@@ -1,8 +1,10 @@
 """Password hashing/policy and JWT helpers.
 
 Passwords are hashed with Argon2id. Access tokens are signed JWTs delivered in
-an httpOnly cookie (see ``app.api.auth``); nothing about the session is stored
-server-side in this phase.
+an httpOnly cookie (see ``app.api.auth``). Each token carries a ``jti`` claim;
+logout records it in the revocation store (``app.core.session_revocation``) so
+a token can be invalidated server-side before its ``exp`` (Phase 20,
+DECISIONS-032).
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ def create_access_token(user_id: uuid.UUID, role: str) -> str:
         "sub": str(user_id),
         "role": role,
         "type": "access",
+        "jti": uuid.uuid4().hex,
         "iat": int(now.timestamp()),
         "exp": now + timedelta(minutes=settings.access_token_minutes),
     }

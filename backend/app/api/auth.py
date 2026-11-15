@@ -9,6 +9,7 @@ Rate limits (see DECISIONS-007):
 
 from __future__ import annotations
 
+import jwt
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -16,7 +17,8 @@ from app.api.deps import get_current_user, get_email_sender
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.rate_limit import get_rate_limiter
-from app.core.security import create_access_token
+from app.core.security import create_access_token, decode_access_token
+from app.core.session_revocation import get_revocation_store
 from app.models.user import User
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -103,7 +105,24 @@ def login(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(response: Response) -> None:
+def logout(request: Request, response: Response) -> None:
+    """Clear the session cookie and revoke the token server-side (Phase 20).
+
+    Revocation is best effort: if the revocation store is unavailable the
+    logout still returns 204 (cookie is cleared), but the token may remain
+    valid until ``exp`` - the failure is logged (DECISIONS-032).
+    """
+    token = request.cookies.get(get_settings().cookie_name)
+    if token:
+        try:
+            payload = decode_access_token(token)
+        except jwt.PyJWTError:
+            payload = None
+        if payload is not None:
+            jti = str(payload.get("jti") or "") or None
+            exp = payload.get("exp")
+            if jti is not None and isinstance(exp, (int, float)):
+                get_revocation_store().revoke(jti=jti, expires_at=float(exp))
     response.delete_cookie(key=get_settings().cookie_name, path="/")
 
 

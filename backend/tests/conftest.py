@@ -38,12 +38,18 @@ DB_AVAILABLE = _database_available()
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter():
-    """Rate-limiter windows must not leak across tests (the limiter is global)."""
+    """Rate-limiter windows and revoked tokens must not leak across tests.
+
+    Both are process globals; ``None`` restores lazy re-creation.
+    """
     from app.core.rate_limit import get_rate_limiter
+    from app.core.session_revocation import set_revocation_store
 
     get_rate_limiter().reset()
+    set_revocation_store(None)
     yield
     get_rate_limiter().reset()
+    set_revocation_store(None)
 
 
 @pytest.fixture()

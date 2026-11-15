@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.security import decode_access_token
+from app.core.session_revocation import get_revocation_store
 from app.models.user import User, UserRole
 from app.repositories.user_repository import UserRepository
 from app.services.email import EmailSender
@@ -33,6 +34,15 @@ def get_current_user(request: Request, session: Session = Depends(get_db)) -> Us
     try:
         user_id = uuid.UUID(str(payload["sub"]))
     except (KeyError, ValueError):
+        raise AuthenticationError("Not authenticated.") from None
+    # Revocation check (Phase 20): logout denylists the token's ``jti`` and a
+    # password reset denylists everything issued before the reset. Tokens
+    # issued before the revocation rollout have no ``jti``; the ``iat`` cutoff
+    # still applies to them. The store fails open when unavailable (DECISIONS-032).
+    iat = payload.get("iat")
+    issued_at = float(iat) if isinstance(iat, (int, float)) else 0.0
+    jti = str(payload.get("jti") or "") or None
+    if get_revocation_store().is_revoked(jti=jti, user_id=str(user_id), issued_at=issued_at):
         raise AuthenticationError("Not authenticated.") from None
     user = UserRepository(session).get_by_id(user_id)
     if user is None or not user.is_active:

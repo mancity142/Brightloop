@@ -54,12 +54,14 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
 
 ## Real limitations (true today, chosen or accepted)
 
-- **Sessions are stateless JWTs; logout cannot revoke.** `POST
-  /auth/logout` deletes the cookie, but the signed token itself remains
-  valid until its 24-hour expiry if captured. There is no session
-  table, no token blacklist, no refresh-token rotation. Accepted for
-  this stage; a production deployment would add a session/allowlist
-  store.
+- **Sessions are JWTs with a revocation store; not refresh-rotated.**
+  Tokens carry a `jti` claim: logout denylists the token (TTL = its
+  remaining life) and a password reset denylists every token issued
+  before it (Phase 20, DECISIONS-032). With `REDIS_URL` set this is
+  shared and survives restarts; without Redis it is per-process best
+  effort (restarts clear it) and revocation checks *fail open* during
+  a store outage, like the rate limiter. There is still no
+  refresh-token rotation and no server-side session table.
 - **Rate limiting fails open.** If Redis is unreachable, limiter checks
   pass rather than blocking auth traffic (DECISIONS-023). Per-IP keys
   come from `X-Forwarded-For` trusted from the proxy

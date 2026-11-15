@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -20,6 +21,7 @@ from app.core.security import (
     verify_dummy_password,
     verify_password,
 )
+from app.core.session_revocation import get_revocation_store
 from app.models.user import User, UserRole
 from app.repositories.user_repository import PasswordResetRepository, UserRepository
 from app.services.email import EmailSender
@@ -102,6 +104,15 @@ class AuthService:
         if user is None:
             raise ValidationError(_RESET_TOKEN_INVALID_MESSAGE)
         user.password_hash = hash_password(password)
+        # A password change invalidates every existing session for the user
+        # (Phase 20, DECISIONS-032): all tokens issued before now are rejected
+        # via the per-user ``iat`` cutoff. +1s guards against tokens minted in
+        # the same second as the reset.
+        get_revocation_store().revoke_all_for_user(
+            user_id=str(user.id),
+            before_epoch=time.time() + 1.0,
+            ttl_seconds=get_settings().access_token_minutes * 60,
+        )
 
     # -- Admin-only user creation --------------------------------------------
 
