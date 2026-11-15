@@ -2,6 +2,7 @@
 
 Rate limits (see DECISIONS-007):
 - login: 5 attempts per IP+email per 5 minutes
+- register: 5 accounts per IP per hour (Phase 18; argon2 hashing is CPU-heavy)
 - forgot-password: 3 requests per IP per hour
 - reset-password: 10 attempts per IP per hour
 """
@@ -42,6 +43,7 @@ def _client_ip(request: Request) -> str:
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=UserOut)
 def register(
     payload: RegisterRequest,
+    request: Request,
     response: Response,
     session: Session = Depends(get_db),
 ) -> User:
@@ -51,10 +53,15 @@ def register(
     fails with 401 and the just-registered user lands in a logged-out portal
     (caught by the Phase 10 E2E suite).
     """
+    settings = get_settings()
+    get_rate_limiter().check(
+        f"register:{_client_ip(request)}",
+        limit=settings.register_rate_limit,
+        window_seconds=settings.register_rate_window_seconds,
+    )
     user = _get_service(session).register_customer(
         email=payload.email, password=payload.password, full_name=payload.full_name
     )
-    settings = get_settings()
     token = create_access_token(user.id, user.role.value)
     response.set_cookie(
         key=settings.cookie_name,

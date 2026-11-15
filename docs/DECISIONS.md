@@ -633,3 +633,45 @@ startup to API startup order.
 complete. Images run as non-root with locked deps (`uv sync --frozen`).
 
 ---
+
+## DECISIONS-031 - Stage B Phase 18: register rate limit + trusted proxy headers
+
+**Decision**: Two hardening fixes from the Phase 18 security review:
+
+1. **`POST /auth/register` is now rate limited**: 5 accounts per IP per
+   hour (`REGISTER_RATE_LIMIT` / `REGISTER_RATE_WINDOW_SECONDS`),
+   matching the pattern of the existing login/forgot/reset limiters.
+   Registration was the only auth endpoint without a limit, and it does
+   an Argon2 hash (deliberately CPU-heavy) plus a DB insert per call.
+2. **uvicorn now runs with `--proxy-headers --forwarded-allow-ips="*"`**
+   (backend Dockerfile CMD and the compose backend command). Before
+   this, the compose nginx tier proxied `/api` to uvicorn without
+   forwarded-header trust, so `request.client.host` was the nginx
+   container IP for every client - per-IP rate limits (login, register,
+   forgot, reset) would have been shared across all users behind the
+   proxy, and an individual attacker could not be throttled correctly.
+
+**Alternatives / trade-offs (stated honestly)**:
+- Trusting `X-Forwarded-For` with `--forwarded-allow-ips="*"` is safe
+  only while the backend is not directly reachable by untrusted
+  clients; anyone who *can* connect directly can spoof the header and
+  rotate rate-limit keys. The demo stack still publishes backend port
+  8000 for developer inspection, so it accepts that trade-off in
+  exchange for correct rate-limit keys behind the proxy. A hardened
+  deployment would stop publishing 8000 and scope
+  `--forwarded-allow-ips` to the proxy's IP/CIDR.
+- Dependency audit: pip-audit cannot run on this Windows host (it
+  builds `cffi` from sdist and no MSVC toolchain is present), so the
+  locked backend requirements were audited against the OSV.dev batch
+  API directly (the same vulnerability database pip-audit queries) -
+  43 pinned packages, none vulnerable. `npm audit --omit=dev` found 2
+  moderate advisories in `react-router-dom` 6.28; fixed by upgrading
+  to 7.18.5 (0 vulnerabilities after; vitest 12/12 and the production
+  build pass, E2E re-run green).
+
+**Reason**: Both were real gaps found by review, not theoretical:
+the register endpoint was exploitable CPU/DB pressure, and the proxy
+breakage would have made per-IP limits global in the demo stack.
+
+---
+

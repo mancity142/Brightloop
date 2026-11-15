@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     redis_url: str = ""  # e.g. redis://redis:6379/0 -> shared sliding window
     login_rate_limit: int = 5
     login_rate_window_seconds: int = 300
+    register_rate_limit: int = 5
+    register_rate_window_seconds: int = 3600
     forgot_rate_limit: int = 3
     forgot_rate_window_seconds: int = 3600
     reset_rate_limit: int = 10

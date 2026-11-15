@@ -291,6 +291,31 @@ def test_login_rate_limited(client: TestClient) -> None:
     assert "retry_after_seconds" in sixth.json()["error"]["details"]
 
 
+def test_register_rate_limited(client: TestClient) -> None:
+    # Phase 18: account creation is rate limited per IP (argon2 is CPU-heavy).
+    for i in range(5):
+        resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"reg-lim-{i}@example.com",
+                "password": "Str0ng!Pass",
+                "full_name": "Rate Limited",
+            },
+        )
+        assert resp.status_code == 201
+    sixth = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "reg-lim-6@example.com",
+            "password": "Str0ng!Pass",
+            "full_name": "Rate Limited",
+        },
+    )
+    assert sixth.status_code == 429
+    assert sixth.json()["error"]["code"] == "rate_limited"
+    assert "retry_after_seconds" in sixth.json()["error"]["details"]
+
+
 def test_forgot_password_rate_limited(client: TestClient) -> None:
     for _ in range(3):
         assert client.post(

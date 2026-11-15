@@ -869,3 +869,65 @@ compose worker service, one-command demo) and the Stage A report.
 
 ---
 
+## Stage B Phase 18 - security hardening review + fixes (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- Full security review of the backend surface (cookie/JWT/session,
+  password + reset tokens, webhook auth, RBAC, error handlers, CORS,
+  rate limits) - the audit found the design already sound in most
+  places: httponly/lax cookies with `secure` forced in production,
+  JWTs decoded with a pinned algorithm and type/exp checks, Argon2id
+  with a timing-safe login (dummy-hash burn), HMAC-SHA256 webhook
+  signatures over the raw body with `hmac.compare_digest` for both the
+  mock and Razorpay gateways, single-use SHA-256-hashed reset tokens
+  invalidated before re-issue, a generic forgot-password response,
+  no exception detail in 5xx bodies, systematic `require_roles` RBAC,
+  and an explicit CORS method/header allowlist.
+- **Fix 1 - register rate limit**: `POST /auth/register` was the only
+  auth endpoint without a limiter, and each call does an Argon2 hash
+  plus a DB insert. Now 5 accounts per IP per hour
+  (`REGISTER_RATE_LIMIT`/`REGISTER_RATE_WINDOW_SECONDS`, `.env.example`
+  updated) + test `test_register_rate_limited`.
+- **Fix 2 - trusted proxy headers**: uvicorn now runs with
+  `--proxy-headers --forwarded-allow-ips="*"` (backend Dockerfile CMD +
+  compose backend command). Without it, every request behind the compose
+  nginx tier shared the proxy IP, making all per-IP rate limits global.
+  Trade-off (header spoofing if the backend is exposed directly)
+  recorded in DECISIONS-031.
+- **Dependency audits** (measured, not assumed): the locked backend
+  requirements (43 pinned packages) were checked against the OSV.dev
+  batch API - the same database pip-audit queries; pip-audit itself
+  cannot run on this host (it builds `cffi` from sdist and there is no
+  MSVC toolchain). `npm audit --omit=dev` found 2 moderate advisories in
+  `react-router-dom` 6.28 (open redirect via backslash in
+  `<Link>`/`useNavigate`, constructor injection in SSR error
+  deserialization); fixed by upgrading to 7.18.5.
+
+**Verification**
+- Backend: **180 passed / 0 failed / 0 skipped** with the dev database
+  up (179 previous + the new register rate-limit test); ruff and mypy
+  clean (66 files).
+- Frontend after the react-router 7 upgrade: vitest **12/12**,
+  `tsc && vite build` clean, `npm audit --omit=dev` = **0
+  vulnerabilities**, Playwright E2E **11/11** against the real stack.
+
+**Next**: Stage B Phase 19 - `docs/SCOPE_AND_LIMITATIONS.md` + Stage B
+report; then push once a GitHub repo URL is provided.
+
+**Known issues / notes**
+- Logout is cookie-deletion only: the JWT itself cannot be revoked
+  server-side in this design (no session table); window = 24h token
+  TTL. Documented for the Phase 19 scope document.
+- Redis rate-limiter checks fail open when Redis is unreachable
+  (documented in `.env.example`, DECISIONS-023) - availability was
+  chosen over blocking auth traffic.
+- The demo stack still publishes backend port 8000 for developer
+  inspection, so `--forwarded-allow-ips="*"` is accepted there; a
+  hardened deployment would stop publishing it and scope the trust
+  list to the proxy IP.
+
+---
+
+

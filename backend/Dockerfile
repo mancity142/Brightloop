@@ -28,4 +28,10 @@ RUN chown -R brightloop:brightloop /app
 USER brightloop
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# --proxy-headers: the compose frontend tier reverse-proxies /api to this
+# container (DECISIONS-026), so rate limiting must see the real client IP
+# from X-Forwarded-For, not the proxy's IP. Trusting forwarded headers is
+# safe only while the backend is not exposed directly to untrusted clients
+# (see DECISIONS-031).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--proxy-headers", "--forwarded-allow-ips", "*"]
