@@ -930,4 +930,38 @@ report; then push once a GitHub repo URL is provided.
 
 ---
 
+## Stage B Phase 19 - scope & limitations doc + Stage B report (2026-11-15)
+
+**Status**: Done. Stage B complete.
+
+**Done**
+- `docs/SCOPE_AND_LIMITATIONS.md`: explicit non-goals (no real money
+  movement, no gateway-side refunds, no MT940/CAMT, ML is scaffolding
+  not a feature, no SSO/2FA/GDPR tooling, no FX) and real accepted
+  limitations (JWT logout is unrevocable, rate limiting fails open,
+  per-process metrics, single APScheduler worker, no backups/DR,
+  demo secrets, synthetic seed data, E2E not in CI, no tracing,
+  point-in-time dependency audit, CI never executed - no remote).
+- `docs/STAGE_B_REPORT.md`: phase-by-phase table (12-19) with
+  decisions, measured gates, and an explicit "what done does not mean"
+  section pointing at the limitations doc.
+- README status line: "Stage B complete (phases 12-19)".
+
+**Verification**
+- Docs-only phase; no code changes, so no gate re-run was needed. All
+  numbers quoted in the two documents are the measured Phase 18 close
+  values (pytest 180/180, ruff/mypy clean, vitest 12/12, build clean,
+  E2E 11/11, OSV + npm audits clean).
+
+**Next**: Stage B is complete. Pending from earlier: push to GitHub
+once a repository URL is provided (`git remote add origin <URL>; git
+push -u origin main`) - which will also run CI for the first time.
+
+**Known issues / notes**
+- Nothing newly decided; both documents describe existing behavior,
+  so no DECISIONS entry (consistent with the Phase 17 approach).
+
+---
+
+
 

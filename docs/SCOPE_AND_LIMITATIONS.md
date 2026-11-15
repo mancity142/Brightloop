@@ -1,0 +1,110 @@
+# Scope & limitations - Brightloop Billing
+
+**Date**: 2026-11-15 · written at Stage B close (Phases 12-19).
+
+This document states, honestly and specifically, what the platform does,
+what it deliberately does not do, and which corners are intentionally
+left for a future stage. Nothing here is aspirational: every limitation
+below is real in the code as committed.
+
+## What the product is
+
+A working subscription management and recurring-billing platform:
+product catalog with immutable prices, quotes, subscriptions with a
+lifecycle state machine, an automated billing engine (trial activation,
+renewal invoices, pro-rated changes, past-due marking), discounts,
+payments (manual records, mock-gateway checkout, Razorpay Payment Links
+adapter, HMAC-authenticated webhooks), staff-recorded refunds as credit
+notes with FIFO allocation, CSV bank-statement reconciliation with
+deterministic matching, MRR/revenue/receivables analytics, an admin
+portal and a customer portal (React), a one-command Docker demo stack,
+Prometheus metrics, and an ops runbook. Money is integer minor units
+with ISO 4217 codes everywhere; there are no floats in the money path.
+
+## Explicit non-goals (never claimed, not built)
+
+- **No real money movement.** No gateway is wired to a production
+  account. Razorpay is integrated against the Payment Links API shape
+  and its webhook signatures are verified with the real HMAC contract,
+  but the adapter has only been exercised without live API keys. The
+  mock gateway is the checkout used in demos and tests. Stripe is
+  declared unimplemented and surfaced as such in the API
+  (`(stripe: unimplemented)` note on the payment).
+- **No gateway-side refunds.** Refunds are staff-recorded credit notes
+  with FIFO allocation against payments (DECISIONS-028). The platform
+  never calls a gateway to reverse a charge; "refund" here means the
+  ledger operation, not a money transfer.
+- **No bank-statement format translation.** Reconciliation imports a
+  documented CSV contract only. MT940, CAMT.053, and OFX are out of
+  scope; there is no bank API integration.
+- **No ML features in the product.** `ml/` contains an exported-features
+  script and a churn-training baseline scaffold (Phase 9), but nothing
+  in `ml/` is wired into the API, the worker, or the UI, and no model
+  artifact is served. It is scaffolding, not a feature.
+- **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
+  organization; roles are `admin | staff | customer` enforced
+  server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
+- **No GDPR/data-retention tooling.** No account deletion flow with
+  financial-record retention handling, no data export endpoint, no
+  consent tracking.
+- **No localization.** UI copy, emails, and dates are English-only;
+  one display currency convention (integer minor units + ISO 4217
+  code), no FX conversion between currencies anywhere in the money
+  path.
+
+## Real limitations (true today, chosen or accepted)
+
+- **Sessions are stateless JWTs; logout cannot revoke.** `POST
+  /auth/logout` deletes the cookie, but the signed token itself remains
+  valid until its 24-hour expiry if captured. There is no session
+  table, no token blacklist, no refresh-token rotation. Accepted for
+  this stage; a production deployment would add a session/allowlist
+  store.
+- **Rate limiting fails open.** If Redis is unreachable, limiter checks
+  pass rather than blocking auth traffic (DECISIONS-023). Per-IP keys
+  come from `X-Forwarded-For` trusted from the proxy
+  (`--forwarded-allow-ips="*"`, DECISIONS-031): safe only while the
+  backend is not directly reachable by untrusted clients. The demo
+  stack still publishes backend port 8000 for developer inspection.
+- **Metrics are per-process.** Counters live in the API process memory
+  (DECISIONS-030); they reset on restart and do not aggregate across
+  replicas. No Prometheus server or alerting is bundled - the runbook
+  assumes an external scraper.
+- **The billing worker is a single APScheduler process** with no leader
+  election; running two workers against one database would double-run
+  billing windows unless the DB-level idempotency holds. The demo runs
+  exactly one.
+- **No automated backups, no disaster recovery, no blue/green or
+  rollback story.** The compose stack has volumes but no backup job,
+  restore runbook, or migration-rollback procedure beyond Alembic
+  downgrade being theoretically possible.
+- **Demo topology, demo secrets.** The container stack runs with
+  `APP_ENV=development`, known seed credentials
+  (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and
+  no TLS termination. It is a demo, not a hardened deployment.
+- **The seed is synthetic.** ~94k rows are deterministically generated
+  for performance work. Any number shown on a dashboard in the demo
+  stack comes from that synthetic data, not real business activity.
+- **E2E is not in CI.** Playwright runs locally against the seeded dev
+  database on dedicated ports (DECISIONS-025); the GitHub workflow
+  covers backend (ruff, mypy, pytest) and frontend (vitest, build) only.
+- **Observability gaps.** No tracing (no OpenTelemetry SDK wiring
+  beyond the vendored API package), no log aggregation, no uptime
+  monitoring. Structured JSON logs with request IDs are the whole
+  story.
+- **The dependency audit was point-in-time** (OSV.dev batch query for
+  43 locked Python packages and `npm audit` for frontend production
+  deps, both clean at Stage B close, 2026-11-15) - it is not a
+  continuous process; no Renovate/Dependabot is configured.
+- **CI has never executed.** No remote repository existed at Stage B
+  close, so the workflow is verified-by-construction (same commands run
+  locally) but unproven on GitHub runners.
+
+## Quality gates at Stage B close (measured, 2026-11-15)
+
+- Backend: **180/180 tests**, ruff clean, mypy clean (66 source files).
+- Frontend: vitest **12/12**, `tsc -b && vite build` clean.
+- E2E: Playwright **11/11** against the real stack.
+- Dependency audit: OSV.dev (43 pinned backend packages) clean;
+  `npm audit --omit=dev` clean after the react-router-dom 7.18.5
+  upgrade.
