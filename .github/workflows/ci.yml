@@ -8,6 +8,17 @@ on:
   pull_request:
 
 jobs:
+  # Secrets guard (Stage D Phase 30): tracked files must never contain
+  # secret-shaped material. Runs first; the example/template files and the
+  # documented demo credentials are the only allowed values (see
+  # scripts/check_secrets.py and docs/DECISIONS-042).
+  secrets-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked files for secret-shaped content
+        run: python scripts/check_secrets.py
+
   backend:
     runs-on: ubuntu-latest
     defaults:

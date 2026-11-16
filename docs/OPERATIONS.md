@@ -242,6 +242,45 @@ password-reset tokens are pure auth data with no retention duty; they
 are purged once used or `RETENTION_RESET_TOKEN_DAYS` (default 30) past
 expiry. Financial tables are never auto-deleted.
 
+## Secrets handling (Stage D Phase 30)
+
+**Current state (measured)**: secrets live only in gitignored env files
+(`infra/.env` for the demo stack, production secrets injected via the
+same pattern; `infra/prod.env.example` documents the required names).
+The production compose refuses to start with a required secret missing
+(`${VAR:?...}` guards). `scripts/check_secrets.py` scans every
+git-tracked file for secret-shaped content (private keys, cloud/token
+formats, non-placeholder secret variables) and runs as the first CI
+job; the only values exempted are `*.example` templates and the demo
+credentials that are public by design (documented in README.md).
+
+**If a secret leaks** (committed, pasted, or seen in a log):
+
+1. **Rotate first, clean second** - a secret that touched any log or
+   history must be treated as compromised even after deletion.
+2. `JWT_SECRET`: rotating it invalidates every issued access token
+   (users re-login; revocation state becomes irrelevant). Do it during
+   a low-traffic window; the change takes effect on backend restart.
+3. `PAYMENT_WEBHOOK_SECRET` / gateway secrets: rotate at the gateway
+   first, then here - keep both valid during the overlap (gateways
+   usually support multiple simultaneous webhook secrets).
+4. `METRICS_SCRAPE_TOKEN`: rotate and update the Prometheus job's
+   bearer token in the same restart.
+5. `POSTGRES_PASSWORD`: rotate in Postgres first
+   (`ALTER USER brightloop WITH PASSWORD ...`), then update `infra/.env`
+   and restart the stack; verify with the readiness probe.
+6. Rotate the off-site story too: if dumps ever left the host, treat
+   the dump contents as readable (they contain everything).
+
+**Upgrade path (not shipped, by design)**: a real secrets manager
+(Docker secrets, AWS SSM/Secrets Manager, HashiCorp Vault) replaces
+env-file reads per deployment. The settings layer already consumes
+plain environment variables, so any of these integrate without code
+changes; what must be preserved is the fail-loud behavior (the service
+must not boot with a missing secret). Until a specific deployment
+demands it, env files + the scanner + this runbook are the honest
+state - not a fake "integrated with Vault".
+
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).

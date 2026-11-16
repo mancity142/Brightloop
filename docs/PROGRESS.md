@@ -1391,3 +1391,34 @@ report + README status line.
 **Known issues / notes**
 - Shipped off-site target is a second location on the same host by
   design; genuinely remote destination remains a deployment step.
+---
+
+## Stage D Phase 30 - secrets handling: repo secrets scanner as CI job + rotation runbook (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- `scripts/check_secrets.py`: secret-shaped content guard over all
+  tracked files (private keys, token formats, non-placeholder secret
+  vars; `.env`-shaped tracked files always fail). Explicit exemptions
+  only for `*.example` templates and the documented demo credentials.
+- CI: new first job `secrets-check` (`.github/workflows/ci.yml`) so a
+  leaking push fails before anything else runs.
+- OPERATIONS.md: secrets state (env files, fail-loud compose guards,
+  scanner) + per-secret rotation runbook + honest upgrade path to a
+  real secrets manager. SCOPE_AND_LIMITATIONS updated.
+
+**Verification (measured)**
+- Scanner: 195 tracked files scanned, clean, exit 0.
+- Detection proven live: planted `JWT_SECRET` in a tracked file ->
+  exit 1 naming file+variable; reverted; re-scan clean.
+- False-positive tuning documented (15 initial hits eliminated by
+  keyword-end anchoring, quote stripping, DEMO_VALUES allowlist).
+
+**Next**: Stage D Phase 31 - Stage D close-out: full gate re-run
+(pytest/ruff/mypy/vitest/build/E2E), STAGE_D_REPORT.md, README status
+line, PROGRESS entry.
+
+**Known issues / notes**
+- No secrets manager integrated (stated, not faked); CI-green
+  observation still pending on the user's Actions tab.

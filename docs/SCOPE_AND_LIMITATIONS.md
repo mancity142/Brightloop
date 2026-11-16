@@ -116,8 +116,12 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   backend/db ports, required secrets, bootstrap admin, no synthetic
   seed; see `docs/DEPLOYMENT.md`), verified end to end with a
   self-signed cert smoke test. What no deployment here has yet
-  exercised: real payment-gateway keys, a secrets manager, ACME-managed
-  certificates, or a multi-node topology.
+  exercised: real payment-gateway keys, ACME-managed certificates, or a
+  multi-node topology. A secrets manager is still not integrated; what
+  ships instead (Stage D Phase 30) is the honest minimum: gitignored
+  env files with fail-loud compose guards, a repo-wide secrets scanner
+  running as a CI job (`scripts/check_secrets.py`), and a leak/rotation
+  runbook (docs/OPERATIONS.md).
 - **The seed is synthetic.** ~94k rows are deterministically generated
   for performance work. Any number shown on a dashboard in the demo
   stack comes from that synthetic data, not real business activity.

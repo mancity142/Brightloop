@@ -1127,3 +1127,40 @@ success).
 - `docker compose config` validates the amended service.
 
 ---
+## DECISIONS-042 - Stage D Phase 30: secrets guard (repo scanner as CI job) + rotation runbook
+
+**Decision**: A guard rail against the most likely secrets accident
+(something committed by mistake), plus the operator knowledge for when
+it happens anyway:
+
+- `scripts/check_secrets.py` (stdlib only): scans every git-tracked
+  file for PEM private keys, cloud/token literal formats (AWS, Slack,
+  Stripe/Razorpay live keys), and non-placeholder values assigned to
+  credential-named variables (keyword must END the name, so prose
+  constants like `PASSWORD_POLICY_MESSAGE` are not flagged). Exemptions
+  are explicit and minimal: `*.example`/template files (secrets ship
+  only as examples), and `DEMO_VALUES` - the documented demo
+  credentials that are public by design. Any `.env`-shaped tracked file
+  fails regardless of content. Wired into CI as the first job
+  (`secrets-check`).
+- Rotation runbook in docs/OPERATIONS.md: rotate first / clean second;
+  per-secret blast radius (JWT_SECRET rotation = all tokens die;
+  webhook secrets need a gateway-first overlap window; metrics token
+  and DB password sequences; dumps that left the host count as
+  readable).
+- Honest scope statement: no secrets manager is integrated; the
+  settings layer consumes plain env vars, so Docker secrets / SSM /
+  Vault can be added per deployment without code changes, preserving
+  the fail-loud compose guards (`${VAR:?...}`).
+
+**Tuning during the build (measured)**: the first version flagged 15
+false positives (test PASSWORD constants, message-name constants).
+Fixed by (1) anchoring the credential keyword at the end of the name,
+(2) stripping one layer of quotes before comparing values, and
+(3) the explicit DEMO_VALUES allowlist. Final state: 195 tracked files
+scanned, clean, exit 0. Detection proven by planting
+`JWT_SECRET = "super-real-secret-value-9f8e7d6c"` in a tracked file:
+scanner failed (exit 1, named the file+variable), plant reverted,
+tree re-verified clean.
+
+---
