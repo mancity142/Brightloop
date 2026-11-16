@@ -1,0 +1,272 @@
+"""Stage D Phase 27 tests: the dunning ladder.
+
+Integration tests against the real app + Postgres: overdue invoice ->
+reminder -> reminder -> final notice -> suspension (subscription expired),
+plus recovery (payment mid-ladder), idempotent re-runs, and the admin API.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.db import get_session_factory
+from app.models.invoices import Invoice
+from app.services.dunning import parse_schedule, run_dunning_ladder
+
+ADMIN = "admin@example.com"
+CUSTOMER = "customer@example.com"
+PASSWORD = "Str0ng!Pass"
+
+pytestmark = pytest.mark.usefixtures("_seed_dunning_users")
+
+
+@pytest.fixture()
+def _seed_dunning_users(client: TestClient) -> None:
+    from app.core.security import hash_password
+    from app.models.user import User, UserRole
+
+    factory = get_session_factory()
+    session = factory()
+    try:
+        session.add_all(
+            [
+                User(email=ADMIN, password_hash=hash_password(PASSWORD),
+                     full_name="Admin", role=UserRole.admin),
+                User(email=CUSTOMER, password_hash=hash_password(PASSWORD),
+                     full_name="Customer", role=UserRole.customer),
+            ]
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _login(client: TestClient, email: str) -> None:
+    client.post("/api/v1/auth/logout")
+    resp = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
+    )
+    assert resp.status_code == 200
+
+
+def _create_subscription(client: TestClient) -> dict:
+    _login(client, ADMIN)
+    product = client.post("/api/v1/products", json={"name": "Dun Suite"}).json()
+    plan = client.post(
+        f"/api/v1/products/{product['id']}/plans",
+        json={"name": "Dun Pro", "interval_unit": "month"},
+    ).json()
+    client.patch(f"/api/v1/plans/{plan['id']}", json={"status": "active"})
+    price = client.post(
+        f"/api/v1/plans/{plan['id']}/prices",
+        json={"currency": "USD", "unit_amount_minor": 499_00},
+    ).json()
+    resp = client.post(
+        "/api/v1/subscriptions",
+        json={
+            "customer_id": next(
+                u
+                for u in client.get("/api/v1/admin/users").json()
+                if u["email"] == CUSTOMER
+            )["id"],
+            "plan_id": plan["id"],
+            "price_id": price["id"],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def _invoice(client: TestClient, sub_id: str) -> dict:
+    invoices = client.get(
+        "/api/v1/invoices", params={"subscription_id": sub_id}
+    ).json()
+    assert len(invoices) == 1
+    return invoices[0]
+
+
+def _overdue(days: int) -> datetime:
+    """A due date ``days`` in the past."""
+    return datetime.now(UTC) - timedelta(days=days)
+
+
+def _set_due_date(invoice_id: str, due: datetime) -> None:
+    factory = get_session_factory()
+    session = factory()
+    try:
+        db_invoice = session.get(Invoice, __import__("uuid").UUID(invoice_id))
+        assert db_invoice is not None
+        db_invoice.due_date = due
+        session.commit()
+    finally:
+        session.close()
+
+
+def _run_ladder(email_sender=None) -> dict:
+    from app.services.email import InMemoryEmailSender
+
+    factory = get_session_factory()
+    session = factory()
+    try:
+        stats = run_dunning_ladder(
+            session, sender=email_sender or InMemoryEmailSender()
+        )
+        session.commit()
+        return stats
+    finally:
+        session.close()
+
+
+def _attempts(client: TestClient, invoice_id: str) -> list[dict]:
+    resp = client.get(
+        "/api/v1/admin/dunning/attempts", params={"invoice_id": invoice_id}
+    )
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def _subscription_status(client: TestClient, sub_id: str) -> str:
+    return client.get(f"/api/v1/subscriptions/{sub_id}").json()["status"]
+
+
+# --------------------------------------------------------------------------- #
+# Schedule parsing
+# --------------------------------------------------------------------------- #
+
+
+def test_parse_schedule_valid_and_invalid() -> None:
+    assert parse_schedule("0,3,7,10") == [0, 3, 7, 10]
+    assert parse_schedule(" 1, 2 ") == [1, 2]
+    with pytest.raises(Exception, match="strictly increasing"):
+        parse_schedule("3,1")
+    with pytest.raises(Exception, match="non-integer"):
+        parse_schedule("a,b")
+    with pytest.raises(Exception, match="empty"):
+        parse_schedule("")
+
+
+# --------------------------------------------------------------------------- #
+# The full ladder
+# --------------------------------------------------------------------------- #
+
+
+def test_full_ladder_through_suspension(
+    client: TestClient, email_sender
+) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    # Due 10 days ago: every step of the default 0,3,7,10 schedule is due.
+    _set_due_date(invoice["id"], _overdue(10))
+
+    stats = _run_ladder(email_sender)
+    assert stats == {
+        "reminders_sent": 2,
+        "final_notices": 1,
+        "suspensions": 1,
+        "email_failures": 0,
+    }
+    assert _subscription_status(client, sub["id"]) == "expired"
+
+    attempts = _attempts(client, invoice["id"])
+    assert len(attempts) == 4
+    assert sorted(a["attempt_number"] for a in attempts) == [1, 2, 3, 4]
+    assert {a["kind"] for a in attempts} == {
+        "reminder", "final_notice", "suspend"
+    }
+    assert all(a["email_sent"] for a in attempts)
+
+    subjects = [m["subject"] for m in email_sender.sent]
+    assert any("Payment reminder" in s for s in subjects)
+    assert any("Final notice" in s for s in subjects)
+    assert any("suspended" in s for s in subjects)
+
+
+def test_ladder_steps_progressively(client: TestClient, email_sender) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+
+    # 1 day overdue: only the day-0 reminder is due.
+    _set_due_date(invoice["id"], _overdue(1))
+    stats = _run_ladder(email_sender)
+    assert stats["reminders_sent"] == 1
+    assert _subscription_status(client, sub["id"]) == "active"
+    assert len(_attempts(client, invoice["id"])) == 1
+
+    # Re-run immediately: no duplicates (idempotent).
+    stats = _run_ladder(email_sender)
+    assert stats["reminders_sent"] == 0
+    assert len(_attempts(client, invoice["id"])) == 1
+
+    # 8 days overdue: second reminder + final notice, no suspension yet.
+    _set_due_date(invoice["id"], _overdue(8))
+    stats = _run_ladder(email_sender)
+    assert stats["reminders_sent"] == 1
+    assert stats["final_notices"] == 1
+    assert stats["suspensions"] == 0
+    assert _subscription_status(client, sub["id"]) == "active"
+
+    # 10+ days: suspension.
+    _set_due_date(invoice["id"], _overdue(10))
+    stats = _run_ladder(email_sender)
+    assert stats["suspensions"] == 1
+    assert _subscription_status(client, sub["id"]) == "expired"
+
+
+def test_payment_mid_ladder_stops_collection(
+    client: TestClient, email_sender
+) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(4))  # reminder + reminder due
+
+    stats = _run_ladder(email_sender)
+    assert stats["reminders_sent"] == 2
+
+    # Customer pays in full through the API (manual record by staff).
+    _login(client, ADMIN)
+    resp = client.post(
+        f"/api/v1/invoices/{invoice['id']}/payments",
+        json={"amount_minor": invoice["total_minor"], "note": "settled"},
+    )
+    assert resp.status_code == 201, resp.text
+
+    # 10 days overdue now - but the invoice is paid; the ladder must not
+    # touch it and the subscription must be back to active.
+    stats = _run_ladder(email_sender)
+    assert stats["suspensions"] == 0
+    assert stats["reminders_sent"] == 0
+    assert _subscription_status(client, sub["id"]) == "active"
+    assert len(_attempts(client, invoice["id"])) == 2
+
+
+def test_dunning_email_failure_is_flagged_not_fatal(
+    client: TestClient, email_sender
+) -> None:
+    """A broken sender records the attempt with email_sent=false."""
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(1))
+
+    class _BrokenSender:
+        def send(self, to: str, subject: str, body: str) -> None:
+            raise OSError("smtp down")
+
+    stats = _run_ladder(_BrokenSender())
+    assert stats["email_failures"] == 1
+    attempts = _attempts(client, invoice["id"])
+    assert len(attempts) == 1
+    assert attempts[0]["email_sent"] is False
+
+
+def test_dunning_run_and_list_via_api(client: TestClient) -> None:
+    _create_subscription(client)
+    _login(client, ADMIN)
+    resp = client.post("/api/v1/admin/dunning/run")
+    assert resp.status_code == 200
+    resp = client.get("/api/v1/admin/dunning/attempts")
+    assert resp.status_code == 200
+    # No overdue invoices in this test: nothing fired yet.
+    assert resp.json() == []

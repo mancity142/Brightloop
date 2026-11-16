@@ -1,0 +1,55 @@
+"""Dunning attempts: the audit trail of the collection ladder (Phase 27).
+
+One row per ladder step per invoice; the ``(invoice_id, attempt_number)``
+unique constraint makes a re-run of the ladder a no-op for steps already
+taken (idempotency is enforced in the database, not just in code).
+"""
+
+from __future__ import annotations
+
+import enum
+import uuid
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+
+
+class DunningKind(enum.StrEnum):
+    reminder = "reminder"
+    final_notice = "final_notice"
+    suspend = "suspend"
+
+
+class DunningAttempt(Base):
+    __tablename__ = "dunning_attempts"
+    __table_args__ = (
+        UniqueConstraint("invoice_id", "attempt_number", name="uq_dunning_invoice_step"),
+        Index("ix_dunning_customer_created", "customer_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id"), nullable=False
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[DunningKind] = mapped_column(String(20), nullable=False)
+    # Recorded regardless of delivery; delivery failures are alerted via
+    # bl_email_send_total (Phase 26) - re-sending on every worker tick would
+    # spam the customer on a persistent SMTP outage.
+    email_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True), server_default="now()", nullable=False
+    )

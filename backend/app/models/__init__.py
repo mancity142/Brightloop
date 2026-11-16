@@ -13,6 +13,7 @@ from app.models.discounts import (  # noqa: F401
     DiscountDuration,
     DiscountType,
 )
+from app.models.dunning import DunningAttempt, DunningKind  # noqa: F401
 from app.models.invoices import (  # noqa: F401
     DocumentCounter,
     Invoice,

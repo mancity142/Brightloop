@@ -80,6 +80,12 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   (`infra/monitoring/alerts.yml` + an Alertmanager whose receiver is a
   no-op until configured), but no actual alert-delivery pipeline is
   bundled, and the per-process caveat stands.
+- **The dunning ladder is reminder-based, not gateway-retry-based.**
+  Failed gateway charges are not re-attempted automatically (no stored
+  payment methods to charge); the ladder notifies the customer
+  (`DUNNING_SCHEDULE_DAYS=0,3,7,10`) and expires the subscription on the
+  final step. Real automated card retries need gateway-side subscription
+  features.
 - **The billing worker is a single APScheduler process** with no leader
   election; running two workers against one database would double-run
   billing windows unless the DB-level idempotency holds. The demo runs

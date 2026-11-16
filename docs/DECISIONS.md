@@ -978,3 +978,60 @@ post-launch-ops gap. This closes the rules/signal half with measured
 signals only; the delivery half is documented as intentionally open.
 
 ---
+## DECISIONS-039 - Stage D Phase 27: dunning ladder (scheduled reminders, final notice, automatic suspension)
+
+**Decision**: A collection ladder for overdue open invoices, run by the
+worker after every billing cycle (same transaction) and triggerable by
+admins (`POST /api/v1/admin/dunning/run`):
+
+- Schedule from `DUNNING_SCHEDULE_DAYS` (default `0,3,7,10`), days past
+  the invoice due date; strictly increasing, validated at parse time.
+- Step kinds by position, not content: second-to-last step =
+  `final_notice`, last step = `suspend` (subscription ->
+  `expired` per the state machine `past_due -> expired`), all earlier
+  steps = `reminder`. Changing the schedule length re-weights the
+  ladder automatically.
+- One attempt per step per invoice, keyed by
+  **`(invoice_id, attempt_number)`** with a DB unique constraint; a
+  re-run is a no-op for steps already taken.
+- Only invoices on `active`/`past_due` subscriptions are collected; a
+  payment landing mid-ladder takes the invoice out of `open` and the
+  ladder stops for it (subscription returns to `active` via the
+  existing payment-application path).
+- The attempt is recorded even when email delivery fails
+  (`email_sent=false`): re-sending on every worker tick would spam the
+  customer during a persistent SMTP outage. Delivery failures are
+  alerted via the new `bl_dunning_total` counter plus Phase 26's
+  `bl_email_send_total` instead.
+
+**Real design bug caught by the database during testing**: the first
+implementation keyed idempotency on `(invoice_id, kind)` - but the
+default schedule contains TWO `reminder` steps, so the second reminder
+violated the unique constraint (`uq_dunning_invoice_kind`). The natural
+key is the step position, not the kind (kinds legitimately repeat).
+Fixed in the model, the migration (rebuilt via downgrade/upgrade), and
+the skip-check (now keyed on `attempt_number == index + 1`); the
+regression is exactly the ladder test that failed.
+
+**Trade-offs stated honestly**:
+- This is a reminder-based ladder, not gateway-retry-based: there are
+  no stored payment methods to re-charge, so failed gateway charges are
+  never re-attempted automatically (real card retries need
+  gateway-side subscription features). Documented in
+  `docs/SCOPE_AND_LIMITATIONS.md`.
+- Suspended subscriptions use `expired` (the state machine has no
+  "suspended" state; `past_due -> expired` already existed). Reactivation
+  after payment is staff/manual, not automated.
+- The ladder scans all open invoices each worker tick (one indexed
+  query); the DB unique constraint makes concurrent double-runs safe
+  at the storage level.
+
+**Measured (2026-11-16, this host)**: pytest **233/233** (227 + 6 new
+dunning tests: schedule parsing, full ladder -> suspension with 4
+attempts, progressive stepping + idempotent re-run, payment mid-ladder
+stops collection, broken-sender flags `email_sent=false`, admin API
+run/list); ruff clean; mypy clean (71 files); migration
+`0011_dunning` applied and re-verified via downgrade/upgrade on the
+dev DB.
+
+---

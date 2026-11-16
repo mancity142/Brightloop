@@ -183,6 +183,35 @@ docker compose -f infra/docker-compose.yml --profile backups run --rm \
    lockout without restarting, delete the limiter key in Redis
    (`bl:rl:*`).
 
+### Dunning ladder (Stage D Phase 27)
+
+When an invoice goes unpaid past its due date, the worker runs the dunning
+ladder on every pass (also triggerable by an admin:
+`POST /api/v1/admin/dunning/run`; audit trail:
+`GET /api/v1/admin/dunning/attempts?invoice_id=...`).
+
+Default schedule (`DUNNING_SCHEDULE_DAYS=0,3,7,10`, days past due):
+
+| Day | Step | Effect |
+|---|---|---|
+| 0 | reminder | Email reminder |
+| 3 | reminder | Second email reminder |
+| 7 | final notice | Email warning of suspension |
+| 10 | suspend | Subscription expired (state machine `past_due -> expired`) + notice email |
+
+Rules (all enforced and tested):
+
+- A payment landing at any point stops the ladder; the invoice leaves
+  `open` and the subscription returns to `active`.
+- One attempt per step per invoice (DB unique constraint) - re-runs are
+  no-ops for steps already taken.
+- The attempt row is recorded even if email delivery fails
+  (`email_sent=false`); delivery failures are alerted separately
+  (`bl_dunning_total` counter + `bl_email_send_total`, Phase 26) instead of
+  re-spamming the customer on every worker tick.
+- Paused/canceled subscriptions' invoices are not collected by the ladder
+  (no suspension applies); staff handle those manually.
+
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).

@@ -1265,3 +1265,50 @@ job, service, tests).
 - Alert delivery is genuinely not wired: no-op receiver by design; the
   runbook documents how to attach a real webhook/email receiver.
 - Alert thresholds are demo defaults pending real-traffic calibration.
+---
+
+## Stage D Phase 27 - dunning ladder: scheduled reminders, final notice, automatic suspension (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- `app/models/dunning.py` + migration `0011_dunning`: `DunningAttempt`
+  rows keyed uniquely by `(invoice_id, attempt_number)`; applied to the
+  dev DB (and re-verified after the constraint redesign via
+  downgrade/upgrade).
+- `app/services/dunning.py`: `run_dunning_ladder` (schedule parsing,
+  step-kind assignment, email bodies, suspension via the state
+  machine), wired into the worker's `run_once` after
+  `run_billing_cycle` in the same transaction.
+- Admin API: `POST /admin/dunning/run` (admin-only) +
+  `GET /admin/dunning/attempts` (audit trail, newest first,
+  filterable by invoice).
+- `DUNNING_SCHEDULE_DAYS=0,3,7,10` in config + `.env.example`;
+  `bl_dunning_total{kind,result}` domain counter for Phase 26 alerting.
+- Docs: OPERATIONS.md dunning runbook section;
+  SCOPE_AND_LIMITATIONS.md honest note (reminder-based, not
+  gateway-retry-based).
+
+**Verification (measured)**
+- pytest **233 passed / 0 failed** (227 + 6 new in
+  `tests/test_dunning.py`: schedule parsing incl. invalid inputs, full
+  ladder -> suspension with exactly 4 attempts, progressive stepping +
+  idempotent re-run, payment mid-ladder stops collection, broken
+  sender flags `email_sent=false`, API run/list); ruff clean; mypy
+  clean (71 files).
+- Design bug caught by the DB: the initial `(invoice_id, kind)` unique
+  constraint collides because the schedule legitimately repeats
+  `reminder`; redesigned to `(invoice_id, attempt_number)` (model +
+  migration + skip-check) with the failing test as the regression.
+- API attempt ordering made deterministic
+  (`created_at desc, attempt_number desc`) after a same-timestamp tie
+  produced nondeterministic order.
+
+**Next**: Stage D Phase 28 - GDPR/data tooling: per-customer data
+export and erasure endpoints + retention story.
+
+**Known issues / notes**
+- Ladder is reminder-based only: no stored payment methods, so no
+  automatic card re-tries (gateway-side subscriptions would be needed).
+- Suspension expires the subscription (no dedicated state); staff
+  handle reactivation after payment.
