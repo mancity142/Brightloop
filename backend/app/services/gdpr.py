@@ -37,6 +37,7 @@ from app.models.invoices import Invoice, InvoiceLineItem
 from app.models.payments import Payment, Refund
 from app.models.subscriptions import Subscription
 from app.models.user import PasswordResetToken, User, UserRole
+from app.services.consents import consent_history
 
 logger = structlog.get_logger(__name__)
 
@@ -166,6 +167,18 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
                 "created_at": a.created_at.isoformat() if a.created_at else None,
             }
             for a in attempts
+        ],
+        # Consent history is personal data too (Phase 36): the subject's
+        # grant/withdraw events, in the same append-only form the ledger
+        # stores them.
+        "consents": [
+            {
+                "consent_type": c.consent_type.value,
+                "granted": c.granted,
+                "source": c.source,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            }
+            for c in consent_history(session, user_id=user.id)
         ],
     }
 

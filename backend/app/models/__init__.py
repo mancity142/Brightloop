@@ -8,6 +8,7 @@ from app.models.catalog import (  # noqa: F401
     Product,
     TaxRate,
 )
+from app.models.consents import Consent, ConsentType  # noqa: F401
 from app.models.discounts import (  # noqa: F401
     Discount,
     DiscountDuration,

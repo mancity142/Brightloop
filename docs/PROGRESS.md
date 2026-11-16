@@ -1570,3 +1570,38 @@ gateway keys, real deployment.
 **Known issues / notes**
 - 218 missed lines are mostly fault-injection branches (Redis down,
   SMTP timeouts); noted in scope doc as honest gaps, not fake-covered.
+---
+
+## Stage E Phase 36 - consent-tracking ledger (2026-11-16)
+
+**Status**: Done. Closes the last open compliance item.
+
+**Done**
+- `app/models/consents.py` + migration `0012_consents` (applied;
+  round-trip verified): append-only consent events, `ConsentType`
+  (`terms`, `marketing_email`), source-tagged.
+- `app/services/consents.py` (append / newest-per-type / full history)
+  + `app/api/consents.py` (`GET/POST /me/consents`, admin history
+  endpoint), router registered.
+- Registration appends a `terms` consent (source "registration").
+- GDPR export gained a `consents` section (full history); consent rows
+  survive erasure by design (Art. 7(1) proof duty) - tested.
+- **Latent bug fixed**: `DunningAttempt.kind` was a raw String column;
+  loaded rows crashed the GDPR dunning export on `.value` for any
+  customer with attempts. Converted to the codebase's
+  `Enum(native_enum=False)` pattern (no migration needed - stored data
+  unchanged) with a planted-attempt regression test.
+
+**Verification (measured)**
+- pytest **248/248** (6 new consent tests + 1 dunning-export
+  regression); ruff clean; mypy clean (78 files); secrets check clean
+  (201 files); migration downgrade/upgrade round-trip verified.
+
+**Next**: Stage E Phase 37 - close-out: full gate re-run
+(backend + frontend + coverage + E2E), STAGE_E_REPORT.md, README
+status line, PROGRESS entry.
+
+**Known issues / notes**
+- Consent types are product-level constants (no self-serve type
+  creation); marketing withdrawal does not yet feed an email-suppression
+  workflow (no bulk email feature exists to suppress).

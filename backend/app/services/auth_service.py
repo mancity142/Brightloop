@@ -22,6 +22,7 @@ from app.core.security import (
     verify_password,
 )
 from app.core.session_revocation import get_revocation_store
+from app.models.consents import Consent, ConsentType
 from app.models.user import User, UserRole
 from app.repositories.user_repository import PasswordResetRepository, UserRepository
 from app.services.email import EmailSender
@@ -51,10 +52,23 @@ class AuthService:
         validate_password_policy(password)
         if self.users.get_by_email(email) is not None:
             raise ConflictError("An account with this email already exists.")
-        return self.users.create(
+        user = self.users.create(
             email=email, password_hash=hash_password(password), full_name=full_name,
             role=UserRole.customer,
         )
+        # Registration implies accepting the terms (Phase 36): the first
+        # row of the caller's consent ledger. Withdrawal can only happen
+        # later through POST /me/consents.
+        self._session.add(
+            Consent(
+                user_id=user.id,
+                consent_type=ConsentType.terms,
+                granted=True,
+                source="registration",
+            )
+        )
+        self._session.flush()
+        return user
 
     def login(self, *, email: str, password: str) -> User:
         user = self.users.get_by_email(email)

@@ -17,6 +17,7 @@ from app.api import (
     analytics,
     auth,
     catalog,
+    consents,
     discounts,
     gdpr,
     health,
@@ -90,6 +91,7 @@ def create_app() -> FastAPI:
     app.include_router(invoices.router, prefix="/api/v1")
     app.include_router(discounts.router, prefix="/api/v1")
     app.include_router(gdpr.router, prefix="/api/v1")
+    app.include_router(consents.router, prefix="/api/v1")
     app.include_router(payments.router, prefix="/api/v1")
     app.include_router(reconciliation.router, prefix="/api/v1")
     # Webhooks are gateway-facing: no /api/v1 prefix, no session auth.

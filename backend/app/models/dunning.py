@@ -13,10 +13,10 @@ import uuid
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Enum,
     ForeignKey,
     Index,
     Integer,
-    String,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -45,7 +45,14 @@ class DunningAttempt(Base):
         ForeignKey("users.id"), nullable=False
     )
     attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    kind: Mapped[DunningKind] = mapped_column(String(20), nullable=False)
+    # native_enum=False (codebase pattern): coerces the stored VARCHAR back
+    # to DunningKind on load. The original String(20) column returned plain
+    # strings, which made ``.value`` accesses on loaded rows crash - a
+    # latent bug in the GDPR dunning export this phase's ledger work
+    # exposed (DECISIONS-047).
+    kind: Mapped[DunningKind] = mapped_column(
+        Enum(DunningKind, native_enum=False, length=20), nullable=False
+    )
     # Recorded regardless of delivery; delivery failures are alerted via
     # bl_email_send_total (Phase 26) - re-sending on every worker tick would
     # spam the customer on a persistent SMTP outage.

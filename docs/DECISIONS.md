@@ -1274,3 +1274,46 @@ fault-injection harnesses; listed in the scope doc rather than chased
 with fake tests.
 
 ---
+## DECISIONS-047 - Stage E Phase 36: consent-tracking ledger (closes the last open compliance item)
+
+**Decision**: An append-only consent ledger (GDPR Art. 7(1) puts the
+burden of proving consent on the controller, so history is never edited
+or deleted):
+
+- Model `app/models/consents.py` + migration `0012_consents` (applied
+  to the dev DB; downgrade/upgrade round-trip verified): rows of
+  (user_id, consent_type, granted, source, created_at); types are the
+  `ConsentType` enum (`terms`, `marketing_email`) - extensible by
+  adding a member.
+- Service: `record_consent` (append), `current_consents` (newest event
+  per type; a type with no history reads as never granted - absence of
+  proof is not consent), `consent_history` (full audit, newest first).
+- API: `GET /me/consents`, `POST /me/consents` (self-service; unknown
+  types rejected by the schema enum -> 422), and
+  `GET /admin/users/{id}/consents` (admin-only full history).
+- **Registration implies terms acceptance**: `register_customer`
+  appends a `terms` consent (source "registration") - every account's
+  ledger starts populated.
+- GDPR export integration: the export's new `consents` section carries
+  the subject's full history (personal data, and legally the proof the
+  controller must keep). Erasure does NOT delete consent rows - the
+  proof survives, pointing at the anonymized user (same policy as the
+  financial records). Covered by a dedicated test.
+
+**Latent bug found and fixed**: `DunningAttempt.kind` used a raw
+`String(20)` column instead of the codebase pattern
+`Enum(DunningKind, native_enum=False, length=20)`. Loaded rows were
+plain strings, so `"kind": a.kind.value` in the GDPR export crashed for
+ANY customer with dunning attempts - the existing export test only ever
+saw an empty dunning list. Fixed in the model (coercion on load; the
+stored VARCHAR data is unchanged, no migration needed) and covered by a
+regression test that plants a dunning attempt and exports. The same
+pattern was applied to the new consents column from the start.
+
+**Measured (2026-11-16, this host)**: pytest **248/248** (6 new consent
+tests incl. registration-implies-terms, newest-wins state, admin
+history + export section, survival-through-erasure, and the dunning
+regression); ruff clean; mypy clean (78 files); migration round-trip
+verified; secrets check clean (201 files).
+
+---
