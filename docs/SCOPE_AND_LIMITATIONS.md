@@ -64,10 +64,14 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   refresh-token rotation and no server-side session table.
 - **Rate limiting fails open.** If Redis is unreachable, limiter checks
   pass rather than blocking auth traffic (DECISIONS-023). Per-IP keys
-  come from `X-Forwarded-For` trusted from the proxy
-  (`--forwarded-allow-ips="*"`, DECISIONS-031): safe only while the
-  backend is not directly reachable by untrusted clients. The demo
-  stack still publishes backend port 8000 for developer inspection.
+  come from `X-Forwarded-For` trusted from the proxy: the demo stack
+  trusts `"*"` (safe only while the backend is not directly reachable by
+  untrusted clients; it still publishes port 8000 for developer
+  inspection), while the production stack trusts only the edge's static
+  IP (DECISIONS-036). A latent compose bug that had disabled the
+  header-trust flags in the demo stack was found and fixed in Stage C
+  (DECISIONS-037); an E2E case covering the through-the-proxy path is
+  still a listed follow-up.
 - **Metrics are per-process.** Counters live in the API process memory
   (DECISIONS-030); they reset on restart and do not aggregate across
   replicas. A Prometheus server + provisioned Grafana dashboard ship with

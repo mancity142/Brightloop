@@ -1183,3 +1183,37 @@ the through-the-proxy rate-limit case if feasible) + push.
   failover - documented limitations in `docs/DEPLOYMENT.md`.
 - E2E suite was not re-run in this phase (infra/docs + one script);
   scheduled for the Phase 25 close-out gate re-run.
+---
+
+## Stage C Phase 25 - close-out: full gate re-run + Stage C report (2026-11-16)
+
+**Status**: Done. Stage C complete.
+
+**Done**
+- Full gate re-run, all green on this host:
+  pytest **219/219** (0 skipped, real Postgres), ruff clean, mypy clean
+  (68 files), vitest **12/12**, `tsc && vite build` clean, Playwright
+  E2E **11/11** vs the real stack (33.5s; first E2E run since Phase 18 -
+  backend changed materially since: revocation, Stripe webhooks,
+  metrics auth).
+- `docs/STAGE_C_REPORT.md`: per-phase deliverables + measured results,
+  final gate table, test-count trajectory (180 -> 219), and the honest
+  list of what Stage C did NOT close (CI-green observation, live gateway
+  keys, alerting, dunning ladder, GDPR tooling, off-site backups,
+  secrets manager, through-the-proxy E2E case).
+- `docs/SCOPE_AND_LIMITATIONS.md` rate-limit bullet refreshed: demo
+  trust `"*"` vs prod trust scoped to the edge IP, DECISIONS-037 bug
+  noted, through-the-proxy E2E case listed as follow-up.
+
+**Verification**
+- All six gates green (numbers above); E2E output "11 passed".
+
+**Next**: Stage D opens - next build phase per user direction:
+alerting (recommended) and/or dunning ladder; also pending: CI Actions
+observation by the user, live gateway keys.
+
+**Known issues / notes**
+- Dev DB had to be restarted after a host reboot (demo stack has no
+  restart policies); no gate impact.
+- Docker engine restart killed the monitoring/backup profiles; they are
+  opt-in and can be re-raised with `--profile` flags.
