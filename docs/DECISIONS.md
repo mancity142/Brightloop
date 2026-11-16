@@ -1247,3 +1247,30 @@ the anonymized account refuses login); `tsc && vite build` clean;
 vitest **14/14**. No backend changes (endpoints existed).
 
 ---
+## DECISIONS-046 - Stage E Phase 35: coverage reporting with an enforced gate
+
+**Decision**: Coverage was never measured before - gates were green but
+nobody knew the fraction. Now measured and enforced:
+
+- `pytest-cov` added to the dev group; `[tool.coverage.run]` sources
+  `app` minus `app/scripts` (operator utilities: seed, admin bootstrap,
+  benchmark) and `app/worker.py` (its logic is exercised through the
+  services it calls; the process wrapper is not testable meaningfully).
+- **Measured baseline: 94%** (242 tests, 3430 statements, 218 missed).
+  Weakest services named honestly: catalog_service 81%,
+  subscription_service 85%, middleware 85% (error-path branches).
+- `[tool.coverage.report] fail_under = 92`: deliberately 2 points below
+  the measured value so one untested helper cannot block CI, but a real
+  regression (a batch of untested code) does. Local plain pytest stays
+  fast; CI's test step now runs `pytest --cov=app --cov-report=term`.
+- Gate proven to bite: a subset run (`tests/test_gdpr.py` only) yields
+  65% total and the run FAILS with "less than fail-under=92"; the full
+  suite passes at 94%.
+
+**Trade-off stated honestly**: line coverage measures execution, not
+assertion strength - the 94% does not mean every branch is asserted.
+The 218 missed lines are dominated by error/timeout branches that need
+fault-injection harnesses; listed in the scope doc rather than chased
+with fake tests.
+
+---

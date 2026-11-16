@@ -1543,3 +1543,30 @@ CI Actions observation, live gateway keys, real deployment.
 **Known issues / notes**
 - None open for this phase; the consent ledger remains the last open
   compliance item.
+---
+
+## Stage E Phase 35 - coverage reporting with an enforced gate (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- pytest-cov in dev deps; coverage config in pyproject (source `app`,
+  scripts/worker omitted with reasons).
+- Measured baseline: **94%** (3430 statements, 218 missed); lowest
+  services listed in DECISIONS-046 (catalog 81%, subscription 85%,
+  middleware 85%).
+- CI test step now runs pytest with `--cov`; `fail_under = 92`
+  (2 points under measured, reason documented).
+
+**Verification (measured)**
+- Full suite with coverage: **242 passed**, TOTAL 94% -> gate passes.
+- Negative proof: subset run reports 65% -> "FAIL Required test
+  coverage of 92.0% not reached" (gate bites).
+
+**Next**: Stage E Phase 36 candidates: consent-tracking ledger; then
+Stage E close-out report. User-gated: CI Actions observation, live
+gateway keys, real deployment.
+
+**Known issues / notes**
+- 218 missed lines are mostly fault-injection branches (Redis down,
+  SMTP timeouts); noted in scope doc as honest gaps, not fake-covered.

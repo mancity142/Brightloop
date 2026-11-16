@@ -52,8 +52,11 @@ jobs:
         run: uv run ruff check app tests alembic
       - name: Type-check (mypy)
         run: uv run mypy app
-      - name: Tests
-        run: uv run pytest
+      # Coverage gate (Stage E Phase 35): threshold lives in
+      # [tool.coverage.report] fail_under (92; measured 94). Local plain
+      # pytest runs stay fast - coverage is enforced here only.
+      - name: Tests (with coverage gate)
+        run: uv run pytest --cov=app --cov-report=term
 
   frontend:
     runs-on: ubuntu-latest

@@ -27,6 +27,7 @@ dependencies = [
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
+    "pytest-cov>=7.0",
     "ruff>=0.8",
     "mypy>=1.14",
     "argon2-cffi>=23.1",
@@ -69,3 +70,19 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-q"
+
+[tool.coverage.run]
+# Coverage is opt-in (pytest --cov, see CI) so plain pytest runs stay fast.
+source = ["app"]
+omit = [
+    "app/scripts/*",   # operator utilities (seed, admin bootstrap, benchmark)
+    "app/worker.py",   # exercised via services in tests, not as a process
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+# Measured 94% on 2026-11-16 (242 tests, 3430 statements, 218 missed).
+# The gate sits 2 points below the measured value: it blocks real
+# coverage regressions but does not fail CI over one untested helper.
+fail_under = 92
