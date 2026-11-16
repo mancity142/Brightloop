@@ -14,10 +14,12 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Enum,
     ForeignKey,
+    Identity,
     Index,
     String,
 )
@@ -38,6 +40,13 @@ class Consent(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Monotonic insertion sequence: the ONLY correct tiebreak for history
+    # ordering. Random-UUID ``id`` is not insertion-ordered, so two events
+    # with an equal created_at (sub-millisecond apart - observed on CI,
+    # CI #16) order nondeterministically. The seq is airtight.
+    seq: Mapped[int] = mapped_column(
+        BigInteger, Identity(), nullable=False, unique=True
+    )
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id"), nullable=False
     )

@@ -24,6 +24,10 @@ def upgrade() -> None:
     op.create_table(
         "consents",
         sa.Column("id", sa.Uuid(), nullable=False),
+        # Monotonic insertion sequence - the deterministic tiebreak for
+        # history ordering when two events share a created_at (observed
+        # on CI, CI #16; random-UUID ordering was nondeterministic).
+        sa.Column("seq", sa.BigInteger(), sa.Identity(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("consent_type", sa.String(length=50), nullable=False),
         sa.Column("granted", sa.Boolean(), nullable=False),

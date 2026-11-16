@@ -60,7 +60,9 @@ def current_consents(session: Any, *, user_id: Any) -> list[dict[str, Any]]:
     updated_at=None) - absence of proof is not consent.
     """
     rows = session.scalars(
-        select(Consent).where(Consent.user_id == user_id).order_by(Consent.created_at)
+        select(Consent)
+        .where(Consent.user_id == user_id)
+        .order_by(Consent.created_at, Consent.seq)
     ).all()
     latest: dict[str, Consent] = {}
     for row in rows:
@@ -80,11 +82,16 @@ def current_consents(session: Any, *, user_id: Any) -> list[dict[str, Any]]:
 
 
 def consent_history(session: Any, *, user_id: Any) -> list[Consent]:
-    """The full append-only history, newest first (admin audit view)."""
+    """The full append-only history, newest first (admin audit view).
+
+    Ordering is deterministic even on created_at ties: the monotonic
+    insertion ``seq`` breaks ties (a random-UUID tiebreak would reorder
+    rows nondeterministically - caught by CI, CI #16).
+    """
     return list(
         session.scalars(
             select(Consent)
             .where(Consent.user_id == user_id)
-            .order_by(Consent.created_at.desc(), Consent.id.desc())
+            .order_by(Consent.created_at.desc(), Consent.seq.desc())
         ).all()
     )

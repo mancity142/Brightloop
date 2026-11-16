@@ -7,6 +7,9 @@ the GDPR export.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from uuid import UUID
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -128,6 +131,51 @@ def test_admin_can_read_full_history_and_export_contains_consents(
     _login(client, CUSTOMER)
     resp = client.get(f"/api/v1/admin/users/{customer_id}/consents")
     assert resp.status_code == 403
+
+
+def test_history_ordering_is_deterministic_on_timestamp_ties(
+    client: TestClient,
+) -> None:
+    """Regression for CI #16: two events sub-millisecond apart can share a
+    created_at, and the old random-UUID tiebreak ordered them arbitrarily
+    (observed as [True, False] instead of newest-first on GitHub's runner).
+    The monotonic insertion seq breaks ties deterministically."""
+    from app.core.db import get_session_factory
+    from app.models.consents import Consent, ConsentType
+
+    _login(client, ADMIN)
+    users = client.get("/api/v1/admin/users", params={"q": CUSTOMER}).json()
+    customer_id = users[0]["id"]
+
+    # Two rows with an IDENTICAL created_at, inserted in order True, False.
+    same_ts = datetime(2026, 11, 16, 12, 0, 0, tzinfo=UTC)
+    factory = get_session_factory()
+    session = factory()
+    try:
+        session.add_all(
+            [
+                Consent(
+                    user_id=UUID(customer_id),
+                    consent_type=ConsentType.marketing_email,
+                    granted=True,
+                    source="self_service",
+                    created_at=same_ts,
+                ),
+                Consent(
+                    user_id=UUID(customer_id),
+                    consent_type=ConsentType.marketing_email,
+                    granted=False,
+                    source="self_service",
+                    created_at=same_ts,
+                ),
+            ]
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    history = client.get(f"/api/v1/admin/users/{customer_id}/consents").json()
+    assert [row["granted"] for row in history] == [False, True]  # newest first
 
 
 def test_consents_survive_erasure(client: TestClient) -> None:

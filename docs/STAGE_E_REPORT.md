@@ -101,3 +101,15 @@ the `secrets-check` job and the coverage gate running remotely for the
 first time. Open-item #1 in the list above is therefore CLOSED; the
 remaining open items are unchanged (deployment host, live gateway
 keys, alert destination, secrets manager).
+
+### Correction to this addendum (2026-11-16, later the same day): CI #16 went red
+
+CI #16 (the docs commit above) FAILED the backend job - and that is
+the best possible outcome: it caught a real nondeterminism
+(`consent_history` ordered on a random-UUID tiebreak when two events
+shared a `created_at`; got `[True, False]`, expected newest-first).
+Fixed in Phase 38 with a monotonic `seq` identity tiebreak + regression
+test; see DECISIONS-048 and the PROGRESS entry. Open-item #1 above
+remains closed in spirit - CI runs and now demonstrably *enforces*
+something: it failed on a defect three local full-suite runs never
+reproduced, then must come back green on the fix (CI #17).

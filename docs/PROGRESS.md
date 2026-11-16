@@ -1665,3 +1665,36 @@ webhook from the operator.
 **Known issues / notes**
 - None new. The next push (this docs commit) will trigger CI #16; the
   observation above covers runs up to CI #15.
+---
+
+## Stage E post-close-out Phase 38 - fix consent-history ordering nondeterminism caught by CI #16 (2026-11-16)
+
+**Status**: Done.
+
+**Incident (measured)**
+- CI #16 (commit `805ac8c`) failed: `backend` job,
+  `test_admin_can_read_full_history_and_export_contains_consents` -
+  history returned `[True, False]` instead of newest-first
+  `[False, True]`. `secrets-check` and `frontend` stayed green.
+- Root cause: `created_at DESC, id DESC` ordering with a random-UUID
+  tiebreak - nondeterministic when two events share a `created_at`
+  (sub-millisecond inserts on the CI runner). Never reproduced locally
+  in three full-suite runs.
+
+**Fix**
+- Migration `0012_consents` gained `seq bigint identity` (rebuilt on
+  the dev DB via downgrade/upgrade); `consent_history` and
+  `current_consents` now tiebreak on `seq`. Regression test plants two
+  rows with an identical created_at and asserts newest-first.
+
+**Verification (measured)**
+- pytest **249/249** (248 + 1 tie regression); ruff clean; mypy clean
+  (78 files); migration round-trip verified; regression test run
+  repeatedly with stable results.
+- CI #16 also corrected the record: the previous addendum celebrated
+  15/15 green; CI #16 shows CI is load-bearing, not a formality. The
+  addendum below is extended accordingly.
+
+**Next**: await CI #17 on this fix (operator observation). Remaining
+user-gated items unchanged: deployment host, gateway keys, alert
+webhook, secrets-manager decision.
