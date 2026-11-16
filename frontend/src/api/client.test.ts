@@ -81,3 +81,45 @@ describe("api client", () => {
     expect((err as ApiError).status).toBe(500);
   });
 });
+
+describe("api.downloadText", () => {
+  it("returns the raw text and the content-disposition filename", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response('{"subject":{}}', {
+          status: 200,
+          headers: {
+            "Content-Disposition":
+              'attachment; filename="brightloop-personal-data.json"',
+          },
+        }),
+      ),
+    );
+    const result = await api.downloadText("/admin/users/x/export");
+    expect(result.text).toBe('{"subject":{}}');
+    expect(result.filename).toBe("brightloop-personal-data.json");
+  });
+
+  it("surfaces the error envelope when the download fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(404, {
+          error: {
+            code: "not_found",
+            message: "User not found.",
+            details: null,
+            request_id: null,
+          },
+        }),
+      ),
+    );
+    const err = await api
+      .downloadText("/admin/users/x/export")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(404);
+    expect((err as ApiError).message).toBe("User not found.");
+  });
+});

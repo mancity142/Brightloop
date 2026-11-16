@@ -11,6 +11,7 @@ import { AdminInvoices } from "./pages/admin/AdminInvoices";
 import { AdminQuotes } from "./pages/admin/AdminQuotes";
 import { AdminReconciliation } from "./pages/admin/AdminReconciliation";
 import { AdminSubscriptions } from "./pages/admin/AdminSubscriptions";
+import { AdminUsers } from "./pages/admin/AdminUsers";
 import { CustomerInvoices } from "./pages/customer/CustomerInvoices";
 import { CustomerSubscriptions } from "./pages/customer/CustomerSubscriptions";
 
@@ -96,6 +97,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin", "staff"]}>
               <AdminReconciliation />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/users"
+          element={
+            <RequireRole roles={["admin"]}>
+              <AdminUsers />
             </RequireRole>
           }
         />

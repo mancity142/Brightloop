@@ -146,6 +146,20 @@ def test_admin_can_export_any_user_and_customer_cannot(
     assert resp.status_code == 403
 
 
+def test_admin_user_search_filters_by_substring(client: TestClient) -> None:
+    """The seeded dev DB holds thousands of users: q must reach past page 1."""
+    _login(client, ADMIN)
+    resp = client.get("/api/v1/admin/users", params={"q": "other@example.com"})
+    assert resp.status_code == 200
+    emails = [u["email"] for u in resp.json()]
+    assert OTHER in emails
+    assert CUSTOMER not in emails
+
+    resp = client.get("/api/v1/admin/users", params={"q": "no-such-user-xyz"})
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
 # --------------------------------------------------------------------------- #
 # Erasure
 # --------------------------------------------------------------------------- #

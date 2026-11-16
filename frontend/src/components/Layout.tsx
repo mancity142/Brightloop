@@ -7,23 +7,30 @@ export function Layout() {
   const navigate = useNavigate();
 
   const isStaff = user !== null && (user.role === "admin" || user.role === "staff");
+  const isAdmin = user !== null && user.role === "admin";
 
-  const links = isStaff
-    ? [
-        { to: "/admin", label: "Dashboard" },
-        { to: "/admin/catalog", label: "Catalog" },
-        { to: "/admin/quotes", label: "Quotes" },
-        { to: "/admin/subscriptions", label: "Subscriptions" },
-        { to: "/admin/invoices", label: "Invoices" },
-        { to: "/admin/discounts", label: "Discounts" },
-        { to: "/admin/reconciliation", label: "Reconciliation" },
-      ]
-    : user !== null
+  const links = [
+    ...(isStaff
+      ? [
+          { to: "/admin", label: "Dashboard" },
+          { to: "/admin/catalog", label: "Catalog" },
+          { to: "/admin/quotes", label: "Quotes" },
+          { to: "/admin/subscriptions", label: "Subscriptions" },
+          { to: "/admin/invoices", label: "Invoices" },
+          { to: "/admin/discounts", label: "Discounts" },
+          { to: "/admin/reconciliation", label: "Reconciliation" },
+        ]
+      : []),
+    // Users page is admin-only end to end (Phase 32): the backend refuses
+    // staff on /admin/users and the GDPR endpoints.
+    ...(isAdmin ? [{ to: "/admin/users", label: "Users" }] : []),
+    ...(user !== null && !isStaff
       ? [
           { to: "/app/subscriptions", label: "My subscriptions" },
           { to: "/app/invoices", label: "My invoices" },
         ]
-      : [];
+      : []),
+  ];
 
   async function onLogout() {
     await logout();

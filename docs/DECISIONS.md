@@ -1164,3 +1164,36 @@ scanner failed (exit 1, named the file+variable), plant reverted,
 tree re-verified clean.
 
 ---
+## DECISIONS-043 - Stage E Phase 32: admin UI for the GDPR flows (Users page)
+
+**Decision**: The Phase 28 GDPR endpoints (`GET /admin/users`,
+`GET /admin/users/{id}/export`, `POST /admin/users/{id}/erasure`) were
+API-only; this phase ships their UI:
+
+- New admin-only page `/admin/users` (nav link visible to admins only;
+  `RequireRole roles={["admin"]}` matches the backend's
+  `require_roles(UserRole.admin)` - staff never see the page and the
+  backend refuses them anyway).
+- **Export**: per-row button downloads the subject's JSON inventory via
+  a new `api.downloadText` client method (raw fetch, Content-Disposition
+  filename parsed, error envelope still parsed). 2 unit tests.
+- **Erasure**: two-step with **typed confirmation** - the confirm button
+  stays disabled until the account's email is typed *exactly*
+  (case-sensitive, deliberately strict for an irreversible action).
+  Admin accounts and already-inactive accounts get no Erase button at
+  all (the backend would refuse them anyway - UI mirrors policy).
+- Backend: `GET /admin/users` gained a `q` substring filter
+  (email/full-name ILIKE). Honest driver: the seeded dev DB holds
+  thousands of users, so the unfiltered list could never reach past the
+  oldest 100 - the E2E run itself exposed this (row not found). 1 new
+  backend test.
+
+**Measured (2026-11-16, this host)**: pytest **242/242**; ruff clean;
+mypy clean (74 files); vitest **14/14** (2 new `downloadText` tests);
+`tsc && vite build` clean; Playwright E2E **13/13** (2 new: export
+produces `brightloop-personal-data.json` whose parsed content contains
+the subject's email; erasure requires typed confirmation, shows the
+anonymized identity, removes the row, and the erased account can no
+longer log in). Secrets check clean (197 files).
+
+---

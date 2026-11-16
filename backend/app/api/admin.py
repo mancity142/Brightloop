@@ -6,7 +6,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
@@ -77,8 +77,17 @@ def list_users(
     _actor: Annotated[User, Depends(require_roles(UserRole.admin))],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    q: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
 ) -> list[User]:
-    result = session.scalars(
-        select(User).order_by(User.created_at).limit(limit).offset(offset)
-    )
+    """List users, optionally filtered by an email/full-name substring.
+
+    The ``q`` filter (Stage E Phase 32) exists because a seeded database
+    holds thousands of users: without it the admin Users UI could never
+    reach beyond the oldest 100 accounts.
+    """
+    stmt = select(User).order_by(User.created_at)
+    if q:
+        pattern = f"%{q}%"
+        stmt = stmt.where(or_(User.email.ilike(pattern), User.full_name.ilike(pattern)))
+    result = session.scalars(stmt.limit(limit).offset(offset))
     return list(result)

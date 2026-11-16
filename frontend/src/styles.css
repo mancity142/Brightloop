@@ -184,6 +184,11 @@ select {
   font-size: 0.9rem;
 }
 
+.success-text {
+  color: #0b6b3a;
+  font-size: 0.9rem;
+}
+
 .notice-text {
   color: #0b6b3a;
   font-size: 0.9rem;

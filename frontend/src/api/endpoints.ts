@@ -5,6 +5,7 @@ import type {
   BankStatement,
   CheckoutResponse,
   Discount,
+  ErasureResult,
   Invoice,
   Payment,
   Plan,
@@ -86,4 +87,18 @@ export const reconciliationApi = {
       content,
     }),
   listStatements: () => api.get<BankStatement[]>("/reconciliation/statements"),
+};
+
+/** Admin data-subject tooling (Stage E Phase 32): the UI for the
+ * Phase 28 GDPR endpoints. List is admin-only server-side. */
+export const gdprApi = {
+  listUsers: (offset = 0, limit = 100, q?: string) =>
+    api.getWithQuery<User[]>(
+      "/admin/users",
+      q ? { offset, limit, q } : { offset, limit },
+    ),
+  exportUser: (userId: string) =>
+    api.downloadText(`/admin/users/${userId}/export`),
+  eraseUser: (userId: string) =>
+    api.post<ErasureResult>(`/admin/users/${userId}/erasure`),
 };

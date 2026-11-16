@@ -1454,3 +1454,36 @@ destination exists.
 **Known issues / notes**
 - Phase 27 count corrected (233 -> 234) in DECISIONS-040; current
   total 241 verified by collection.
+---
+
+## Stage E Phase 32 - admin UI for GDPR export & erasure (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- New admin-only `/admin/users` page (`AdminUsers.tsx`): user table,
+  per-row "Export data" (JSON download via new `api.downloadText`
+  client method) and "Erase…" with typed confirmation (button disabled
+  until the exact email is typed); success note shows the anonymized
+  identity; admin/inactive rows get no Erase button.
+- Route + nav wired (admin-only, matching the backend's
+  `require_roles(UserRole.admin)`).
+- Backend: `GET /admin/users?q=` substring filter (email/full-name) -
+  added because the E2E run exposed that a seeded DB pushes new users
+  past the first 100 rows. +1 backend test.
+- Vitest: +2 tests for `downloadText` (filename parsing, error
+  envelope).
+
+**Verification (measured)**
+- pytest **242/242**; ruff clean; mypy clean (74 files); vitest
+  **14/14**; build clean; Playwright E2E **13/13** (2 new GDPR specs:
+  export download verified byte-level via parsed JSON; erasure flow
+  incl. disabled-until-exact confirmation, anonymized identity shown,
+  row removed, login now refused). Secrets check clean (197 files).
+
+**Next**: Stage E Phase 33 - E2E case covering rate limiting through
+the demo proxy (DECISIONS-037 follow-up from the scope doc).
+
+**Known issues / notes**
+- Self-service export/erasure remains API-only for customers (no
+  customer-portal UI yet) - stated in the scope doc.

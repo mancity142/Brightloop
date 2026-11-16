@@ -9,6 +9,16 @@ export interface User {
   full_name: string;
   role: Role;
   is_active: boolean;
+  created_at?: string;
+}
+
+/** Result of the GDPR erasure endpoint (anonymization, not deletion). */
+export interface ErasureResult {
+  user_id: string;
+  anonymized_email: string;
+  sessions_revoked: boolean;
+  reset_tokens_deleted: boolean;
+  note: string;
 }
 
 export interface Product {
