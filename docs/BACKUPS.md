@@ -79,11 +79,38 @@ the first time on any new deployment.
 - **Logical dumps only** — no WAL archiving, no point-in-time recovery;
   the recovery point is the last dump. Data written between dumps is lost
   up to `BACKUP_INTERVAL_HOURS`.
-- **Single-node, single-volume** — `pgbackups` lives on the same Docker
-  host as the database. Copy the volume contents off-site for real
-  durability (e.g. `docker run --rm -v infra_pgbackups:/b -v <host>:/o
-  alpine cp /b/. /o/`). No automated off-site rotation.
 - **Demo credentials in the compose service** (`PGPASSWORD: brightloop`) —
   a production deployment must inject real secrets (see the hardened
   production notes).
 - **No automated failover/replication** — single Postgres instance.
+
+## Off-site copy-out (Stage D Phase 29)
+
+Every successful dump is now also copied out and re-verified at a second
+location. `infra/backup/offsite.sh` (invoked automatically by
+`backup.sh` when `OFFSITE_DIR` is set; the compose service ships it on
+with `OFFSITE_DIR=/offsite`, bind-mounted to `infra/offsite-backups/`):
+
+1. verifies the newest dump against its sha256 manifest — a corrupt
+   dump is **never** copied;
+2. copies dump + manifest (temp file + rename: no half-written copies);
+3. re-verifies the checksum **at the destination** (transfer integrity);
+4. prunes old copies (`OFFSITE_RETENTION_COUNT`, default 14);
+5. writes `offsite.status` (`OFFSITE_OK <file> <utc>` /
+   `OFFSITE_FAILED <reason> <utc>`) into both `/backups` and the
+   off-site dir, and exits non-zero on any failure. An unverified copy
+   never claims success.
+
+**Honest default**: the shipped target is a second location on the same
+Docker host — better than a single volume, but not true off-site. For
+real durability, point the bind mount at an NFS/SMB share on another
+machine, or replace `offsite.sh` with an rclone/S3 push in your
+deployment (the checksum-verify-copy-reverify contract is what must be
+preserved, whatever transport you choose).
+
+**Drill (2026-11-16, measured)**: one-shot cycle dumped 7.3 MB,
+`OFFSITE_OK brightloop_20261116T094349Z.dump`; the destination file's
+sha256, computed independently on the host, matched the manifest
+byte-for-byte. The corrupt-dump guard was also exercised: a planted
+fake dump was refused (`OFFSITE_FAILED checksum_local`, exit 1, nothing
+copied to the off-site directory).

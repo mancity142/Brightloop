@@ -103,9 +103,16 @@ services:
       PGDATABASE: brightloop
       BACKUP_INTERVAL_HOURS: "24"
       BACKUP_RETENTION_COUNT: "14"
+      # Off-site copy-out (Phase 29): every dump is checksum-verified, copied
+      # here, and re-verified at the destination. The shipped target is a
+      # bind-mounted directory (second location, same host); point the mount
+      # at an NFS/SMB share on another machine for a genuinely remote copy.
+      OFFSITE_DIR: "/offsite"
+      OFFSITE_RETENTION_COUNT: "14"
     volumes:
       - ./backup:/scripts:ro
       - pgbackups:/backups
+      - ./offsite-backups:/offsite
     command: ["sh", "/scripts/backup.sh"]
 
 

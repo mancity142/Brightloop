@@ -33,6 +33,14 @@ dump_once() {
     sha256sum "${file}" > "${file}.sha256"
     echo "[backup] wrote $(du -h "${file}" | cut -f1) (sha256 manifest alongside)"
     prune_old_backups
+    # Off-site copy-out (Stage D Phase 29): opt-in via OFFSITE_DIR.
+    if [ -n "${OFFSITE_DIR:-}" ]; then
+        if sh /scripts/offsite.sh; then
+            echo "[backup] off-site copy done"
+        else
+            echo "[backup] FAILED: off-site copy (see offsite.status)"
+        fi
+    fi
 }
 
 if [ "${ONESHOT}" = "1" ]; then

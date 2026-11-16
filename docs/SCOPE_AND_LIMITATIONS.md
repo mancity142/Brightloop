@@ -100,8 +100,13 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   interval into a local volume with retention + sha256 manifests
   (DECISIONS-034); `docs/BACKUPS.md` holds the restore runbook and the
   drill (restoration verified end to end against the seeded demo
-  database). No WAL archiving / point-in-time recovery, no off-site
-  copies, no automated failover, no blue/green or rollback story.
+  database). No WAL archiving / point-in-time recovery, no automated
+  failover, no blue/green or rollback story. An automated checksum-
+  verified off-site copy-out exists (Stage D Phase 29,
+  `infra/backup/offsite.sh`), but its shipped destination is a second
+  location on the same Docker host; a genuinely remote target is a
+  deployment decision (NFS/SMB mount or rclone/S3 push) and remains
+  open until exercised.
 - **Demo topology, demo secrets.** The *demo* container stack runs with
   `APP_ENV=development`, known seed credentials
   (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and

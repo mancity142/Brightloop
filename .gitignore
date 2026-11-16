@@ -45,3 +45,5 @@ Thumbs.db
 # Docker volumes
 pgdata/
 infra/certs/
+# Off-site backup landing zone (Phase 29): real dumps never enter git.
+infra/offsite-backups/

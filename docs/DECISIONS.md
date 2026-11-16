@@ -1090,3 +1090,40 @@ refusal, reset-token deletion on erasure, retention purge); ruff clean;
 mypy clean (74 files).
 
 ---
+## DECISIONS-041 - Stage D Phase 29: automated checksum-verified off-site backup copy-out
+
+**Decision**: `infra/backup/offsite.sh` runs after every successful
+local dump (invoked by `backup.sh` when `OFFSITE_DIR` is set; the
+compose `backup` service ships it on with `OFFSITE_DIR=/offsite`
+bind-mounted to `infra/offsite-backups/`). Contract, in order:
+
+1. verify the newest dump against its `.sha256` manifest - a corrupt
+   dump is never copied;
+2. copy dump + manifest via temp-file-then-rename (no half-written
+   copies visible at the destination);
+3. re-verify the sha256 AT the destination (transfer integrity);
+4. prune old copies (`OFFSITE_RETENTION_COUNT`, default 14);
+5. record `offsite.status` (`OFFSITE_OK <file> <utc>` /
+   `OFFSITE_FAILED <reason> <utc>`) in both `/backups` and the off-site
+   dir; exit non-zero on any failure.
+
+**Honest default, stated everywhere it matters**: the shipped
+destination is a bind-mounted directory - a second location on the same
+Docker host, not a different machine. That already beats the Phase 22
+state (single volume), but a genuinely remote target is deployment
+specific; the docs say exactly what to swap (NFS/SMB mount for the
+destination, or an rclone/S3 push replacing the script) and which part
+is the contract (verify -> copy -> re-verify -> status, never faking
+success).
+
+**Measured (2026-11-16, drill on this host)**:
+- Clean cycle: 7.3 MB dump; `OFFSITE_OK
+  brightloop_20261116T094349Z.dump`; the destination file's sha256,
+  computed independently on the HOST (not in the container), matched
+  the manifest byte-for-byte.
+- Failure path: a planted corrupt dump was refused -
+  `OFFSITE_FAILED checksum_local`, exit code 1, nothing copied to the
+  off-site directory (verified absent).
+- `docker compose config` validates the amended service.
+
+---

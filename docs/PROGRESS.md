@@ -1355,3 +1355,39 @@ manager guidance; Stage D close-out report.
   ledger yet.
 - Logs/backups predating an erasure retain the original email until
   their own retention expires (inherent; documented).
+---
+
+## Stage D Phase 29 - off-site backups: automated checksum-verified copy-out (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- `infra/backup/offsite.sh`: verify-then-copy-then-reverify pipeline
+  with sha256 manifests on both sides, temp+rename copy, retention
+  pruning, machine-readable `offsite.status`, non-zero exit on every
+  failure mode (no dump / corrupt source / copy error / destination
+  mismatch).
+- Wired into `backup.sh` (runs after each successful dump when
+  `OFFSITE_DIR` is set) and the compose `backup` service (env
+  `OFFSITE_DIR=/offsite`, `OFFSITE_RETENTION_COUNT=14`, bind mount
+  `./offsite-backups:/offsite`).
+- `infra/offsite-backups/README.md` committed; dump files gitignored.
+- Docs: BACKUPS.md off-site section (incl. the honest
+  "same-host-second-location" default and how to make it truly
+  remote); SCOPE_AND_LIMITATIONS updated.
+
+**Verification (measured, drill on this host)**
+- Clean cycle: dump 7.3 MB -> `OFFSITE_OK`; destination sha256
+  independently recomputed on the host matched the manifest
+  byte-for-byte.
+- Failure path exercised: planted corrupt dump -> `OFFSITE_FAILED
+  checksum_local`, exit 1, off-site dir stayed clean.
+- Status file reset to a real success by a final clean one-shot run.
+
+**Next**: Stage D Phase 30 - secrets manager guidance/config sweep
+(infra/.env handling, prod secrets injection), then Stage D close-out
+report + README status line.
+
+**Known issues / notes**
+- Shipped off-site target is a second location on the same host by
+  design; genuinely remote destination remains a deployment step.
