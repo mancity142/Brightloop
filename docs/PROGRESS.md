@@ -1698,3 +1698,17 @@ webhook from the operator.
 **Next**: await CI #17 on this fix (operator observation). Remaining
 user-gated items unchanged: deployment host, gateway keys, alert
 webhook, secrets-manager decision.
+---
+
+## CI #17 observed green (2026-11-16)
+
+The operator confirmed CI #17 (commit `38a494d`, the Phase 38
+consent-ordering fix) is **green** (2m 57s). The complete honest arc is
+now in the record: 15 green runs -> CI #16 red, catching a real
+nondeterminism three local full-suite runs never reproduced ->
+Phase 38 fix -> CI #17 green. 17/18 runs green overall; the single red
+run did exactly what CI exists to do.
+
+The consent-ordering open item is fully closed. Remaining user-gated
+items: deployment host (next), live gateway keys, alert webhook,
+secrets-manager decision.
