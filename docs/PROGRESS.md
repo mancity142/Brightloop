@@ -1422,3 +1422,35 @@ line, PROGRESS entry.
 **Known issues / notes**
 - No secrets manager integrated (stated, not faked); CI-green
   observation still pending on the user's Actions tab.
+---
+
+## Stage D Phase 31 - close-out: full gate re-run + Stage D report (2026-11-16)
+
+**Status**: Done. Stage D complete.
+
+**Done**
+- Full gate re-run, all green on this host: pytest **241/241**
+  (0 skipped, real Postgres), ruff clean, mypy clean (74 files),
+  vitest **12/12**, `tsc && vite build` clean, Playwright E2E
+  **11/11** vs the real stack (26.3s).
+- `docs/STAGE_D_REPORT.md`: per-phase deliverables + measured results,
+  final gate table, test-count trajectory (219 -> 241), the four real
+  bugs Stage D found and fixed, and the honest list of what remains
+  open (CI-green observation, live gateway keys, no-op alert routing
+  by design, same-host off-site default, no secrets manager,
+  reminder-based dunning, API-only GDPR tooling).
+- README status line updated: Stage D complete.
+
+**Verification**
+- All six gates green (numbers above); E2E output "11 passed".
+
+**Next**: Stage E candidates from the open-items list - CI Actions
+observation by the user (blocking nothing locally but unverified
+remotely), live gateway keys, real off-site destination, alert
+delivery receiver, secrets manager. Also worth considering: frontend
+admin UI for GDPR flows + alert receiver integration once a real
+destination exists.
+
+**Known issues / notes**
+- Phase 27 count corrected (233 -> 234) in DECISIONS-040; current
+  total 241 verified by collection.
