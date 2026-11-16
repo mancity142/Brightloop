@@ -1605,3 +1605,32 @@ status line, PROGRESS entry.
 - Consent types are product-level constants (no self-serve type
   creation); marketing withdrawal does not yet feed an email-suppression
   workflow (no bulk email feature exists to suppress).
+---
+
+## Stage E Phase 37 - close-out: full gate re-run + Stage E report (2026-11-16)
+
+**Status**: Done. Stage E complete.
+
+**Done**
+- Full gate re-run, all green on this host: pytest **248/248** with
+  coverage **93.73%** (gate >=92 passed), ruff clean, mypy clean
+  (78 files), vitest **14/14**, `tsc && vite build` clean, Playwright
+  E2E **16/16** (41.3s), secrets scanner clean (207 files).
+- `docs/STAGE_E_REPORT.md`: per-phase table, gate table, trajectory
+  (241 -> 248), the bugs found and fixed, honest open-items list.
+- README status line: Stage E complete. SCOPE_AND_LIMITATIONS updated
+  (GDPR/consent section now reflects shipped UIs + ledger).
+
+**Verification**
+- All gates green (numbers above).
+
+**Next**: the remaining open items are all user-gated: CI Actions
+observation (please check the GitHub Actions tab and report), a real
+deployment host, live gateway keys, an alert destination, and the
+secrets-manager decision. No further autonomous code phases are
+identified - the codebase is at the honest edge of what can be built
+and verified without external resources.
+
+**Known issues / notes**
+- Stage E closed 5 of the 8 scope-doc gaps; the remaining ones require
+  user-provided resources rather than code.

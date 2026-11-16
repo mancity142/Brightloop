@@ -44,16 +44,19 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
-- **GDPR tooling is API-only and partially closed (Stage D Phase 28).**
-  Data export (`GET /api/v1/me/export`) and erasure
+- **GDPR/consent tooling is closed at the code level (Stage E Phases
+  32-36).** Data export (`GET /api/v1/me/export`) and erasure
   (`POST /api/v1/me/erasure` + admin variants) ship, plus reset-token
   retention. Erasure is anonymization, not row deletion (financial
-  records are retained for tax duty - DECISIONS-040). Admin UI for
-  export/erasure shipped in Stage E Phase 32 (typed confirmation,
-  search-filtered user list). Still open: no customer-facing UI for
-  self-service export/erasure (API-only), no consent-tracking ledger,
-  and erasure emails/logs elsewhere may still contain the original
-  address until log retention expires.
+  records are retained for tax duty - DECISIONS-040). UIs shipped in
+  Stage E: an admin Users page with typed-confirmation erasure and
+  search (Phase 32), and a customer self-service My-data page
+  (Phase 34). A consent ledger ships too (Phase 36: append-only
+  events, registration implies terms, proof survives erasure). Still
+  open: erasure emails/logs elsewhere may still contain the original
+  address until log retention expires, and marketing-consent
+  withdrawal does not feed an email-suppression workflow (no bulk
+  email feature exists to suppress).
 - **No localization.** UI copy, emails, and dates are English-only;
   one display currency convention (integer minor units + ISO 4217
   code), no FX conversion between currencies anywhere in the money
