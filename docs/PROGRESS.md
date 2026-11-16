@@ -1217,3 +1217,51 @@ observation by the user, live gateway keys.
   restart policies); no gate impact.
 - Docker engine restart killed the monitoring/backup profiles; they are
   opt-in and can be re-raised with `--profile` flags.
+---
+
+## Stage D Phase 26 - alerting: domain metrics, DB gauges, 8 alert rules, Alertmanager (no-op routing) (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- Domain counters via `increment_counter` (`app/core/metrics.py`):
+  payments (applied/failed/replay/recorded), refunds, webhook outcomes
+  incl. `rejected` (counted at the webhook route for any
+  signature/parse/reference failure), email sends (sent/failed). Wired in
+  `PaymentService`, `app/api/webhooks.py`, `app/services/email.py`.
+- DB-derived gauges at scrape time in `/metrics`
+  (`bl_db_invoices_open`, `bl_db_invoices_past_due`,
+  `bl_db_subscriptions_past_due`) - the billing worker has no HTTP
+  listener, so billing-state alerting reads the database, not worker
+  memory (documented in OPERATIONS.md).
+- `infra/monitoring/alerts.yml`: 8 rules (backend down, sustained 5xx,
+  p95 latency, payment failures, webhook-rejection bursts, email
+  failures, past-due backlog/growth); thresholds marked "demo default".
+- Alertmanager service (monitoring profile) with an explicitly no-op
+  default receiver; delivery left as a documented manual step
+  (`alertmanager.yml`). Grafana dashboard gained an "Active alerts" panel
+  (`ALERTS{alertstate="firing"}`).
+- **Two real bugs found during live verification and fixed**:
+  (1) validation errors embedding raw request bytes made the error
+  handler 500 on requests without Content-Type (now 422, `_jsonable`
+  repr-fallback, 2 regression tests); (2) a missing trailing newline in
+  the counter exposition broke Prometheus parsing (`up == 0`) - caught by
+  the new BackendDown alert itself; fixed + regression-tested.
+
+**Verification (measured)**
+- pytest **227 passed / 0 failed / 0 skipped** (219 + 8 new: 6 counter/
+  gauge tests + 2 error-format regressions); ruff clean; mypy clean.
+- Live: 8 rules loaded; bad webhook -> `bl_webhooks_total{...rejected}`
+  visible in Prometheus; `bl_db_invoices_past_due` = 7103 (real data);
+  `up` = 1; Alertmanager healthy; Grafana datasource 200; `ALERTS` shows
+  PastDueGrowth firing + PastDueBacklog pending on real seeded data;
+  content-type-less login now returns 422 (was 500).
+
+**Next**: Stage D Phase 27 - dunning ladder: automated retry +
+notification sequence for failed/overdue renewals (needs schema, worker
+job, service, tests).
+
+**Known issues / notes**
+- Alert delivery is genuinely not wired: no-op receiver by design; the
+  runbook documents how to attach a real webhook/email receiver.
+- Alert thresholds are demo defaults pending real-traffic calibration.

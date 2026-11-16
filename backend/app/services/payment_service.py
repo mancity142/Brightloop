@@ -38,6 +38,7 @@ from app.core.errors import (
     UnprocessableError,
     ValidationError,
 )
+from app.core.metrics import increment_counter
 from app.core.state_machine import assert_subscription_transition
 from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
@@ -161,6 +162,7 @@ class PaymentService:
         self._session.add(payment)
         self._session.flush()
         self._apply(payment, invoice)
+        increment_counter("bl_payments_total", gateway=MANUAL_GATEWAY, result="recorded")
         return payment
 
     # -- Gateway checkout --------------------------------------------------------
@@ -251,6 +253,7 @@ class PaymentService:
                 gateway=gateway_name,
                 gateway_payment_id=gateway_payment_id,
             )
+            increment_counter("bl_webhooks_total", gateway=gateway_name, result="replay")
             return payment  # idempotent replay: nothing applied again
         if payment.status == PaymentStatus.refunded:
             logger.info(
@@ -258,12 +261,15 @@ class PaymentService:
                 gateway=gateway_name,
                 gateway_payment_id=gateway_payment_id,
             )
+            increment_counter("bl_webhooks_total", gateway=gateway_name, result="replay")
             return payment  # refunded is terminal; never resurrect a refund
         if payment.status == PaymentStatus.failed:
             raise ConflictError("This payment attempt already failed.")
 
         if status != "succeeded":
             payment.status = PaymentStatus.failed
+            increment_counter("bl_webhooks_total", gateway=gateway_name, result="failed")
+            increment_counter("bl_payments_total", gateway=gateway_name, result="failed")
             return payment
 
         payment.status = PaymentStatus.succeeded
@@ -274,6 +280,12 @@ class PaymentService:
                 f"Invoice is {invoice.status.value}; payment cannot apply."
             )
         self._apply(payment, invoice)
+        increment_counter(
+            "bl_webhooks_total", gateway=gateway_name, result="applied"
+        )
+        increment_counter(
+            "bl_payments_total", gateway=gateway_name, result="applied"
+        )
         return payment
 
     # -- Application ----------------------------------------------------------------
@@ -439,6 +451,7 @@ class PaymentService:
             allocations=[str(r.id) for r in refunds],
             invoice_status=invoice.status.value,
         )
+        increment_counter("bl_refunds_total", result="recorded", doc="Refunds recorded.")
         return refunds
 
     def list_refunds(

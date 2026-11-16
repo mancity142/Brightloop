@@ -1,0 +1,33 @@
+# Alertmanager routing for the Brightloop monitoring profile (Phase 26).
+#
+# HONEST DEFAULT: the default receiver is a no-op - alerts fire in
+# Prometheus/Grafana but are NOT delivered anywhere until you fill in a real
+# receiver below (webhook/Slack/PagerDuty/email). Delivery destinations are
+# environment-specific by nature; routing is deliberately not faked.
+#
+# Example receivers (uncomment and edit):
+#
+# receivers:
+#   - name: "ops"
+#     webhook_configs:
+#       - url: "https://hooks.example.com/..."
+#     # or:
+#     # email_configs:
+#     #   - to: "ops@example.com"
+#     #     smarthost: "smtp.example.com:587"
+#     #     from: "alerts@example.com"
+#     #     auth_username: "..."
+#     #     auth_password: "..."
+#
+# Then set `route.receiver: ops` and restart: docker compose
+# --profile monitoring up -d alertmanager
+
+route:
+  receiver: null-receiver
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: "null-receiver"

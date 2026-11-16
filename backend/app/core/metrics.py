@@ -103,11 +103,61 @@ def render_prometheus() -> str:
     return "\n".join(lines) + "\n"
 
 
+# -- Domain counters (Phase 26) ----------------------------------------------
+#
+# Application-level counters beyond HTTP traffic: payments, refunds, webhook
+# outcomes, email delivery. Like bl_requests_total they are per-process and
+# reset on restart; the billing worker is a separate process with no HTTP
+# listener, so billing-state alerting uses the DB gauges in
+# ``render_db_gauges`` instead of in-memory counters (documented honestly in
+# docs/OPERATIONS.md).
+
+_counter_docs: dict[str, str] = {
+    "bl_payments_total": "Payment outcomes by gateway and result "
+    "(applied | failed | replay | recorded).",
+    "bl_refunds_total": "Refunds recorded by result (recorded).",
+    "bl_webhooks_total": "Gateway webhook outcomes by gateway and result "
+    "(applied | failed | replay | rejected).",
+    "bl_email_send_total": "Outbound email attempts by result (sent | failed).",
+}
+
+_domain_counters: dict[tuple[str, tuple[tuple[str, str], ...]], int] = defaultdict(int)
+
+
+def increment_counter(name: str, *, doc: str | None = None, **labels: str) -> None:
+    """Increment a domain counter (labels sorted for stable rendering).
+
+    ``doc`` registers the HELP text on first use; later calls may omit it.
+    """
+    if doc is not None:
+        _counter_docs.setdefault(name, doc)
+    with _lock:
+        key = (name, tuple(sorted(labels.items())))
+        _domain_counters[key] += 1
+
+
+def render_domain_counters() -> str:
+    lines: list[str] = []
+    with _lock:
+        rendered_names: set[str] = set()
+        for (name, labels), value in sorted(_domain_counters.items()):
+            if name not in rendered_names:
+                rendered_names.add(name)
+                doc = _counter_docs.get(name, f"Domain counter {name}.")
+                lines.append(f"# HELP {name} {doc}")
+                lines.append(f"# TYPE {name} counter")
+            label_str = ",".join(f'{k}="{v}"' for k, v in labels)
+            suffix = f"{{{label_str}}}" if label_str else ""
+            lines.append(f"{name}{suffix} {value}")
+    return "\n".join(lines) + "\n"
+
+
 def reset_metrics() -> None:
     """Test helper: clear the registry between tests."""
     with _lock:
         _counters.clear()
         _histograms.clear()
+        _domain_counters.clear()
 
 
 def monotonic() -> float:

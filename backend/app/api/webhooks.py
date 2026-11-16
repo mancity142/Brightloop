@@ -24,7 +24,8 @@ from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.errors import ValidationError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.metrics import increment_counter
 from app.models.payments import Payment
 from app.schemas.payments import PaymentOut, WebhookPayload
 from app.services.gateways import (
@@ -40,16 +41,19 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
-@router.post("/{gateway_name}", response_model=PaymentOut)
-async def receive_webhook(
+def _authenticate_and_apply(
+    session: Session,
     gateway_name: str,
-    request: Request,
-    session: Annotated[Session, Depends(get_db)],
-    x_signature: Annotated[str | None, Header(alias="X-Signature")] = None,
-    x_razorpay_signature: Annotated[str | None, Header(alias="X-Razorpay-Signature")] = None,
-    stripe_signature: Annotated[str | None, Header(alias="Stripe-Signature")] = None,
+    body: bytes,
+    x_signature: str | None,
+    x_razorpay_signature: str | None,
+    stripe_signature: str | None,
 ) -> Payment:
-    body = await request.body()
+    """Verify the gateway's signature, normalize the event, apply it.
+
+    Replays (already-succeeded/refunded payments) return the payment without
+    applying anything again; ``process_webhook`` counts those as ``replay``.
+    """
     if gateway_name == "razorpay":
         if not x_razorpay_signature:
             raise ValidationError(
@@ -80,16 +84,40 @@ async def receive_webhook(
             payload.status,
         )
     service = PaymentService(session)
-    payment = service.process_webhook(
+    return service.process_webhook(
         gateway_name=gateway_name,
         gateway_payment_id=ref,
         amount_minor=amount_minor,
         status=status,
     )
+
+
+@router.post("/{gateway_name}", response_model=PaymentOut)
+async def receive_webhook(
+    gateway_name: str,
+    request: Request,
+    session: Annotated[Session, Depends(get_db)],
+    x_signature: Annotated[str | None, Header(alias="X-Signature")] = None,
+    x_razorpay_signature: Annotated[str | None, Header(alias="X-Razorpay-Signature")] = None,
+    stripe_signature: Annotated[str | None, Header(alias="Stripe-Signature")] = None,
+) -> Payment:
+    body = await request.body()
+    try:
+        payment = _authenticate_and_apply(
+            session, gateway_name, body, x_signature, x_razorpay_signature, stripe_signature
+        )
+    except (ValidationError, NotFoundError, ConflictError):
+        # Any authenticated-gateway rejection (bad/missing signature, malformed
+        # body, unknown reference, non-replayable state) is a signal worth
+        # alerting on: a burst of rejections means misconfiguration or probing.
+        increment_counter(
+            "bl_webhooks_total", gateway=gateway_name, result="rejected"
+        )
+        raise
     logger.info(
         "webhook_processed",
         gateway=gateway_name,
-        gateway_payment_id=ref,
+        gateway_payment_id=payment.gateway_payment_id,
         payment_status=payment.status.value,
     )
     return payment

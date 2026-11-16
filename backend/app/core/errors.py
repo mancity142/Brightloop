@@ -95,6 +95,26 @@ def _error_body(code: str, message: str, details: dict | None) -> dict:
     }
 
 
+def _jsonable(value: object) -> object:
+    """Make a validation-error detail JSON-serializable.
+
+    FastAPI's ``RequestValidationError`` embeds the offending ``input`` in
+    its errors - for an unparsed body that is the raw ``bytes``. Passing it
+    to ``json.dumps`` raised ``TypeError`` inside the error *handler* and
+    turned a client mistake (missing Content-Type, malformed JSON) into a
+    500. Bytes are replaced by their lossless repr instead.
+    """
+    if isinstance(value, bytes):
+        return repr(value)
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return repr(value)
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
@@ -110,7 +130,7 @@ def register_error_handlers(app: FastAPI) -> None:
             content=_error_body(
                 "validation_error",
                 "Request body or parameters failed validation.",
-                {"errors": exc.errors()},
+                {"errors": _jsonable(exc.errors())},
             ),
         )
 

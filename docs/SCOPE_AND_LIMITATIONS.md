@@ -76,8 +76,10 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   (DECISIONS-030); they reset on restart and do not aggregate across
   replicas. A Prometheus server + provisioned Grafana dashboard ship with
   the `monitoring` compose profile (Phase 23), scraping via the
-  `METRICS_SCRAPE_TOKEN` bearer token - but there is no bundled alerting,
-  and the per-process caveat stands.
+  `METRICS_SCRAPE_TOKEN` bearer token. Alert rules ship with Phase 26
+  (`infra/monitoring/alerts.yml` + an Alertmanager whose receiver is a
+  no-op until configured), but no actual alert-delivery pipeline is
+  bundled, and the per-process caveat stands.
 - **The billing worker is a single APScheduler process** with no leader
   election; running two workers against one database would double-run
   billing windows unless the DB-level idempotency holds. The demo runs

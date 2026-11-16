@@ -133,8 +133,23 @@ services:
         condition: service_healthy
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
     ports:
       - "9090:9090"
+
+  # Alertmanager routes fired alerts to real destinations. The shipped
+  # config (infra/monitoring/alertmanager.yml) routes to a no-op receiver
+  # on purpose - fill in your webhook/email there and restart the service.
+  alertmanager:
+    image: prom/alertmanager:latest
+    profiles: ["monitoring"]
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
 
   grafana:
     image: grafana/grafana:latest

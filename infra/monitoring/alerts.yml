@@ -1,0 +1,85 @@
+# Alert rules for the Brightloop stack (Stage D Phase 26).
+#
+# Thresholds marked "demo default" are starting points, not tuned values:
+# calibrate them against a few weeks of real traffic before trusting them.
+# All signals are measured ones (see docs/OPERATIONS.md); nothing here
+# invents data. Alerts fire into Prometheus (http://localhost:9090/alerts)
+# and are routed by Alertmanager when that profile service is running;
+# until a real receiver is configured they are visible in the UIs only.
+
+groups:
+  - name: brightloop-availability
+    rules:
+      - alert: BrightloopBackendDown
+        expr: up{job="brightloop-backend"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Brightloop backend unreachable from Prometheus
+          description: "The scrape target has been down for 2 minutes. Check `docker compose logs backend` and the readiness probe."
+
+      - alert: BrightloopHigh5xxRate
+        expr: sum(rate(bl_requests_total{status="5xx"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Elevated 5xx rate (>0.5/s for 5m)
+          description: "Server errors sustained for 5 minutes. Run the money-incident checklist in docs/OPERATIONS.md before touching billing tables."
+
+      - alert: BrightloopHighLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(bl_request_duration_seconds_bucket[10m]))) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 latency above 2s for 10m
+          description: "Demo default threshold; calibrate against real traffic."
+
+  - name: brightloop-revenue
+    rules:
+      - alert: BrightloopPaymentFailures
+        expr: increase(bl_payments_total{result="failed"}[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway reported failed payment(s) in the last hour
+          description: "A failed payment may become dunning work; check the invoice and the gateway dashboard."
+
+      - alert: BrightloopWebhookRejections
+        expr: increase(bl_webhooks_total{result="rejected"}[15m]) > 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Webhook signature/parse rejections spiking
+          description: "A burst of rejected webhooks usually means a rotated or wrong webhook secret, or someone probing the endpoint."
+
+      - alert: BrightloopEmailFailures
+        expr: increase(bl_email_send_total{result="failed"}[30m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Outbound email delivery failures
+          description: "Password resets and dunning notices depend on SMTP; check the SMTP provider and the email_send_failed logs."
+
+      - alert: BrightloopPastDueBacklog
+        expr: bl_db_invoices_past_due > 5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Past-due invoice backlog above 5 for 30m
+          description: "Demo default threshold. Sustained backlog is either a dunning gap (no retries shipped yet - Stage D Phase 27) or a collection problem."
+
+      - alert: BrightloopPastDueGrowth
+        expr: increase(bl_db_invoices_past_due[24h]) > 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: Past-due invoices grew in the last 24h
+          description: "Billing ran and marked invoices past due; verify the dunning path when it ships."

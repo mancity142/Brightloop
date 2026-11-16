@@ -921,3 +921,60 @@ no automated coverage. Noted as a follow-up: an E2E case asserting the
 rate limiter sees the real client IP through the proxy.
 
 ---
+## DECISIONS-038 - Stage D Phase 26: alerting rules + domain metrics + (deliberately unrouted) Alertmanager
+
+**Decision**: Three additions that make the existing metrics endpoint
+alert-worthy:
+
+1. **Domain counters** (`app/core/metrics.increment_counter`): payments
+   (`applied|failed|replay|recorded`), refunds, webhook outcomes
+   (including `rejected` - counted at the webhook route for any
+   signature/parse/reference failure), email sends (`sent|failed`).
+2. **DB-derived gauges at scrape time** (`/metrics`): `bl_db_invoices_open`,
+   `bl_db_invoices_past_due`, `bl_db_subscriptions_past_due`. The billing
+   worker is a separate process with no HTTP listener, so in-process
+   worker counters would be invisible to Prometheus - billing-state
+   signals therefore come from the database, honestly labeled.
+3. **Alert rules + Alertmanager** (monitoring profile): 8 rules in
+   `infra/monitoring/alerts.yml` (backend down, 5xx, p95, payment
+   failures, webhook-rejection bursts, email failures, past-due backlog
+   and growth). Alertmanager ships with a *deliberately no-op* default
+   receiver: rules fire in Prometheus/Grafana but delivery is
+   environment-specific and is NOT faked - the config file documents
+   where to plug a real webhook/email receiver.
+
+**Alternatives / trade-offs (stated honestly)**:
+- A fake "success" receiver would make the demo look complete while
+  delivering nothing; a no-op receiver is honest and visible in the UIs.
+- Thresholds are demo defaults (e.g. past-due backlog > 5); calibrating
+  them needs real traffic weeks, which this build does not have.
+- Scrape-time DB queries add 3 COUNTs per 15s scrape; negligible, and
+  they degrade gracefully (gauges omitted + warning logged) if the DB is
+  down (the readiness probe goes red independently).
+
+**Real bug found and fixed while verifying** (two, in fact):
+1. `handle_validation_error` embedded FastAPI's raw `bytes` body in the
+   error details; `json.dumps` then raised inside the handler, so a
+   request with a missing/mismatched Content-Type got a **500** instead
+   of 422. Found by hand-testing the demo stack; fixed with `_jsonable`
+   (bytes -> lossless repr) + 2 regression tests. Verified live: the same
+   request now returns 422.
+2. A missing trailing newline in the domain-counter exposition glued the
+   next HELP line onto the last sample, which made Prometheus reject the
+   whole scrape (`up == 0`). Found via the alert `BrightloopBackendDown`
+   itself going pending - the alerting caught its own wiring bug. Fixed,
+   regression-tested, `up` back to 1.
+
+**Measured (2026-11-16, demo stack)**: 8 rules loaded by Prometheus;
+`bl_webhooks_total{gateway="stripe",result="rejected"} 1` visible in
+Prometheus seconds after a bad webhook; `bl_db_invoices_past_due` = 7103
+(real seeded data); `up{job="brightloop-backend"}` = 1; Alertmanager
+`/-/healthy` 200; Grafana datasource health 200 with the new "Active
+alerts" panel; `ALERTS` shows `BrightloopPastDueGrowth` firing and
+`BrightloopPastDueBacklog` pending against real data.
+
+**Reason**: The Stage C report listed "no alerting" as the top remaining
+post-launch-ops gap. This closes the rules/signal half with measured
+signals only; the delivery half is documented as intentionally open.
+
+---

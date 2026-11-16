@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, Response
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_metrics_actor
 from app.core.db import get_db
-from app.core.metrics import render_prometheus
+from app.core.metrics import render_domain_counters, render_prometheus
 from app.core.version import APP_VERSION
+from app.models.invoices import Invoice, InvoiceStatus
+from app.models.subscriptions import Subscription, SubscriptionStatus
 
 router = APIRouter(tags=["health"])
 
@@ -25,6 +29,55 @@ def ready(db: Session = Depends(get_db)) -> dict:
     return {"status": "ready", "version": APP_VERSION}
 
 
+def _render_db_gauges(session: Session) -> str:
+    """DB-derived revenue gauges appended to the metrics exposition.
+
+    The billing worker is a separate process with no HTTP listener, so its
+    in-memory counters would be invisible to Prometheus. These gauges are
+    computed from the database at scrape time instead - they are the honest
+    signal for billing-state alerts (past-due backlog etc.). On a DB problem
+    they are simply omitted (the readiness probe goes red independently).
+    """
+    now = datetime.now(UTC)
+    try:
+        open_invoices = session.scalar(
+            select(func.count())
+            .select_from(Invoice)
+            .where(Invoice.status == InvoiceStatus.open)
+        )
+        past_due_invoices = session.scalar(
+            select(func.count())
+            .select_from(Invoice)
+            .where(
+                Invoice.status == InvoiceStatus.open,
+                Invoice.due_date.isnot(None),
+                Invoice.due_date < now,
+            )
+        )
+        past_due_subscriptions = session.scalar(
+            select(func.count())
+            .select_from(Subscription)
+            .where(Subscription.status == SubscriptionStatus.past_due)
+        )
+    except Exception:
+        import structlog
+
+        structlog.get_logger(__name__).warning("metrics_db_gauges_unavailable")
+        return ""
+    lines = [
+        "# HELP bl_db_invoices_open Open invoices in the database.",
+        "# TYPE bl_db_invoices_open gauge",
+        f"bl_db_invoices_open {open_invoices}",
+        "# HELP bl_db_invoices_past_due Open invoices past their due date.",
+        "# TYPE bl_db_invoices_past_due gauge",
+        f"bl_db_invoices_past_due {past_due_invoices}",
+        "# HELP bl_db_subscriptions_past_due Subscriptions in past_due state.",
+        "# TYPE bl_db_subscriptions_past_due gauge",
+        f"bl_db_subscriptions_past_due {past_due_subscriptions}",
+    ]
+    return "\n".join(lines)
+
+
 @router.get(
     "/metrics",
     summary="Prometheus metrics (staff/admin; scrape with an authenticated job)",
@@ -32,8 +85,13 @@ def ready(db: Session = Depends(get_db)) -> dict:
 )
 def metrics(
     _actor: object = Depends(get_metrics_actor),
+    session: Session = Depends(get_db),
 ) -> Response:
+    body = render_prometheus() + render_domain_counters()
+    db_gauges = _render_db_gauges(session)
+    if db_gauges:
+        body += "\n" + db_gauges + "\n"
     return Response(
-        content=render_prometheus(),
+        content=body,
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )

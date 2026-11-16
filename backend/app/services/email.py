@@ -13,6 +13,7 @@ from typing import Protocol
 import structlog
 
 from app.core.config import Settings
+from app.core.metrics import increment_counter
 
 logger = structlog.get_logger(__name__)
 
@@ -27,6 +28,7 @@ class InMemoryEmailSender:
 
     def send(self, to: str, subject: str, body: str) -> None:
         self.sent.append({"to": to, "subject": subject, "body": body})
+        increment_counter("bl_email_send_total", result="sent")
 
 
 class SmtpEmailSender:
@@ -65,6 +67,11 @@ class SmtpEmailSender:
         except Exception:
             # Surfaced in logs for operators; never a 5xx for the caller.
             logger.error("email_send_failed", to=to, subject=subject)
+            increment_counter(
+                "bl_email_send_total", result="failed"
+            )
+            return
+        increment_counter("bl_email_send_total", result="sent")
 
 
 def build_email_sender(settings: Settings) -> EmailSender:

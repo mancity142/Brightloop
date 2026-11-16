@@ -70,6 +70,48 @@ docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus
   `histogram_quantile(0.95, sum by (route, le) (rate(bl_request_duration_seconds_bucket[5m])))`,
   `sum(rate(bl_requests_total{status="5xx"}[5m]))`.
 
+### Alerting (Phase 26)
+
+Domain counters ride along in the same exposition (all per-process):
+
+- `bl_payments_total{gateway,result}` - `applied` / `failed` / `replay` /
+  `recorded` (manual).
+- `bl_refunds_total{result="recorded"}`.
+- `bl_webhooks_total{gateway,result}` - `applied` / `failed` / `replay` /
+  `rejected` (bad signature, malformed body, unknown reference).
+- `bl_email_send_total{result}` - `sent` / `failed`.
+- DB-derived gauges, computed at scrape time (the billing worker is a
+  separate process with no HTTP listener, so billing-state signals come
+  from the database, not worker memory): `bl_db_invoices_open`,
+  `bl_db_invoices_past_due`, `bl_db_subscriptions_past_due`.
+
+Alert rules live in `infra/monitoring/alerts.yml` (loaded by the
+Prometheus service): backend down, sustained 5xx, p95 latency, payment
+failures, webhook-rejection bursts, email failures, past-due backlog and
+past-due growth. View them at http://localhost:9090/alerts or the
+Grafana "Active alerts" panel. **Thresholds marked "demo default" are
+starting points, not tuned values.**
+
+Routing: the monitoring profile ships an Alertmanager
+(`infra/monitoring/alertmanager.yml`) whose default receiver is a
+deliberate no-op - alerts fire in Prometheus/Grafana but are delivered
+nowhere until you fill in a real webhook/email receiver in that file and
+restart `alertmanager`. This is stated as a gap, not hidden: rules and
+delivery are separate problems and only the rules ship here.
+
+```bash
+docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus alertmanager grafana
+```
+
+### Known observability caveats (honest)
+
+- Domain counters are per-process; the billing worker increments nothing
+  in-process (its counters would be invisible) - that is why billing
+  alerts use the DB gauges above instead.
+- The `up` scrape failing once showed a real bug during Phase 26 (a
+  missing trailing newline broke the exposition); it is regression-tested
+  (`test_domain_counters_exposition_is_valid_prometheus_text`).
+
 ## Logs
 
 Structured JSON on stdout (structlog). Every request logs one line:
@@ -144,8 +186,8 @@ docker compose -f infra/docker-compose.yml --profile backups run --rm \
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).
-- Scheduled backups exist (Phase 22); **no alerting wiring** - the
-  signals exist (logs + metrics + the Prometheus/Grafana profile) but
-  shipping alert rules/pipelines is environment-specific.
+- Scheduled backups exist (Phase 22); alert rules exist (Phase 26) with
+  an Alertmanager service whose receiver is a deliberate no-op until a
+  real destination is configured - **no actual delivery pipeline ships**.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.

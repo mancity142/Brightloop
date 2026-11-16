@@ -66,6 +66,22 @@
           "legendFormat": "{{route}}"
         }
       ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Active alerts (firing)",
+      "description": "Rules from infra/monitoring/alerts.yml as evaluated by Prometheus. Routing to real destinations happens in Alertmanager (opt-in; see docs/OPERATIONS.md).",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ALERTS{alertstate=\"firing\"}",
+          "format": "table",
+          "instant": true
+        }
+      ]
     }
   ]
 }
