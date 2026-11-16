@@ -1197,3 +1197,31 @@ anonymized identity, removes the row, and the erased account can no
 longer log in). Secrets check clean (197 files).
 
 ---
+## DECISIONS-044 - Stage E Phase 33: rate-limit E2E through the frontend proxy
+
+**Decision**: Close the DECISIONS-037 follow-up ("through-the-proxy E2E
+rate-limit case") with a limit-agnostic spec, `e2e/rate-limit.spec.ts`:
+
+- Both tests run against the **Vite /api proxy** (browser UI fetches and
+  Playwright `request.post` both hit `:5174/api/v1/...`, which proxies
+  to the E2E backend) - the same wire a real deployment's edge path
+  uses.
+- The E2E backend deliberately raises `LOGIN_RATE_LIMIT` to 50 (so other
+  specs never trip 429s; playwright.config.ts). The first draft assumed
+  the default limit of 5 and failed with six 401s - a real catch. Rather
+  than hard-coding either value, the spec **exhausts the bucket
+  dynamically**: it POSTs failed logins with a unique throwaway email
+  until a 429 appears (cap 60) and asserts the invariant properties:
+  every pre-limit response is 401, the limit response is 429 with the
+  `rate_limited` envelope and a positive `retry_after_seconds`, and a
+  hot bucket then refuses even the CORRECT password from the browser UI
+  (brute-force protection beats credential validity).
+- The limiter keys on `login:{ip}:{email}`; unique emails per test mean
+  no bucket is shared with other specs (300s window; the spec file sorts
+  last alphabetically as extra safety).
+
+**Measured (2026-11-16, this host)**: full E2E suite **15/15**
+(37.9s; 2 new rate-limit tests); backend/ruff/mypy untouched this
+phase. Secrets check clean.
+
+---

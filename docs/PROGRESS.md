@@ -1487,3 +1487,30 @@ the demo proxy (DECISIONS-037 follow-up from the scope doc).
 **Known issues / notes**
 - Self-service export/erasure remains API-only for customers (no
   customer-portal UI yet) - stated in the scope doc.
+---
+
+## Stage E Phase 33 - rate-limit E2E through the demo proxy (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- `e2e/rate-limit.spec.ts`: two limit-agnostic tests driving the Vite
+  /api proxy - (1) bucket exhaustion ends in a single 429 carrying the
+  full `rate_limited` envelope (`retry_after_seconds`) through the
+  proxy; (2) from the browser UI, a hot bucket shows the limiter
+  message and refuses even the correct password.
+- docs/E2E.md: documents the raised E2E limits and why the spec is
+  limit-agnostic.
+
+**Verification (measured)**
+- Full E2E suite **15/15** (37.9s), including the 2 new tests; unique
+  per-test emails keep other specs unaffected (proven by the full run).
+
+**Next**: Stage E Phase 34 candidates (open-items list): customer-facing
+self-service data export/erasure in the portal; coverage reporting;
+consent ledger. Then a Stage E close-out report. User-gated items
+remain: CI Actions observation, live gateway keys, real deployment.
+
+**Known issues / notes**
+- The first draft assumed the default limit (5) and failed against the
+  E2E-configured 50 - fixed by exhausting dynamically (DECISIONS-044).

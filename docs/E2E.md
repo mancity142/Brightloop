@@ -35,6 +35,9 @@ The config (`playwright.config.ts`) starts both servers itself
 and raises the login/forgot/reset rate limits for the backend process only
 (`LOGIN_RATE_LIMIT=50` etc.) because several specs log in as the same seed
 accounts within the limiter's window. Real limits are unchanged outside E2E.
+The rate-limit spec (`e2e/rate-limit.spec.ts`, Stage E Phase 33) is written
+to be limit-agnostic: it exhausts a bucket with a unique email until the
+429 appears, so it passes under either the E2E or the real limits.
 
 ## Accounts and data expectations
 
