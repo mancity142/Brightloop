@@ -1129,3 +1129,57 @@ backend port, TLS edge, secrets hygiene) + verification against it.
   gap).
 - Demo Grafana credentials admin/admin and demo scrape token are
   explicitly change-me values for the demo profile only.
+---
+
+## Stage C Phase 24 - hardened production deployment: standalone compose, TLS edge, verified smoke test (2026-11-15)
+
+**Status**: Done.
+
+**Done**
+- `infra/docker-compose.prod.yml` (standalone, DECISIONS-036): TLS
+  terminating nginx edge on :443 as the only ingress; backend, worker,
+  frontend, db, redis all on a private 172.28.0.0/24 network with
+  explicit IPs, backend/db having NO published host ports;
+  `APP_ENV=production`; required secrets from `infra/.env`
+  (`prod.env.example` template; `${VAR:?}` fails `up` loudly); no
+  synthetic seed; `restart: unless-stopped`.
+- `infra/nginx-edge/default.conf`: TLS 1.2/1.3, HSTS/nosniff/DENY,
+  X-Forwarded-For set at the edge; backend trusts it only from the
+  edge's static IP (172.28.0.5).
+- `app/scripts/create_admin.py`: production bootstrap admin (env-driven,
+  idempotent, validates email with the API's EmailStr rule + password
+  policy). The EmailStr validation exists because a `.test`-TLD account
+  was created and could not log in - real bug found and fixed with a
+  regression test.
+- `infra/gen-dev-certs.sh` (dev-only self-signed certs),
+  `infra/prod.env.example`, `.gitignore` covers `infra/certs/`.
+- `docs/DEPLOYMENT.md`: runbook + measured smoke checklist.
+- DECISIONS-037: latent compose folded-scalar bug found and fixed in both
+  compose files - the demo stack's uvicorn had silently lost
+  `--proxy-headers --forwarded-allow-ips` (DECISIONS-031 never actually
+  took effect in compose); commands flattened and verified via
+  `docker compose config`.
+
+**Verification (measured)**
+- pytest **219 passed / 0 failed / 0 skipped** (215 + 4: bootstrap-script
+  tests incl. reserved-TLD regression); ruff clean; mypy clean (68 files).
+- Production stack smoke test: health via TLS edge **200**; direct
+  backend :8000 and db :5432 from host **refused**; login Set-Cookie
+  **`HttpOnly; SameSite=lax; Secure`** (production guard); register rate
+  limit **429** on the 6th attempt across 6 different spoofed
+  `X-Forwarded-For` values (real client IP keyed); bootstrap admin
+  created and logged in via HTTPS.
+- Demo stack recreated with the fixed command
+  (`docker compose up -d backend`).
+
+**Next**: Stage C Phase 25 (close-out): Stage C report + scope-doc
+refresh + full gate re-run (pytest, ruff, mypy, vitest, build, E2E incl.
+the through-the-proxy rate-limit case if feasible) + push.
+
+**Known issues / notes**
+- `infra/.env` holds real random secrets on this host only (gitignored;
+  values never printed to logs).
+- Single host, file-based secrets, manual cert rotation, no ACME, no
+  failover - documented limitations in `docs/DEPLOYMENT.md`.
+- E2E suite was not re-run in this phase (infra/docs + one script);
+  scheduled for the Phase 25 close-out gate re-run.

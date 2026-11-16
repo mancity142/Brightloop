@@ -6,7 +6,7 @@ automated recurring invoicing (GST-aware, India compliance), discounts, payments
 gateway webhooks, dunning, bank-statement reconciliation, finance dashboards and a
 customer portal.
 
-> Status: **Stage B complete (phases 12-19)** (Stage A phases 0-11 complete). See `docs/PROGRESS.md`.
+> Status: **Stage C complete (phases 20-24)** (Stage B 12-19, Stage A 0-11 complete). See `docs/PROGRESS.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Data model: `docs/ER_DIAGRAM.md`

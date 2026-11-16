@@ -85,10 +85,17 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   drill (restoration verified end to end against the seeded demo
   database). No WAL archiving / point-in-time recovery, no off-site
   copies, no automated failover, no blue/green or rollback story.
-- **Demo topology, demo secrets.** The container stack runs with
+- **Demo topology, demo secrets.** The *demo* container stack runs with
   `APP_ENV=development`, known seed credentials
   (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and
-  no TLS termination. It is a demo, not a hardened deployment.
+  no TLS termination — it is a demo, not a hardened deployment. A
+  **hardened production stack exists separately**
+  (`infra/docker-compose.prod.yml`, DECISIONS-036: TLS edge, no published
+  backend/db ports, required secrets, bootstrap admin, no synthetic
+  seed; see `docs/DEPLOYMENT.md`), verified end to end with a
+  self-signed cert smoke test. What no deployment here has yet
+  exercised: real payment-gateway keys, a secrets manager, ACME-managed
+  certificates, or a multi-node topology.
 - **The seed is synthetic.** ~94k rows are deterministically generated
   for performance work. Any number shown on a dashboard in the demo
   stack comes from that synthetic data, not real business activity.

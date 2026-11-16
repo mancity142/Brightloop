@@ -834,3 +834,90 @@ closes it with the smallest mechanism that keeps the no-unauthenticated-
 metrics promise.
 
 ---
+## DECISIONS-036 - Stage C Phase 24: hardened production deployment (standalone compose)
+
+**Decision**: `infra/docker-compose.prod.yml` is a *standalone* production
+stack (not an overlay of the demo stack, so demo properties cannot leak in
+via merge semantics), verified end to end on 2026-11-15:
+
+- **Only ingress is the TLS edge** (`nginx:1.27-alpine`, :443, TLS
+  1.2/1.3, HSTS + nosniff + frame-DENY). Backend and database have **no
+  published host ports** - which is what makes trusting
+  `X-Forwarded-For` safe here: uvicorn trusts it only from the edge's
+  static IP (172.28.0.5; all services have explicit IPs on the
+  172.28.0.0/24 network), and clients cannot reach the backend directly
+  to spoof the header.
+- **Secrets are required, not defaulted**: `infra/prod.env.example` ->
+  `infra/.env` (gitignored); missing values fail `compose up` via
+  `${VAR:?}`; `APP_ENV=production` makes the settings guard refuse dev
+  sentinels and force secure cookies.
+- **No synthetic seed.** The first admin is created by the new
+  `app.scripts.create_admin` (env-driven, idempotent, validates the email
+  with the same `EmailStr` rule as the API and the password against the
+  app policy). Demo seed data never touches a production database.
+- `infra/gen-dev-certs.sh` documents the self-signed path as dev-only;
+  real deployments mount a CA-issued pair. `docs/DEPLOYMENT.md` is the
+  runbook with the measured smoke checklist.
+
+**Alternatives / trade-offs (stated honestly)**:
+- A compose *overlay* would avoid duplicating service definitions but
+  cannot remove the demo stack's published ports or dev defaults; the
+  drift risk of a standalone file was judged smaller than the risk of
+  demo properties surviving into production by merge semantics.
+- Static IPs on a custom subnet are mildly unusual, but they are the
+  smallest mechanism to scope forwarded-header trust without firewall
+  tooling. They also bit back once (see DECISIONS-037): the worker
+  auto-assigned the edge's reserved IP until every service got an
+  explicit address.
+- Single host, file-based secrets, manual cert rotation, no ACME, no
+  failover - all documented limitations in `docs/DEPLOYMENT.md`, not
+  silently accepted.
+
+**Measured (smoke test, 2026-11-15)**: health via edge **200** (TLS,
+self-signed); direct backend :8000 and db :5432 from the host
+**refused**; login `Set-Cookie` carried **`HttpOnly; SameSite=lax;
+Secure`**; register rate limit returned **429** on the 6th attempt across
+6 *different* spoofed `X-Forwarded-For` values (spoofing ignored, real
+client IP keyed). Bootstrap admin created and logged in successfully.
+
+**Reason**: Phase 19's scope doc said "it is a demo, not a hardened
+deployment"; this closes that gap with a deployment path that is actually
+verified, not just described.
+
+---
+
+## DECISIONS-037 - Stage C Phase 24: fixed a latent compose-command bug (amends DECISIONS-031)
+
+**Decision**: While bringing up the production stack, the backend
+container failed with `sh: --proxy-headers: not found`. Root cause: in
+both compose files, the backend `command: >` folded block had its
+continuation lines indented *deeper* than the block's base indentation.
+YAML preserves literal newlines for more-indented lines, so `sh -c`
+received a multi-line script in which `--proxy-headers
+--forwarded-allow-ips ...` was a separate command *after* uvicorn - which
+blocks forever, so the flags never applied.
+
+**Impact (measured, not assumed)**: `docker exec ... /proc/1/cmdline` on
+the running *demo* backend confirmed uvicorn was launched **without**
+`--proxy-headers --forwarded-allow-ips '*'`. Uvicorn's own default has
+proxy-headers enabled but trusts only `127.0.0.1` by default, so behind
+the demo nginx tier `X-Forwarded-For` was **not** trusted and the demo's
+per-IP rate-limit keys were the proxy's container IP - i.e. DECISIONS-031
+did not actually take effect in the demo stack, despite being recorded as
+done. The Dockerfile CMD (exec-form array) was always correct; only the
+compose `command:` overrides were broken.
+
+**Fix**: both compose commands flattened so every continuation line sits
+at the base indent (folded into a single `sh -c` line); verified via
+`docker compose config`. The production stack additionally scopes trust
+to the edge's static IP instead of `*` (DECISIONS-036). The demo stack
+must still be recreated (`docker compose up -d backend`) to pick up the
+fix.
+
+**Reason**: Honesty rule - a recorded decision that never took effect is
+worse than an undocumented gap. The demo verification gap existed because
+E2E tests hit uvicorn directly (no proxy), so the header-trust path had
+no automated coverage. Noted as a follow-up: an E2E case asserting the
+rate limiter sees the real client IP through the proxy.
+
+---

@@ -44,3 +44,4 @@ Thumbs.db
 
 # Docker volumes
 pgdata/
+infra/certs/

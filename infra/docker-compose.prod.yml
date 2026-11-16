@@ -1,13 +1,158 @@
-# Production override for the demo stack.
+# Hardened production stack (DECISIONS-036). This is a *standalone* compose
+# file, not an overlay of the demo stack: the demo stack's properties
+# (published backend port, demo secrets, Mailpit, synthetic seed) must not
+# be able to leak in via merge semantics.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Differences from the demo stack:
+# - Backend and database have NO published host ports; the only ingress is
+#   the TLS-terminating `edge` (443). That is what makes trusting
+#   X-Forwarded-For (scoped to the edge's static IP) safe.
+# - APP_ENV=production: the settings layer refuses dev secrets and forces
+#   secure cookies (app/core/config.py get_settings).
+# - Secrets come from infra/.env (copy infra/prod.env.example); required
+#   values fail loudly at `up` with ${VAR:?} rather than silently
+#   defaulting.
+# - No synthetic seed data. Create the first admin with:
+#     docker compose -f infra/docker-compose.prod.yml exec backend \
+#       python -m app.scripts.create_admin
+# - Services restart unless stopped.
 #
-# Same data plane (Postgres, Redis, Mailpit, backend, worker); the frontend
-# is swapped from the Vite dev server to the nginx static build (DECISIONS-026).
+# Start:  see docs/DEPLOYMENT.md
+name: brightloop-prod
+
 services:
+  edge:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_healthy
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx-edge/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      prodnet:
+        # Fixed IP; the backend trusts X-Forwarded-For from exactly this.
+        ipv4_address: 172.28.0.5
+
+  backend:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://brightloop:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}@db:5432/brightloop
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in infra/.env}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in infra/.env}
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?set METRICS_SCRAPE_TOKEN in infra/.env}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS in infra/.env}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      EMAIL_FROM: ${EMAIL_FROM:-billing@brightloop.invalid}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      LOG_LEVEL: INFO
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    command: >
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips 172.28.0.5"
+    networks:
+      prodnet:
+        ipv4_address: 172.28.0.10
+
+  worker:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://brightloop:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}@db:5432/brightloop
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in infra/.env}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in infra/.env}
+      LOG_LEVEL: INFO
+    command: >
+      sh -c "alembic upgrade head && python -m app.worker"
+    networks:
+      prodnet:
+        ipv4_address: 172.28.0.11
+
   frontend:
     build:
       context: ../frontend
       dockerfile: Dockerfile.prod
-    ports: !override
-      - "8080:80"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    expose:
+      - "80"
+    networks:
+      prodnet:
+        ipv4_address: 172.28.0.20
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: brightloop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}
+      POSTGRES_DB: brightloop
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brightloop"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      prodnet:
+        ipv4_address: 172.28.0.30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      prodnet:
+        ipv4_address: 172.28.0.40
+
+volumes:
+  pgdata:
+
+networks:
+  prodnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
