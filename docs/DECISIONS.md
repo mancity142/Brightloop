@@ -1225,3 +1225,25 @@ rate-limit case") with a limit-agnostic spec, `e2e/rate-limit.spec.ts`:
 phase. Secrets check clean.
 
 ---
+## DECISIONS-045 - Stage E Phase 34: customer self-service data controls in the portal
+
+**Decision**: The Phase 28 self-service endpoints (`GET /me/export`,
+`POST /me/erasure`) existed but had no UI - only admins could serve
+data-subject requests conveniently. New customer-only page
+`/app/data` ("My data" nav link):
+
+- **Download my data**: the JSON inventory via the Phase 32
+  `api.downloadText` method; success note confirms the filename.
+- **Erase my account…**: same strict typed-confirmation contract as the
+  admin Users page (button disabled until the exact email is typed).
+  On success the frontend also calls `/auth/logout` and navigates to
+  /login - the erasure revokes every session server-side, so the local
+  cleanup matches the server state.
+
+**Measured (2026-11-16, this host)**: Playwright E2E **16/16** (new
+self-service spec: UI registration -> portal export verified by parsed
+download content -> typed-confirmation erasure -> redirect to /login ->
+the anonymized account refuses login); `tsc && vite build` clean;
+vitest **14/14**. No backend changes (endpoints existed).
+
+---

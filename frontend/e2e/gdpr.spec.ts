@@ -89,3 +89,47 @@ test("erasure requires typed confirmation and anonymizes the account", async ({
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page.locator(".error-text")).toBeVisible();
 });
+
+test("self-service export and erasure from the customer portal", async ({
+  request,
+  page,
+}) => {
+  const email = `e2e-selfgdpr-${runId()}@example.com`;
+  await registerCustomer(request, email);
+
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/app\/subscriptions$/);
+
+  await page.getByRole("link", { name: "My data" }).click();
+  await expect(page).toHaveURL(/\/app\/data$/);
+
+  // Export: a real JSON download whose subject is this account.
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download my data" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("brightloop-personal-data.json");
+  const data = JSON.parse(readFileSync(await download.path(), "utf8")) as {
+    subject: { email: string };
+  };
+  expect(data.subject.email).toBe(email);
+
+  // Erasure: typed confirmation, then every session dies.
+  await page.getByRole("button", { name: "Erase my account…" }).click();
+  const confirmButton = page.getByRole("button", { name: "Erase permanently" });
+  await expect(confirmButton).toBeDisabled();
+  await page.getByLabel("Confirmation").fill(email);
+  await expect(confirmButton).toBeEnabled();
+  await confirmButton.click();
+
+  // The (now-revoked) session lands the user back on the login page.
+  await expect(page).toHaveURL(/\/login$/);
+
+  // The anonymized account can no longer log in.
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.locator(".error-text")).toBeVisible();
+});

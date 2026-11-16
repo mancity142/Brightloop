@@ -90,7 +90,8 @@ export const reconciliationApi = {
 };
 
 /** Admin data-subject tooling (Stage E Phase 32): the UI for the
- * Phase 28 GDPR endpoints. List is admin-only server-side. */
+ * Phase 28 GDPR endpoints. List is admin-only server-side. Self-service
+ * endpoints (Phase 34) serve the authenticated user's own data. */
 export const gdprApi = {
   listUsers: (offset = 0, limit = 100, q?: string) =>
     api.getWithQuery<User[]>(
@@ -101,4 +102,6 @@ export const gdprApi = {
     api.downloadText(`/admin/users/${userId}/export`),
   eraseUser: (userId: string) =>
     api.post<ErasureResult>(`/admin/users/${userId}/erasure`),
+  exportMyData: () => api.downloadText("/me/export"),
+  eraseMyData: () => api.post<ErasureResult>("/me/erasure"),
 };

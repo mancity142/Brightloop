@@ -28,6 +28,7 @@ export function Layout() {
       ? [
           { to: "/app/subscriptions", label: "My subscriptions" },
           { to: "/app/invoices", label: "My invoices" },
+          { to: "/app/data", label: "My data" },
         ]
       : []),
   ];

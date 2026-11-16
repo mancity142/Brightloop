@@ -1514,3 +1514,32 @@ remain: CI Actions observation, live gateway keys, real deployment.
 **Known issues / notes**
 - The first draft assumed the default limit (5) and failed against the
   E2E-configured 50 - fixed by exhausting dynamically (DECISIONS-044).
+---
+
+## Stage E Phase 34 - customer self-service data controls (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- New customer-only `/app/data` page (`CustomerData.tsx`): "Download my
+  data" (JSON export download) and "Erase my account…" with the same
+  strict typed-confirmation contract as the admin page; on success the
+  session is revoked server-side and the portal logs out to /login.
+- Route + customer nav wired (`RequireRole roles={["customer"]}`);
+  staff/admin never see it (they use the admin Users page).
+- gdprApi gained `exportMyData` / `eraseMyData`.
+
+**Verification (measured)**
+- Playwright E2E **16/16** (40.9s) - new spec covers UI registration,
+  export download parsed and verified to contain the subject's email,
+  typed confirmation (disabled until exact match), erasure redirect,
+  and post-erasure login refusal. Build clean; vitest 14/14. No
+  backend changes.
+
+**Next**: Stage E Phase 35 candidates: pytest coverage reporting;
+consent-tracking ledger. Then Stage E close-out report. User-gated:
+CI Actions observation, live gateway keys, real deployment.
+
+**Known issues / notes**
+- None open for this phase; the consent ledger remains the last open
+  compliance item.
