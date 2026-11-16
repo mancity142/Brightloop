@@ -80,8 +80,8 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   inspection), while the production stack trusts only the edge's static
   IP (DECISIONS-036). A latent compose bug that had disabled the
   header-trust flags in the demo stack was found and fixed in Stage C
-  (DECISIONS-037); an E2E case covering the through-the-proxy path is
-  still a listed follow-up.
+  (DECISIONS-037); the through-the-proxy E2E case shipped in Stage E
+  Phase 33 (rate-limit spec, limit-agnostic).
 - **Metrics are per-process.** Counters live in the API process memory
   (DECISIONS-030); they reset on restart and do not aggregate across
   replicas. A Prometheus server + provisioned Grafana dashboard ship with
@@ -141,9 +141,14 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   43 locked Python packages and `npm audit` for frontend production
   deps, both clean at Stage B close, 2026-11-15) - it is not a
   continuous process; no Renovate/Dependabot is configured.
-- **CI has never executed.** No remote repository existed at Stage B
-  close, so the workflow is verified-by-construction (same commands run
-  locally) but unproven on GitHub runners.
+- **CI executed and observed green (closed 2026-11-16).** The remote
+  repository was created during Stage C; at Stage B close this section
+  read "never executed". As of the operator's observation of the
+  GitHub Actions tab (2026-11-16), **15 / 15 workflow runs are green**
+  on `main`, including the `secrets-check` guard job and the backend
+  coverage gate. Residual honesty note: green CI proves the same
+  commands that pass locally also pass on GitHub runners - it does not
+  add new coverage beyond what the gates test.
 
 ## Quality gates at Stage B close (measured, 2026-11-15)
 

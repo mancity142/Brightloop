@@ -90,3 +90,14 @@ Still open, tracked in docs/SCOPE_AND_LIMITATIONS.md:
   proxy passes the 429 envelope intact.
 - **Regression discipline**: every bug found this stage is covered by a
   test that failed before the fix.
+
+---
+
+## Addendum (2026-11-16, after close-out): CI observed green
+
+The operator checked the GitHub Actions tab: **15 / 15 workflow runs
+green** on `main` through CI #15 (commit `1c3eb17`, 3m 0s), including
+the `secrets-check` job and the coverage gate running remotely for the
+first time. Open-item #1 in the list above is therefore CLOSED; the
+remaining open items are unchanged (deployment host, live gateway
+keys, alert destination, secrets manager).

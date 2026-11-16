@@ -1634,3 +1634,34 @@ and verified without external resources.
 **Known issues / notes**
 - Stage E closed 5 of the 8 scope-doc gaps; the remaining ones require
   user-provided resources rather than code.
+---
+
+## CI verification - operator observed all runs green (2026-11-16)
+
+**Status**: Done. Closes the longest-standing open item.
+
+**Observation (reported by the operator, GitHub Actions tab)**
+- **15 / 15 workflow runs green** on `main`, including every Stage D
+  and Stage E push. The newest run (CI #15, commit `1c3eb17`, the
+  Stage E close-out) completed in **3m 0s**.
+- Both jobs added late in the project were exercised remotely for the
+  first time and passed: the `secrets-check` guard (first job since
+  Stage D Phase 30) and the backend coverage gate (`pytest --cov`,
+  fail-under 92, since Stage E Phase 35).
+- Runtime consistent across runs (~3m): secrets-check + backend
+  (uv sync, ruff, mypy, pytest+coverage against the service Postgres)
+  + frontend (npm ci, vitest, build).
+
+**Significance**: until now all gates were verified only on the dev
+host; the remote CI result was never observed. With this observation,
+every quality gate in the project is verified both locally (measured
+numbers in the stage reports) and remotely (green CI). Remaining open
+items are the deployment host, live gateway keys, alert destination,
+and the secrets-manager decision - all user-gated.
+
+**Next**: unchanged - await deployment host / gateway keys / alert
+webhook from the operator.
+
+**Known issues / notes**
+- None new. The next push (this docs commit) will trigger CI #16; the
+  observation above covers runs up to CI #15.
