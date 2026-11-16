@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # Dunning ladder (Stage D Phase 27): day offsets past the due date.
     # Position kinds: last-1 = final notice, last = suspend; rest reminders.
     dunning_schedule_days: str = "0,3,7,10"
+    # Retention (Stage D Phase 28): password-reset tokens are purged once
+    # used, or expired by this many days. Financial tables are never touched.
+    retention_reset_token_days: int = 30
 
     # -- Payments ------------------------------------------------------------
     payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"

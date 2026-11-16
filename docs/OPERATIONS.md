@@ -212,6 +212,36 @@ Rules (all enforced and tested):
 - Paused/canceled subscriptions' invoices are not collected by the ladder
   (no suspension applies); staff handle those manually.
 
+## Data protection tooling (Stage D Phase 28)
+
+Data-subject rights (GDPR/DPDP) ship as API endpoints; there is no admin
+UI for them yet (stated openly):
+
+- `GET /api/v1/me/export` - the authenticated user downloads **all** of
+  their personal data as one JSON file (profile, subscriptions,
+  invoices with line items, payments, refunds, dunning attempts).
+  Amounts stay integer minor units; the file is an attachment.
+- `POST /api/v1/me/erasure` - self-service erasure for customers.
+- `GET/POST /api/v1/admin/users/{id}/export|erasure` - admins handle
+  requests on a data subject's behalf.
+
+**Erasure is anonymization, not deletion, by design** (DECISIONS-040):
+invoices/payments/refunds must be retained for tax and accounting
+(GDPR Art. 17(3)(b)), and their foreign keys are RESTRICT. Erasure
+therefore replaces the email with `deleted+<id>@erased.example.com`
+(IANA-reserved, never deliverable), blanks the name, renders the
+password unusable, deactivates the account, deletes password-reset
+tokens, and **revokes every issued session server-side**. The
+financial rows survive but now reference an anonymized user. Admin
+accounts cannot be erased through this flow (they are operators, not
+customers; a departing admin is removed by a fellow admin after
+demotion).
+
+**Retention** (`app/services/retention.py`, runs in every worker tick):
+password-reset tokens are pure auth data with no retention duty; they
+are purged once used or `RETENTION_RESET_TOKEN_DAYS` (default 30) past
+expiry. Financial tables are never auto-deleted.
+
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).

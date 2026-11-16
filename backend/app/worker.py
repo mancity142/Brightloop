@@ -17,6 +17,7 @@ from app.core.db import dispose_engine, get_session_factory
 from app.core.logging import configure_logging
 from app.services.billing_engine import run_billing_cycle
 from app.services.dunning import run_dunning_ladder
+from app.services.retention import purge_expired_reset_tokens
 
 logger = structlog.get_logger(__name__)
 
@@ -24,13 +25,14 @@ RUN_INTERVAL_MINUTES = 1
 
 
 def run_once() -> None:
-    """One billing cycle + dunning pass in a short-lived session/transaction."""
+    """Billing + dunning + retention in a short-lived session/transaction."""
     session = get_session_factory()()
     try:
         stats = run_billing_cycle(session)
         dunning_stats = run_dunning_ladder(session)
+        purged = purge_expired_reset_tokens(session)
         session.commit()
-        logger.info("worker_cycle_committed", **stats, **dunning_stats)
+        logger.info("worker_cycle_committed", **stats, **dunning_stats, reset_tokens_purged=purged)
     except Exception:
         session.rollback()
         logger.exception("worker_cycle_failed")

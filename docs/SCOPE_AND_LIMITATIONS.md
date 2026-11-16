@@ -44,9 +44,14 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
-- **No GDPR/data-retention tooling.** No account deletion flow with
-  financial-record retention handling, no data export endpoint, no
-  consent tracking.
+- **GDPR tooling is API-only and partially closed (Stage D Phase 28).**
+  Data export (`GET /api/v1/me/export`) and erasure
+  (`POST /api/v1/me/erasure` + admin variants) ship, plus reset-token
+  retention. Erasure is anonymization, not row deletion (financial
+  records are retained for tax duty - DECISIONS-040). Still open: no
+  admin UI for these flows, no consent-tracking ledger, and erasure
+  emails/logs elsewhere may still contain the original address until
+  log retention expires.
 - **No localization.** UI copy, emails, and dates are English-only;
   one display currency convention (integer minor units + ISO 4217
   code), no FX conversion between currencies anywhere in the money

@@ -1035,3 +1035,58 @@ run/list); ruff clean; mypy clean (71 files); migration
 dev DB.
 
 ---
+## DECISIONS-040 - Stage D Phase 28: GDPR data tooling (export + anonymizing erasure + retention)
+
+**Decision**: Data-subject rights as API endpoints, layered like
+everything else (router -> service -> repositories):
+
+- `app/services/gdpr.py`: `export_customer_data` (one JSON document of
+  the subject's profile, subscriptions, invoices + line items, payments,
+  refunds, dunning attempts) and `erase_customer` (anonymization).
+- Routes: `GET /me/export`, `POST /me/erasure` (self-service) and
+  `GET/POST /admin/users/{id}/export|erasure` (admin-handled requests).
+- `app/services/retention.py`: used/expired password-reset tokens are
+  purged after `RETENTION_RESET_TOKEN_DAYS` (default 30); wired into the
+  worker's `run_once`.
+
+**The core call - anonymization, not deletion**: invoices, payments and
+refunds carry a statutory retention duty (tax/accounting, GDPR
+Art. 17(3)(b)) and their foreign keys are RESTRICT, so hard deletion is
+both wrong and impossible. Erasure instead replaces the email with
+`deleted+<id>@erased.example.com`, blanks the name, breaks the password
+(`!erased:<uuid>`), deactivates the account, deletes reset tokens and
+revokes all sessions server-side (user-wide revocation cutoff from
+Phase 20). The books keep balancing; the person's data is gone.
+
+**Integration bug caught by tests**: the first placeholder
+(`@invalid`, then `@anonymized.invalid`) was rejected by pydantic's
+`EmailStr` on `GET /admin/users` - email-validator refuses every
+special-use TLD. `erased.example.com` (RFC 2606-documented, syntactically
+valid, never deliverable) was chosen and the reasoning is commented in
+the code.
+
+**Trade-offs stated honestly**:
+- Admin accounts are operator records, outside the self-service erasure
+  flow (400 by policy); a departing admin is removed by a fellow admin
+  after demotion.
+- Logs and backups predating an erasure still contain the original
+  email until their own retention expires; this is inherent to backups
+  and stated here rather than hand-waved.
+- No consent-tracking ledger yet; export/erasure cover access and
+  erasure rights only.
+- No admin UI for these flows (API-only; curl/OpenAPI is the interface).
+
+**Correction to the Phase 27 record**: the full-suite count recorded
+there (233) was a dot-count error; the true count at that commit was
+234 (verified by collection: current total 241 = 234 + 7 new GDPR
+tests). Recorded here because measured numbers must be right.
+
+**Measured (2026-11-16, this host)**: pytest **241 passed / 0 failed**
+(7 new in `tests/test_gdpr.py`: own-data-only export incl.
+content-disposition, payments+refunds in export, admin-vs-customer
+RBAC, erasure anonymization with financial rows surviving + sessions
+revoked + email now `EmailStr`-valid, double-erasure 409 + admin-erase
+refusal, reset-token deletion on erasure, retention purge); ruff clean;
+mypy clean (74 files).
+
+---

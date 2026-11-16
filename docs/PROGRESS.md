@@ -1312,3 +1312,46 @@ export and erasure endpoints + retention story.
   automatic card re-tries (gateway-side subscriptions would be needed).
 - Suspension expires the subscription (no dedicated state); staff
   handle reactivation after payment.
+---
+
+## Stage D Phase 28 - GDPR data tooling: export, anonymizing erasure, retention (2026-11-16)
+
+**Status**: Done.
+
+**Done**
+- `app/services/gdpr.py` + `app/api/gdpr.py`: `GET /me/export` (JSON
+  attachment of the subject's full personal-data inventory),
+  `POST /me/erasure` (self-service), and admin variants
+  `GET/POST /admin/users/{id}/export|erasure`; RBAC enforced
+  server-side (self or admin).
+- Erasure = anonymization by design (DECISIONS-040): email replaced
+  with `deleted+<id>@erased.example.com`, name blanked, password made
+  unusable, account deactivated, reset tokens deleted, **all sessions
+  revoked server-side**; financial records retained (tax duty) and
+  still balancing.
+- `app/services/retention.py` + config `RETENTION_RESET_TOKEN_DAYS=30`
+  (+ `.env.example`): used/expired reset tokens purged in every worker
+  tick; financial tables never auto-deleted.
+- Docs: OPERATIONS.md data-protection section; SCOPE_AND_LIMITATIONS
+  updated (API-only, no consent ledger, no UI - stated openly).
+
+**Verification (measured)**
+- pytest **241 passed / 0 failed / 0 skipped** (7 new GDPR tests);
+  ruff clean; mypy clean (74 files).
+- Integration bug caught and fixed: the anonymized placeholder first
+  failed pydantic `EmailStr` on `GET /admin/users` (special-use TLDs
+  rejected by email-validator); `erased.example.com` chosen and
+  commented.
+- **Record correction**: Phase 27's full-suite count was recorded as
+  233; the true count was 234 (dot-count error, verified via
+  collection). Current collected total: 241.
+
+**Next**: Stage D Phase 29 - off-site backups (automated dump copy-out
+with checksums) per the Stage C report's open-items list; then secrets
+manager guidance; Stage D close-out report.
+
+**Known issues / notes**
+- Erasure/retention is API-only: no admin UI, no consent-tracking
+  ledger yet.
+- Logs/backups predating an erasure retain the original email until
+  their own retention expires (inherent; documented).
