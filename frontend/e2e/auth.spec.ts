@@ -17,6 +17,25 @@ test("register a customer account and land in the portal", async ({ page }) => {
   ).toBeVisible();
 });
 
+test("forgot-password and reset pages render the honest states", async ({
+  page,
+}) => {
+  // The E2E backend has no SMTP: the API still answers with its generic
+  // message (no user enumeration), which is exactly what the UI shows.
+  await page.goto("/forgot-password");
+  await page.getByLabel("Email").fill("e2e-forgot@example.com");
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  await expect(
+    page.getByText(/If an account exists for that email/),
+  ).toBeVisible();
+
+  // The reset page without a token explains itself instead of 404ing.
+  await page.goto("/reset-password");
+  await expect(
+    page.getByText(/link is missing its token/),
+  ).toBeVisible();
+});
+
 test("login rejects a wrong password, then succeeds", async ({ page }) => {
   await page.goto("/login");
   await page.getByLabel("Email").fill("seed-cust-000000@example.com");

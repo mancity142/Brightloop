@@ -25,6 +25,10 @@ export const authApi = {
   logout: () => api.post<void>("/auth/logout"),
   register: (email: string, password: string, fullName: string) =>
     api.post<User>("/auth/register", { email, password, full_name: fullName }),
+  forgotPassword: (email: string) =>
+    api.post<{ message: string }>("/auth/forgot-password", { email }),
+  resetPassword: (token: string, password: string) =>
+    api.post<{ message: string }>("/auth/reset-password", { token, password }),
 };
 
 export const catalogApi = {

@@ -1836,3 +1836,56 @@ cert instead - does not need it.
 - Grafana/Prometheus/Alertmanager UIs remain plain HTTP on loopback -
   by design for local staging; HTTPS comes with the Oracle/domain
   edge or an SSH tunnel.
+---
+
+## Phase 41 - staging fully runnable: password-reset UI loop, Mailpit, load-test harness (2026-11-17)
+
+**Status**: Done. Everything runnable on the PC without user-gated
+resources is now shipped.
+
+**Gaps found and closed this phase**
+1. **No reset-password UI existed**: the backend emailed a link to
+   `/reset-password` which 404ed in the SPA - the forgot-password flow
+   was API-only end to end. New public pages: `/forgot-password`
+   (request email; backend answers generically - no enumeration) and
+   `/reset-password?token=...` (set new password). Login page gained
+   "Forgot your password?".
+2. **RESET_BASE_URL was never passed in the prod compose**: emailed
+   links pointed at the dev server (:5173). Now wired
+   (default https://localhost/reset-password on this PC).
+3. **No email path in prod**: with SMTP unset every send failed
+   silently by design. Added an optional `email` profile with
+   Mailpit (loopback UI at 127.0.0.1:8025; backend-only SMTP :1025) -
+   every platform email is caught locally, nothing leaves the machine.
+4. **The worker had no SMTP env at all**: dunning notices would fail
+   silently. Worker now carries the same mail configuration.
+5. **infra/loadtest was an empty stub**: a real harness now exists
+   (asyncio + httpx, read-only profile: health, catalog, admin
+   analytics through the TLS edge; writes deliberately excluded so a
+   load test cannot manufacture billing data).
+
+**Verification (measured, 2026-11-17, on the live prod staging stack)**
+- Full forgot-password loop through the real edge: forgot-password 200
+  -> email present in Mailpit with link base
+  https://localhost/reset-password -> reset 200 -> login with the
+  password 200.
+- Load test (20 workers, 60s): **10,158 requests, 168.7 req/s, 0
+  errors (all 200s)**, latency p50 81ms / p95 342ms / p99 533ms / max
+  998ms - through TLS + real DB reads.
+- Frontend gates: `tsc && vite build` clean; vitest 14/14; Playwright
+  E2E **17/17** (new spec: forgot-password generic response + no-token
+  reset page state).
+- Compose note: the E2E run first failed with DB connection timeouts -
+  the demo-stack Postgres had not been restarted after the host
+  reboot; brought back up and re-run green (recorded here honestly).
+
+**Next**: weekend Oracle deployment per the new
+`docs/DEPLOYMENT_ORACLE.md` (signup, VM, both firewall layers, 5 boot
+commands, TLS with/without domain, optional data migration). Remaining
+user-gated: gateway keys, alert webhook, secrets-manager decision.
+
+**Known issues / notes**
+- Mailpit is staging-only; a real deployment points SMTP_* at a real
+  provider and leaves the email profile off.
+- The demo-stack DB being down after host reboots is the documented
+  restart procedure (docker compose up -d db minimum).

@@ -2,8 +2,10 @@ import { Navigate, Route, Routes } from "react-router-dom";
 
 import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
+import { ForgotPassword } from "./pages/ForgotPassword";
 import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
+import { ResetPassword } from "./pages/ResetPassword";
 import { AdminCatalog } from "./pages/admin/AdminCatalog";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
@@ -133,6 +135,12 @@ export default function App() {
             </RequireRole>
           }
         />
+        <Route
+          path="/forgot-password"
+          element={<ForgotPassword />}
+        />
+        {/* Public: the emailed token is the proof, not a session. */}
+        <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="*" element={<p className="muted">Page not found.</p>} />
       </Route>
     </Routes>

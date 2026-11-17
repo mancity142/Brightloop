@@ -57,6 +57,8 @@ export function Login() {
       </form>
       <p className="muted">
         No account? <Link to="/register">Register as a customer</Link>
+        <br />
+        <Link to="/forgot-password">Forgot your password?</Link>
       </p>
     </div>
   );

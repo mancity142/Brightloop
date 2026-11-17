@@ -62,6 +62,10 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
       EMAIL_FROM: ${EMAIL_FROM:-billing@brightloop.invalid}
+      # Where emailed reset links point the user (Phase 41). On this PC:
+      # the TLS edge serves the SPA, so links go to https://localhost.
+      # Override in infra/.env for a real domain.
+      RESET_BASE_URL: ${RESET_BASE_URL:-https://localhost/reset-password}
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
@@ -96,6 +100,14 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in infra/.env}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?set PAYMENT_WEBHOOK_SECRET in infra/.env}
+      # Dunning notices are sent by the worker (Phase 41 fix): it needs
+      # the same mail configuration as the backend.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      EMAIL_FROM: ${EMAIL_FROM:-billing@brightloop.invalid}
       LOG_LEVEL: INFO
     command: >
       sh -c "alembic upgrade head && python -m app.worker"
@@ -238,6 +250,24 @@ services:
       - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
     ports:
       - "127.0.0.1:3000:3000"
+    networks:
+      - prodnet
+
+  # Local mail catcher for staging (Phase 41). Opt-in:
+  #   docker compose -f docker-compose.prod.yml --profile email up -d
+  # then set in infra/.env:  SMTP_HOST=mailpit  SMTP_PORT=1025  SMTP_TLS=none
+  # Every email the platform sends (password resets, dunning notices)
+  # lands in its UI at http://127.0.0.1:8025 and NOTHING leaves the
+  # machine. On a real deployment, leave this profile off and point
+  # SMTP_* at a real provider instead.
+  mailpit:
+    image: axllent/mailpit:latest
+    profiles: ["email"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025" # web UI
+    expose:
+      - "1025" # SMTP - backend-only, on prodnet
     networks:
       - prodnet
 
