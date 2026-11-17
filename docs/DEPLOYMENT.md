@@ -49,9 +49,24 @@ docker compose -f docker-compose.prod.yml exec backend \
   env ADMIN_EMAIL=ops@example.com ADMIN_PASSWORD='Str0ng!Pass' \
   python -m app.scripts.create_admin
 
-# 4. Verify (see below), then enable backups/monitoring from
-#    docs/BACKUPS.md and docs/OPERATIONS.md (same profiles work with -f
-#    docker-compose.prod.yml).
+# 4. Verify (see below), then enable backups/monitoring (Phase 40 added
+#    these profiles to this compose file):
+#
+#    Monitoring (Prometheus on 127.0.0.1:9090, Alertmanager :9093,
+#    Grafana :3000 - loopback-only; on a remote host reach them via an
+#    SSH tunnel, e.g. ssh -L 3000:localhost:3000 host):
+#      grep '^METRICS_SCRAPE_TOKEN=' .env | cut -d= -f2- \
+#        > monitoring/scrape-token        # gitignored, never committed
+#      # set GRAFANA_ADMIN_PASSWORD in .env first (see prod.env.example)
+#      docker compose -f docker-compose.prod.yml --profile monitoring up -d
+#      # check: Prometheus target brightloop-backend must show health=up
+#      curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"up"'
+#
+#    Nightly backups + off-site copy-out (see docs/BACKUPS.md):
+#      docker compose -f docker-compose.prod.yml --profile backups up -d backup
+#      # one-shot restore drill (run before the DB holds real data):
+#      docker compose -f docker-compose.prod.yml --profile backups run --rm \
+#        backup sh /scripts/drill.sh
 ```
 
 `docs/BACKUPS.md` and the `backups` profile apply to this stack too; run

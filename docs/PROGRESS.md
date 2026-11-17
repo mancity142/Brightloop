@@ -1753,3 +1753,56 @@ gateway keys, alert webhook, secrets-manager decision.
 - This instance is reachable at https://localhost from this PC only;
   the self-signed cert triggers a browser warning (expected until a
   real cert exists).
+---
+
+## Phase 40 - monitoring + backups wired into the production stack; restore drill executed (2026-11-17)
+
+**Status**: Done.
+
+**Gap found and fixed**: `docker-compose.prod.yml` had NO monitoring or
+backup services - the profiles existed only in the demo compose, while
+DEPLOYMENT.md claimed "the same profiles work with -f
+docker-compose.prod.yml" (it would have failed on a real deployment).
+This phase adds them to the prod file, hardened:
+
+- **backup** (profile `backups`): the Phase 29 script against the prod
+  DB credentials (`POSTGRES_PASSWORD` from infra/.env), nightly +
+  off-site copy-out, `restart: unless-stopped`.
+- **prometheus / alertmanager / grafana** (profile `monitoring`):
+  - Scrape token read from a mounted FILE
+    (`monitoring/scrape-token`, gitignored, created on the host from
+    infra/.env) - the committed `monitoring/prometheus.prod.yml`
+    carries no secret (unlike the demo config, which embeds the demo
+    token).
+  - UIs publish on **127.0.0.1 only** (SSH-tunnel access on a remote
+    host; no public dashboards).
+  - Grafana admin password from `GRAFANA_ADMIN_PASSWORD`
+    (prod.env.example updated).
+- DEPLOYMENT.md now documents the exact enablement steps (the false
+  claim corrected with the real procedure).
+
+**Verification (measured, on the live prod staging stack)**
+- Prometheus target `brightloop-backend`: **health=up** via the
+  file-based bearer token; **8 alert rules** loaded across 2 groups.
+- Grafana: `/api/health` 200; both provisioned dashboards listed
+  (Brightloop, Brightloop Billing).
+- Backup one-shot: dump written (52.0K), sha256 manifest, off-site
+  copy checksum-verified.
+- **Restore drill PASSED on the prod stack**: fresh dump restored into
+  a throwaway `brightloop_drill` database, row counts compared live vs
+  restored (users 11 = 11; all other core tables 0 = 0), drill DB
+  dropped. DEPLOYMENT.md's "run the restore drill on any new
+  deployment before it holds real data" requirement is now fulfilled
+  for this deployment.
+- Recurring nightly backup service started (`restart: unless-stopped`).
+
+**Next**: weekend - Oracle Cloud Always Free VM + DNS/Let's Encrypt;
+migrate or fresh-start this DB there. User-gated items unchanged:
+gateway keys (real checkout), alert webhook (Alertmanager receiver),
+secrets-manager decision.
+
+**Known issues / notes**
+- Monitoring UIs bound to loopback: on this PC open
+  http://localhost:3000 (Grafana) / :9090 (Prometheus) directly.
+- Alertmanager remains a deliberate no-op receiver until a webhook
+  destination is provided.

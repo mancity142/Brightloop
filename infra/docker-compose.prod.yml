@@ -147,8 +147,103 @@ services:
       prodnet:
         ipv4_address: 172.28.0.40
 
+  # Nightly dumps + off-site copy-out (Phase 29 script, adapted to the prod
+  # DB credentials). Opt-in:
+  #   docker compose -f docker-compose.prod.yml --profile backups up -d backup
+  # One-shot drill:
+  #   ... run --rm -e BACKUP_ONESHOT=1 backup
+  # See docs/BACKUPS.md for the restore runbook and drill.
+  backup:
+    image: postgres:16-alpine
+    profiles: ["backups"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: brightloop
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}
+      PGDATABASE: brightloop
+      BACKUP_INTERVAL_HOURS: "24"
+      BACKUP_RETENTION_COUNT: "14"
+      OFFSITE_DIR: "/offsite"
+      OFFSITE_RETENTION_COUNT: "14"
+    volumes:
+      - ./backup:/scripts:ro
+      - pgbackups:/backups
+      - ./offsite-backups:/offsite
+    command: ["sh", "/scripts/backup.sh"]
+    networks:
+      - prodnet
+
+  # Monitoring (DECISIONS-035, adapted for prod in Phase 40). Opt-in:
+  #   docker compose -f docker-compose.prod.yml --profile monitoring up -d
+  # Hardened differences from the demo profile:
+  # - The scrape token is read from a mounted FILE (created from
+  #   infra/.env on the host); the committed prometheus.prod.yml carries
+  #   no secret.
+  # - UIs publish on 127.0.0.1 ONLY - on a remote host, reach them
+  #   through an SSH tunnel (ssh -L 3000:localhost:3000 ...), never the
+  #   public internet. On this PC, http://localhost:3000 directly.
+  # - Grafana's admin password comes from GRAFANA_ADMIN_PASSWORD in
+  #   infra/.env (set a real one; see infra/prod.env.example).
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ./monitoring/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./monitoring/scrape-token:/etc/prometheus/scrape-token:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - prodnet
+
+  # Alertmanager routes fired alerts to real destinations. The shipped
+  # config (infra/monitoring/alertmanager.yml) routes to a no-op receiver
+  # on purpose - fill in your webhook/email there and restart the service.
+  alertmanager:
+    image: prom/alertmanager:latest
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    networks:
+      - prodnet
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      # Set GRAFANA_ADMIN_PASSWORD in infra/.env for anything real;
+      # if left empty Grafana forces a password change on first login.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - prodnet
+
 volumes:
   pgdata:
+  pgbackups:
 
 networks:
   prodnet:

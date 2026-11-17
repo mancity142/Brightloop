@@ -47,3 +47,6 @@ pgdata/
 infra/certs/
 # Off-site backup landing zone (Phase 29): real dumps never enter git.
 infra/offsite-backups/
+
+# Prometheus scrape token for the prod monitoring profile (Phase 40): created on the host from infra/.env, never committed.
+infra/monitoring/scrape-token
