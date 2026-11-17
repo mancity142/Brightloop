@@ -1712,3 +1712,44 @@ run did exactly what CI exists to do.
 The consent-ordering open item is fully closed. Remaining user-gated
 items: deployment host (next), live gateway keys, alert webhook,
 secrets-manager decision.
+---
+
+## Phase 39 - staging deployment on this PC (prod compose live) (2026-11-17)
+
+**Status**: Done. The hardened production stack is running on the dev
+host as a staging instance, ahead of the weekend Oracle Cloud Always
+Free deployment.
+
+**Done**
+- Brought up `infra/docker-compose.prod.yml` (all 6 containers: db,
+  redis, backend, worker, frontend, edge - backend/db with no host
+  ports, TLS edge on :443).
+- Reused the Stage C smoke-test secrets in `infra/.env` (gitignored;
+  prod guards verified: no dev sentinels, APP_ENV=production set by
+  compose) and the existing self-signed cert pair.
+- Bootstrap admin already present (persistent volume from the smoke
+  test); idempotent script confirmed "already exists".
+- Ran the DEPLOYMENT.md smoke checklist (results below).
+
+**Verification (measured, 2026-11-17)**
+- Health via edge: 200 {"status":"ok","version":"0.1.0"}.
+- Direct backend :8000 / db :5432 from host: connection refused.
+- Login Set-Cookie: HttpOnly; SameSite=lax; Secure.
+- Register limiter with a spoofed X-Forwarded-For: 201 x5 then 429 on
+  the 6th attempt - the spoofed header was ignored, the real client IP
+  keyed the limit (DECISIONS-036 behavior confirmed in the running
+  stack, not just in tests).
+- Honest note: the limiter check created 7 throwaway staging-check
+  accounts in the staging DB (one debug attempt + six for the 429
+  proof); they live in a non-production database.
+
+**Next**: weekend - Oracle Cloud Always Free VM (A1 Flex ARM, Ubuntu),
+ports 80/443 opened, then the same compose file on the VM with a
+migration of this DB's data (or a fresh start) and, if a domain gets
+pointed, a Let's Encrypt cert. Remaining user-gated items unchanged:
+gateway keys, alert webhook, secrets-manager decision.
+
+**Known issues / notes**
+- This instance is reachable at https://localhost from this PC only;
+  the self-signed cert triggers a browser warning (expected until a
+  real cert exists).
