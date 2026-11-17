@@ -72,6 +72,48 @@ docker compose -f docker-compose.prod.yml exec backend \
 `docs/BACKUPS.md` and the `backups` profile apply to this stack too; run
 the restore drill on any new deployment before it holds real data.
 
+## Local browser trust for a self-signed cert (staging convenience)
+
+A self-signed cert always shows a browser warning. For a **local**
+staging run you can remove it by installing a local CA into the OS
+trust store (standard mkcert-style practice; do NOT do this with a
+production CA key - on a real host, use a CA-issued cert instead).
+Measured working on 2026-11-17 (Phase 40 addendum; Chrome shows the
+padlock for https://localhost afterwards):
+
+```sh
+# 1. Generate a local CA + CA-signed server cert (SAN: localhost,
+#    127.0.0.1, ::1), replacing infra/certs/tls.{crt,key}; the CA
+#    lands in infra/certs/local-ca.{crt,key} (gitignored).
+docker run --rm -v "$PWD/certs:/certs" alpine:3.20 sh -c "
+  apk add --no-cache openssl >/dev/null &&
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1\n' > /tmp/ext.cnf &&
+  openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
+    -keyout /certs/local-ca.key -out /certs/local-ca.crt \
+    -subj '/CN=Brightloop Local Dev CA/O=Brightloop Staging' \
+    -addext 'basicConstraints=critical,CA:TRUE' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' &&
+  openssl req -newkey rsa:2048 -sha256 -nodes \
+    -keyout /certs/tls.key -out /tmp/tls.csr \
+    -subj '/CN=localhost/O=Brightloop Staging' &&
+  openssl x509 -req -in /tmp/tls.csr -CA /certs/local-ca.crt \
+    -CAkey /certs/local-ca.key -CAcreateserial -days 825 -sha256 \
+    -out /certs/tls.crt -extfile /tmp/ext.cnf"
+
+# 2. Trust the CA (Windows, per-user store - Chrome picks it up after a
+#    FULL browser restart; a dialog asks for confirmation):
+certutil -user -addstore Root certs\local-ca.crt
+
+# 3. Reload the edge and verify WITHOUT the -k bypass flag:
+docker compose -f docker-compose.prod.yml restart edge
+curl --ssl-no-revoke -s https://localhost/api/v1/health   # 200
+```
+
+Notes: `--ssl-no-revoke` is needed for curl because the local CA has
+no revocation server; browsers soft-fail revocation and are unaffected.
+The cert covers only `localhost` - a domain deployment replaces it
+with a CA-issued (e.g. Let's Encrypt) pair.
+
 ## Verify the deployment (smoke checklist)
 
 ```sh

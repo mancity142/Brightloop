@@ -1806,3 +1806,33 @@ secrets-manager decision.
   http://localhost:3000 (Grafana) / :9090 (Prometheus) directly.
 - Alertmanager remains a deliberate no-op receiver until a webhook
   destination is provided.
+---
+
+## Phase 40 addendum - local browser trust for the staging TLS cert (2026-11-17)
+
+**Status**: Done. The staging app now shows the browser padlock at
+https://localhost (operator-confirmed).
+
+**Done**: the self-signed cert from the smoke test always triggered the
+interstitial warning. Replaced with a proper local chain: a "Brightloop
+Local Dev CA" (in gitignored infra/certs/) signs a server cert with
+SAN localhost/127.0.0.1/::1; the CA is installed into the Windows
+per-user trusted-root store (mkcert-style local-dev practice, never
+with production keys); edge reloaded. Procedure documented in
+DEPLOYMENT.md ("Local browser trust for a self-signed cert") so the
+weekend Oracle deployment - which will use a CA-issued/Let's Encrypt
+cert instead - does not need it.
+
+**Verification (measured)**
+- openssl: leaf CN=localhost, SAN DNS:localhost, IP:127.0.0.1, IP:::1,
+  issuer Brightloop Local Dev CA.
+- curl through the REAL trust path (no -k, --ssl-no-revoke for the
+  CA-less revocation case browsers soft-fail): 200.
+- Operator confirmed the padlock after a full browser restart.
+
+**Known issues / notes**
+- The "Not secure" badge can stick to tabs that previously bypassed
+  the warning; a full Chrome restart + fresh navigation clears it.
+- Grafana/Prometheus/Alertmanager UIs remain plain HTTP on loopback -
+  by design for local staging; HTTPS comes with the Oracle/domain
+  edge or an SSH tunnel.
