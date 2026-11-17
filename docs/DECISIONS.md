@@ -1356,3 +1356,45 @@ downgrade/upgrade round-trip verified; `seq` confirmed as
 **Honest note**: this is the value of the remote CI run - a real
 race-adjacent defect that three consecutive local full-suite runs
 never reproduced. CI is not a formality.
+## DECISIONS-049 - Phase 42: design-system refresh (Option A: token-first, zero-dependency)
+
+**Decision**: After reviewing the UX patterns of Stripe/Chargebee/
+Recurly/Paddle/Lago, the UI was refreshed via a **token-first design
+system** rather than a Tailwind/shadcn rewrite (Option B - 2-3 phases
+of markup churn with E2E risk was rejected for now; it can layer on
+top later):
+
+- `styles.css` rewritten as a design-token sheet: color/shape/spacing/
+  typography tokens; light and dark themes are the same sheet re-skinned
+  via `[data-theme="dark"]`.
+- **Dark mode** with a pre-paint bootstrap in index.html (no flash of
+  wrong theme), persisted in localStorage, honoring
+  prefers-color-scheme; sun/moon toggle in the topbar.
+- Inter font via Google Fonts (system fallback stack kept; self-host
+  the woff2 for a fully offline production build later).
+- Semantic status colors: badges for active/paid (green), trialing
+  (blue), past_due (amber), expired/canceled/void (red) now consistent
+  everywhere, including the new bar charts.
+- Components: buttons (primary submit auto-styled, .btn-danger),
+  inputs with focus rings, sticky blurred topbar, uppercase table
+  headers with hover rows, tabular numerals for all money/count cells.
+- New ui.tsx building blocks: `Skeleton` (replaces all 10 "Loading..."
+  texts), `EmptyState` (icon + title + hint; customer empty states
+  upgraded while keeping the exact E2E-asserted sentences), `ToastProvider`
+  /`useToast` (auto-dismissing toasts; export actions confirmed),
+  `StatCard` and `BarList` for the dashboard.
+- Dashboard redesigned: four KPI stat cards (MRR, revenue this month,
+  open receivables, overdue with an alert state) + a horizontal bar
+  chart of subscription status mix. Honest constraint: the analytics
+  snapshot has no time series, so NO sparklines were invented - charts
+  show only what committed data supports.
+- lucide-react added (tree-shaken icons: theme toggle, empty states,
+  toasts) - the only new dependency.
+- Every legacy class name and E2E-visible string kept: the 17 E2E tests
+  passed UNCHANGED, and the whole visual layer changed beneath them.
+
+**Measured (2026-11-17)**: `tsc && vite build` clean; vitest **14/14**;
+Playwright E2E **17/17** (51.2s, unchanged specs); staging frontend
+image rebuilt and serving the new UI (health 200 through the edge).
+
+---

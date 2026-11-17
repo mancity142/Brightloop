@@ -1889,3 +1889,34 @@ user-gated: gateway keys, alert webhook, secrets-manager decision.
   provider and leaves the email profile off.
 - The demo-stack DB being down after host reboots is the documented
   restart procedure (docker compose up -d db minimum).
+---
+
+## Phase 42 - design-system refresh: dark mode, KPI dashboard, skeletons, toasts (2026-11-17)
+
+**Status**: Done.
+
+**Done**
+- Token-first design system in styles.css (light + dark), Inter font,
+  pre-paint theme bootstrap, topbar theme toggle.
+- Semantic status colors shared by badges and bar charts; polished
+  buttons/inputs/tables; tabular numerals for money.
+- ui.tsx: Skeleton, EmptyState, ToastProvider/useToast, StatCard,
+  BarList. Dashboard: 4 KPI cards + subscription-status bar chart
+  (only real data - no invented time series).
+- All 10 "Loading..." texts replaced with skeletons; customer empty
+  states upgraded with E2E-exact sentences kept.
+- lucide-react is the only new dependency.
+- Staging frontend image rebuilt; the running stack serves the new UI.
+
+**Verification (measured)**
+- Build clean; vitest 14/14; E2E 17/17 unchanged specs (the refresh
+  preserved all tested semantics); staging health 200 via the edge.
+
+**Next**: remaining work is user-gated (weekend Oracle + DNS; gateway
+keys; alert webhook) or optional product phases (Customer 360,
+proration preview, self-service actions, outbox pattern for emails).
+
+**Known issues / notes**
+- Inter loads from Google Fonts CDN; self-host the woff2 files before
+  any deployment that must not depend on third-party CDNs.
+- Dark mode is user-preference only (no server-side setting).

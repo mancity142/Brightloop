@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { invoicesApi } from "../../api/endpoints";
 import type { Invoice } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function AdminInvoices() {
@@ -88,7 +88,7 @@ export function AdminInvoices() {
         </Section>
       );
     }
-    return <p className="muted">Loading invoices…</p>;
+    return <Skeleton rows={4} />;
   }
 
   return (

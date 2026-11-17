@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { subscriptionsApi } from "../../api/endpoints";
 import type { Subscription } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function AdminSubscriptions() {
@@ -40,7 +40,7 @@ export function AdminSubscriptions() {
         </Section>
       );
     }
-    return <p className="muted">Loading subscriptions…</p>;
+    return <Skeleton rows={4} />;
   }
 
   return (

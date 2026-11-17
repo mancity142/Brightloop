@@ -1,10 +1,19 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
+import { Moon, Sun } from "lucide-react";
+import { useState } from "react";
+
 import { useAuth } from "../auth/AuthContext";
+
+/** Current theme from the pre-paint bootstrap in index.html. */
+function currentTheme(): "light" | "dark" {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
 
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [theme, setTheme] = useState(currentTheme);
 
   const isStaff = user !== null && (user.role === "admin" || user.role === "staff");
   const isAdmin = user !== null && user.role === "admin";
@@ -54,6 +63,20 @@ export function Layout() {
           ))}
         </nav>
         <span className="spacer" />
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          title={theme === "dark" ? "Light theme" : "Dark theme"}
+          onClick={() => {
+            const next = theme === "dark" ? "light" : "dark";
+            document.documentElement.dataset.theme = next;
+            localStorage.setItem("bl-theme", next);
+            setTheme(next);
+          }}
+        >
+          {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+        </button>
         {user !== null && (
           <span className="user-chip">
             {user.email} ({user.role})

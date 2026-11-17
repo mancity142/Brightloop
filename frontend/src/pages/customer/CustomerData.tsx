@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { authApi, gdprApi } from "../../api/endpoints";
-import { ErrorNote, Section } from "../../components/ui";
+import { ErrorNote, Section, useToast } from "../../components/ui";
 import { useAuth } from "../../auth/AuthContext";
 
 /** Trigger a browser download of an in-memory text payload. */
@@ -25,6 +25,7 @@ function saveTextFile(filename: string, text: string): void {
 export function CustomerData() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const toast = useToast();
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -39,6 +40,7 @@ export function CustomerData() {
       const { filename, text } = await gdprApi.exportMyData();
       saveTextFile(filename ?? "brightloop-personal-data.json", text);
       setExported(true);
+      toast("Your data was downloaded");
     } catch (err: unknown) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
     }

@@ -3,7 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { invoicesApi, paymentsApi } from "../../api/endpoints";
 import type { Invoice } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import {
+  EmptyState,
+  ErrorNote,
+  Section,
+  Skeleton,
+  StatusBadge,
+} from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function CustomerInvoices() {
@@ -52,7 +58,7 @@ export function CustomerInvoices() {
         </Section>
       );
     }
-    return <p className="muted">Loading your invoices…</p>;
+    return <Skeleton rows={3} />;
   }
 
   return (
@@ -104,8 +110,11 @@ export function CustomerInvoices() {
           })}
           {invoices.length === 0 && (
             <tr>
-              <td colSpan={7} className="muted">
-                No invoices yet.
+              <td colSpan={7}>
+                <EmptyState
+                  title="No invoices yet"
+                  hint="Invoices appear here once a subscription is billed."
+                />
               </td>
             </tr>
           )}

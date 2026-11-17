@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { discountsApi } from "../../api/endpoints";
 import type { Discount } from "../../api/types";
-import { ErrorNote, Section } from "../../components/ui";
+import { ErrorNote, Section, Skeleton } from "../../components/ui";
 import { formatDate, titleCase } from "../../lib/format";
 
 export function AdminDiscounts() {
@@ -30,7 +30,7 @@ export function AdminDiscounts() {
   }, []);
 
   if (error !== null) return <ErrorNote message={error} />;
-  if (discounts === null) return <p className="muted">Loading discounts…</p>;
+  if (discounts === null) return <Skeleton rows={3} />;
 
   return (
     <Section title="Discounts">

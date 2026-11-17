@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 
 import { api } from "../../api/client";
-import { ErrorNote, Section } from "../../components/ui";
-import { formatMoney, titleCase } from "../../lib/format";
+import {
+  BarList,
+  ErrorNote,
+  Section,
+  Skeleton,
+  StatCard,
+} from "../../components/ui";
+import { formatMoney } from "../../lib/format";
 
 interface AnalyticsSnapshot {
   as_of: string;
@@ -13,21 +19,13 @@ interface AnalyticsSnapshot {
   overdue_invoices: number;
 }
 
-function AmountList({
-  entries,
-}: {
-  entries: { currency: string; amount_minor: number }[];
-}) {
-  if (entries.length === 0) return <span className="muted">-</span>;
-  return (
-    <div>
-      {entries.map((entry) => (
-        <div key={entry.currency}>
-          {formatMoney(entry.amount_minor, entry.currency)}
-        </div>
-      ))}
-    </div>
-  );
+function amountsText(
+  entries: { currency: string; amount_minor: number }[],
+): string {
+  if (entries.length === 0) return "-";
+  return entries
+    .map((entry) => formatMoney(entry.amount_minor, entry.currency))
+    .join(" + ");
 }
 
 export function AdminDashboard() {
@@ -50,7 +48,7 @@ export function AdminDashboard() {
   }, []);
 
   if (error !== null) return <ErrorNote message={error} />;
-  if (snapshot === null) return <p className="muted">Loading dashboard…</p>;
+  if (snapshot === null) return <Skeleton rows={4} />;
 
   return (
     <>
@@ -59,63 +57,33 @@ export function AdminDashboard() {
           As of {new Date(snapshot.as_of).toLocaleString("en-IN")}. All figures
           come from committed records; nothing is estimated.
         </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Metric</th>
-              <th>Value</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>MRR (monthly recurring revenue)</td>
-              <td>
-                <AmountList entries={snapshot.mrr_by_currency} />
-              </td>
-            </tr>
-            <tr>
-              <td>Revenue collected this month</td>
-              <td>
-                <AmountList entries={snapshot.revenue_this_month_by_currency} />
-              </td>
-            </tr>
-            <tr>
-              <td>Open receivables</td>
-              <td>
-                <AmountList entries={snapshot.open_receivables_by_currency} />
-              </td>
-            </tr>
-            <tr>
-              <td>Overdue invoices</td>
-              <td>{snapshot.overdue_invoices}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div className="stat-grid">
+          <StatCard
+            label="MRR (monthly recurring revenue)"
+            value={amountsText(snapshot.mrr_by_currency)}
+          />
+          <StatCard
+            label="Revenue collected this month"
+            value={amountsText(snapshot.revenue_this_month_by_currency)}
+          />
+          <StatCard
+            label="Open receivables"
+            value={amountsText(snapshot.open_receivables_by_currency)}
+          />
+          <StatCard
+            label="Overdue invoices"
+            value={snapshot.overdue_invoices}
+            alert={snapshot.overdue_invoices > 0}
+            note={
+              snapshot.overdue_invoices > 0
+                ? "The dunning ladder is on it"
+                : "Nothing overdue"
+            }
+          />
+        </div>
       </Section>
       <Section title="Subscriptions by status">
-        <table>
-          <thead>
-            <tr>
-              <th>Status</th>
-              <th>Count</th>
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(snapshot.subscription_counts).map(([status, count]) => (
-              <tr key={status}>
-                <td>{titleCase(status)}</td>
-                <td>{count}</td>
-              </tr>
-            ))}
-            {Object.keys(snapshot.subscription_counts).length === 0 && (
-              <tr>
-                <td colSpan={2} className="muted">
-                  No subscriptions yet.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        <BarList data={snapshot.subscription_counts} />
       </Section>
     </>
   );

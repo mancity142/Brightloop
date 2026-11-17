@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { gdprApi } from "../../api/endpoints";
 import type { ErasureResult, User } from "../../api/types";
-import { ErrorNote, Section } from "../../components/ui";
+import { ErrorNote, Section, Skeleton, useToast } from "../../components/ui";
 import { formatDate, titleCase } from "../../lib/format";
 
 /** Trigger a browser download of an in-memory text payload. */
@@ -20,6 +20,7 @@ function saveTextFile(filename: string, text: string): void {
 }
 
 export function AdminUsers() {
+  const toast = useToast();
   const [users, setUsers] = useState<User[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** Draft of the search box; applied on submit. */
@@ -59,6 +60,7 @@ export function AdminUsers() {
     try {
       const { filename, text } = await gdprApi.exportUser(user.id);
       saveTextFile(filename ?? "brightloop-personal-data.json", text);
+      toast(`Data exported (${user.email})`);
     } catch (err: unknown) {
       setActionError(
         err instanceof ApiError ? err.message : String((err as Error).message),
@@ -93,7 +95,7 @@ export function AdminUsers() {
   }
 
   if (loadError !== null) return <ErrorNote message={loadError} />;
-  if (users === null) return <p className="muted">Loading users…</p>;
+  if (users === null) return <Skeleton rows={4} />;
 
   // Strict match: an irreversible action deserves an exact confirmation.
   const confirmMatches = erasing !== null && confirmText.trim() === erasing.email;

@@ -3,7 +3,13 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { subscriptionsApi } from "../../api/endpoints";
 import type { Subscription } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import {
+  EmptyState,
+  ErrorNote,
+  Section,
+  Skeleton,
+  StatusBadge,
+} from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function CustomerSubscriptions() {
@@ -41,7 +47,7 @@ export function CustomerSubscriptions() {
         </Section>
       );
     }
-    return <p className="muted">Loading your subscriptions…</p>;
+    return <Skeleton rows={3} />;
   }
 
   return (
@@ -94,9 +100,11 @@ export function CustomerSubscriptions() {
           ))}
           {subs.length === 0 && (
             <tr>
-              <td colSpan={6} className="muted">
-                You have no subscriptions yet. Accept a quote from our team to
-                get started.
+              <td colSpan={6}>
+                <EmptyState
+                  title="You have no subscriptions yet"
+                  hint="Accept a quote from our team to get started."
+                />
               </td>
             </tr>
           )}

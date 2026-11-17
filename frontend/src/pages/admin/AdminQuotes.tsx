@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { quotesApi } from "../../api/endpoints";
 import type { Quote } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function AdminQuotes() {
@@ -40,7 +40,7 @@ export function AdminQuotes() {
         </Section>
       );
     }
-    return <p className="muted">Loading quotes…</p>;
+    return <Skeleton rows={4} />;
   }
 
   return (

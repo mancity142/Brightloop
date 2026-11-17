@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 import { ApiError } from "../../api/client";
 import { reconciliationApi } from "../../api/endpoints";
 import type { BankStatement } from "../../api/types";
-import { ErrorNote, Section, StatusBadge } from "../../components/ui";
+import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -127,7 +127,7 @@ export function AdminReconciliation() {
 
       <h3>Import history</h3>
       {statements === null ? (
-        <p className="muted">Loading statements…</p>
+        <Skeleton rows={3} />
       ) : (
         <table>
           <thead>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { catalogApi } from "../../api/endpoints";
 import type { Plan, Price, Product, TaxRate } from "../../api/types";
-import { ErrorNote, Section } from "../../components/ui";
+import { ErrorNote, Section, Skeleton } from "../../components/ui";
 import { formatBasisPoints, formatMoney } from "../../lib/format";
 
 interface CatalogState {
@@ -48,7 +48,7 @@ export function AdminCatalog() {
   }, [page]);
 
   if (error !== null) return <ErrorNote message={error} />;
-  if (state === null) return <p className="muted">Loading catalog…</p>;
+  if (state === null) return <Skeleton rows={4} />;
 
   return (
     <>
