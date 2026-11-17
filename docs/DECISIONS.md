@@ -1398,3 +1398,28 @@ Playwright E2E **17/17** (51.2s, unchanged specs); staging frontend
 image rebuilt and serving the new UI (health 200 through the edge).
 
 ---
+
+## DECISIONS-050 - Phase 43: self-hosted Inter font (no runtime CDN)
+
+**Decision**: Inter is now bundled from `@fontsource/inter` (v5.3,
+latin subsets of weights 400/500/600/700 - the only weights the UI
+uses) instead of the Google Fonts CDN used in Phase 42:
+
+- The woff/woff2 files are build-time assets: Vite hashes and emits
+  them alongside the JS/CSS, served from our own origin with
+  `Cache-Control: public, max-age=31536500, immutable`.
+- A production deployment (Oracle this weekend) now has ZERO runtime
+  requests to third-party CDNs - relevant for privacy, availability,
+  and regions with unreliable access to Google services.
+- Versioned via package-lock.json, so the font files are pinned and
+  reproducible like every other dependency.
+- The pre-paint theme bootstrap in index.html is untouched; only the
+  three font <link> tags were removed.
+
+**Measured (2026-11-17)**: `tsc && vite build` clean (4 woff2 files
+emitted); vitest **14/14**; E2E **17/17**; staging frontend rebuilt -
+served HTML contains no fonts.googleapis reference, the bundled CSS
+has 4 @font-face rules, and a woff2 fetch through the TLS edge
+returns 200 from our own origin.
+
+---

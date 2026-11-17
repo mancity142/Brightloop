@@ -1920,3 +1920,28 @@ proration preview, self-service actions, outbox pattern for emails).
 - Inter loads from Google Fonts CDN; self-host the woff2 files before
   any deployment that must not depend on third-party CDNs.
 - Dark mode is user-preference only (no server-side setting).
+---
+
+## Phase 43 - self-hosted Inter font: zero runtime CDN dependency (2026-11-17)
+
+**Status**: Done.
+
+**Done**
+- Inter moved from Google Fonts CDN to bundled @fontsource/inter
+  (latin 400/500/600/700); three <link> tags removed from index.html.
+- Font files are hashed build assets served from our own origin with
+  immutable caching; font versions pinned in package-lock.json.
+
+**Verification (measured)**
+- Build clean, 4 woff2 files emitted into dist/assets.
+- vitest 14/14; E2E 17/17 (57.9s).
+- Staging frontend image rebuilt: served HTML has no fonts.googleapis
+  reference; bundled CSS has 4 @font-face rules; woff2 fetch through
+  the edge returns 200 (own origin).
+
+**Next**: proration preview (backend-shared math), then self-service
+plan actions; Oracle deployment remains the weekend user-gated item.
+
+**Known issues / notes**
+- Only latin subsets are bundled. Any future non-latin locale would
+  need its subset added (one import line per subset).
