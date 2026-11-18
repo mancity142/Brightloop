@@ -18,5 +18,5 @@ class DunningAttemptOut(BaseModel):
     customer_id: uuid.UUID
     attempt_number: int
     kind: DunningKind
-    email_sent: bool
+    email_queued: bool
     created_at: datetime

@@ -34,10 +34,12 @@ class InMemoryEmailSender:
 class SmtpEmailSender:
     """Real SMTP delivery with optional AUTH and TLS (none | starttls | ssl).
 
-    Delivery failures are logged at error level and swallowed: callers
-    return a generic response either way (no user enumeration via error
-    codes), and an SMTP outage must not 500 a password-reset request.
-    Operators watch the ``email_send_failed`` log signal.
+    Delivery failures are logged, counted, and **re-raised** (Phase 47):
+    the outbox can only retry a delivery it knows failed. Callers must
+    therefore not assume ``send`` succeeded - the post-commit drain and
+    the worker both catch the exception, record it on the outbox row and
+    schedule a retry, so an SMTP outage still never turns into a 5xx for
+    the user and still never loses the message.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -65,12 +67,11 @@ class SmtpEmailSender:
                     s.login(self._settings.smtp_user, self._settings.smtp_password)
                 s.sendmail(self._settings.email_from, [to], message)
         except Exception:
-            # Surfaced in logs for operators; never a 5xx for the caller.
+            # Surfaced in logs for operators and re-raised so the outbox
+            # records a retryable failure instead of a false "sent".
             logger.error("email_send_failed", to=to, subject=subject)
-            increment_counter(
-                "bl_email_send_total", result="failed"
-            )
-            return
+            increment_counter("bl_email_send_total", result="failed")
+            raise
         increment_counter("bl_email_send_total", result="sent")
 
 

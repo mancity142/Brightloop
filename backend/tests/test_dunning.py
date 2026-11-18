@@ -105,16 +105,17 @@ def _set_due_date(invoice_id: str, due: datetime) -> None:
         session.close()
 
 
-def _run_ladder(email_sender=None) -> dict:
+def _run_ladder(sender=None) -> dict:
+    """Run the ladder, then drain the outbox it filled (Phase 47)."""
     from app.services.email import InMemoryEmailSender
+    from app.services.outbox import drain_outbox
 
     factory = get_session_factory()
     session = factory()
     try:
-        stats = run_dunning_ladder(
-            session, sender=email_sender or InMemoryEmailSender()
-        )
+        stats = run_dunning_ladder(session)
         session.commit()
+        drain_outbox(session, sender or InMemoryEmailSender())
         return stats
     finally:
         session.close()
@@ -166,7 +167,7 @@ def test_full_ladder_through_suspension(
         "reminders_sent": 2,
         "final_notices": 1,
         "suspensions": 1,
-        "email_failures": 0,
+        "emails_queued": 4,
     }
     assert _subscription_status(client, sub["id"]) == "expired"
 
@@ -176,7 +177,7 @@ def test_full_ladder_through_suspension(
     assert {a["kind"] for a in attempts} == {
         "reminder", "final_notice", "suspend"
     }
-    assert all(a["email_sent"] for a in attempts)
+    assert all(a["email_queued"] for a in attempts)
 
     subjects = [m["subject"] for m in email_sender.sent]
     assert any("Payment reminder" in s for s in subjects)
@@ -242,10 +243,19 @@ def test_payment_mid_ladder_stops_collection(
     assert len(_attempts(client, invoice["id"])) == 2
 
 
-def test_dunning_email_failure_is_flagged_not_fatal(
+def test_dunning_email_failure_is_retried_not_lost(
     client: TestClient, email_sender
 ) -> None:
-    """A broken sender records the attempt with email_sent=false."""
+    """A broken sender leaves a queued row with a recorded failure.
+
+    Phase 47: the attempt is always recorded with ``email_queued=true``
+    (the email exists durably); the outbox owns delivery and schedules a
+    retry instead of losing the notice.
+    """
+    from sqlalchemy import select
+
+    from app.models.outbox import OutboxEmail, OutboxStatus
+
     sub = _create_subscription(client)
     invoice = _invoice(client, sub["id"])
     _set_due_date(invoice["id"], _overdue(1))
@@ -255,10 +265,22 @@ def test_dunning_email_failure_is_flagged_not_fatal(
             raise OSError("smtp down")
 
     stats = _run_ladder(_BrokenSender())
-    assert stats["email_failures"] == 1
+    assert stats["emails_queued"] == 1
     attempts = _attempts(client, invoice["id"])
     assert len(attempts) == 1
-    assert attempts[0]["email_sent"] is False
+    assert attempts[0]["email_queued"] is True
+
+    factory = get_session_factory()
+    session = factory()
+    try:
+        row = session.scalar(select(OutboxEmail))
+        assert row is not None
+        assert row.status == OutboxStatus.pending  # retry scheduled
+        assert row.attempts == 1
+        assert row.last_error is not None and "OSError" in row.last_error
+        assert row.body != ""  # still deliverable
+    finally:
+        session.close()
 
 
 def test_dunning_run_and_list_via_api(client: TestClient) -> None:

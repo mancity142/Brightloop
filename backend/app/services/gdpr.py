@@ -163,7 +163,7 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
                 "invoice_id": str(a.invoice_id),
                 "attempt_number": a.attempt_number,
                 "kind": a.kind.value,
-                "email_sent": a.email_sent,
+                "email_queued": a.email_queued,
                 "created_at": a.created_at.isoformat() if a.created_at else None,
             }
             for a in attempts

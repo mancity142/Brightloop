@@ -160,7 +160,10 @@ def test_email_sender_counts_sent_and_failed(
             return False
 
     monkeypatch.setattr("smtplib.SMTP", lambda *a, **k: _Boom())
-    sender.send("x@example.com", "s", "b")
+    # Phase 47: the outbox can only retry a failure it can see, so the
+    # sender re-raises after logging/counting it.
+    with pytest.raises(OSError):
+        sender.send("x@example.com", "s", "b")
     assert 'bl_email_send_total{result="failed"} 1' in render_domain_counters()
 
 

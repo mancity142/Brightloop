@@ -40,6 +40,10 @@ class DbTransactionMiddleware(BaseHTTPMiddleware):
     the previous exception-driven behaviour. The session is closed before
     returning - route handlers always materialize their JSON responses
     before returning, so nothing lazily loads from the closed session.
+
+    After a successful commit, any email rows enqueued by *this request* are
+    delivered immediately (Phase 47). Delivery failures never change the
+    response: the rows stay pending and the worker retries them.
     """
 
     async def dispatch(
@@ -57,6 +61,7 @@ class DbTransactionMiddleware(BaseHTTPMiddleware):
         try:
             if response.status_code < 400:
                 session.commit()
+                _drain_request_outbox(session, request)
             else:
                 session.rollback()
         finally:
@@ -67,6 +72,25 @@ class DbTransactionMiddleware(BaseHTTPMiddleware):
 
 def get_request_id() -> str:
     return _request_id_ctx.get()
+
+
+def _drain_request_outbox(session: Session, request: Request) -> None:
+    """Best-effort post-commit delivery of this request's outbox rows."""
+    ids = session.info.pop("outbox_ids", [])
+    if not ids:
+        return
+    sender = getattr(request.app.state, "email_sender", None)
+    if sender is None:  # pragma: no cover - create_app always installs one
+        return
+    try:
+        from app.services.outbox import drain_outbox
+
+        drain_outbox(session, sender, ids=ids)
+    except Exception:
+        # A delivery problem must never turn a committed 2xx into a 500:
+        # the rows remain pending and the worker retries them.
+        session.rollback()
+        logger.exception("outbox_post_commit_drain_failed", queued=len(ids))
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):

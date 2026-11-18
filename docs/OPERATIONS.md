@@ -205,12 +205,41 @@ Rules (all enforced and tested):
   `open` and the subscription returns to `active`.
 - One attempt per step per invoice (DB unique constraint) - re-runs are
   no-ops for steps already taken.
-- The attempt row is recorded even if email delivery fails
-  (`email_sent=false`); delivery failures are alerted separately
-  (`bl_dunning_total` counter + `bl_email_send_total`, Phase 26) instead of
-  re-spamming the customer on every worker tick.
+- The notice is written to the email outbox in the same transaction as the
+  attempt (Phase 47): `email_queued=true` means "durably queued", not
+  "delivered". The outbox delivers after commit and retries failures with
+  exponential backoff (1 min, 2, 4, 8 ... capped at 1 h, max 5 attempts,
+  then `dead`); operators watch `bl_outbox_total{result="retried|dead"}`
+  and the `outbox_send_failed` log line. Nothing is re-sent on every tick
+  once a row is terminal.
 - Paused/canceled subscriptions' invoices are not collected by the ladder
   (no suspension applies); staff handle those manually.
+
+### Email outbox (Phase 47)
+
+Every outbound platform email (password reset, dunning reminders) is a row
+in `outbox_emails`, written in the same transaction as the business change
+that triggered it. Delivery happens after the commit - immediately in the
+request that queued it, and on every worker tick for retries.
+
+Useful queries:
+
+```sql
+-- Queue health: anything stuck or failing?
+SELECT status, count(*) FROM outbox_emails GROUP BY status;
+SELECT id, to_email, subject, attempts, last_error, available_at
+FROM outbox_emails WHERE status IN ('pending', 'sending', 'dead')
+ORDER BY created_at LIMIT 20;
+```
+
+- `pending` + future `available_at` is normal backoff, not an incident.
+- `sending` older than 10 minutes is reclaimed automatically (crashed
+  worker); the attempt still counts.
+- `dead` means 5 failed deliveries: inspect `last_error`, fix SMTP, then
+  either re-send by re-queuing (support path) or let the customer retry.
+- Bodies are blanked when a row becomes terminal, so reset tokens never
+  outlive delivery; terminal rows are purged after
+  `RETENTION_OUTBOX_DAYS` (default 30).
 
 ## Data protection tooling (Stage D Phase 28)
 

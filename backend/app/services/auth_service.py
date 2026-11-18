@@ -25,7 +25,7 @@ from app.core.session_revocation import get_revocation_store
 from app.models.consents import Consent, ConsentType
 from app.models.user import User, UserRole
 from app.repositories.user_repository import PasswordResetRepository, UserRepository
-from app.services.email import EmailSender
+from app.services.outbox import enqueue_email
 
 logger = structlog.get_logger(__name__)
 
@@ -83,8 +83,13 @@ class AuthService:
 
     # -- Password reset -------------------------------------------------------
 
-    def forgot_password(self, *, email: str, sender: EmailSender) -> str:
-        """Always returns the same generic message; never reveals existence."""
+    def forgot_password(self, *, email: str) -> str:
+        """Always returns the same generic message; never reveals existence.
+
+        The reset email is queued in the outbox in this same transaction
+        (Phase 47): it becomes deliverable only if the token row commits,
+        and delivery failures are retried instead of being lost.
+        """
         settings = get_settings()
         user = self.users.get_by_email(email)
         if user is not None:
@@ -103,10 +108,12 @@ class AuthService:
                 f"below within {settings.reset_token_minutes} minutes:\n\n"
                 f"{link}\n\nIf you did not request this, ignore this email."
             )
-            try:
-                sender.send(to=user.email, subject="Reset your Brightloop password", body=body)
-            except Exception:
-                logger.error("password_reset_email_failed", user_id=str(user.id))
+            enqueue_email(
+                self._session,
+                to=user.email,
+                subject="Reset your Brightloop password",
+                body=body,
+            )
         return _GENERIC_RESET_MESSAGE
 
     def reset_password(self, *, token: str, password: str) -> None:

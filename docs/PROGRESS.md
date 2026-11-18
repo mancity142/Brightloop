@@ -2058,3 +2058,46 @@ pre-weekend work item), then the Oracle Cloud deployment.
 - Customer 360 is admin-only by design; staff use the existing scoped
   billing screens.
 - Multi-currency totals are shown per currency and never converted.
+---
+
+## Phase 47 - Transactional email outbox (2026-11-18)
+
+**Status**: Done.
+
+**Done**
+- `outbox_emails` table + `OutboxEmail` model (pending/sending/sent/dead),
+  migration `0013_outbox_emails`, which also renames
+  `dunning_attempts.email_sent` to `email_queued`.
+- `app/services/outbox.py`: `enqueue_email` (same transaction, ids recorded
+  on the session), `drain_outbox` (claim with skip-locked, per-row commit,
+  exponential backoff, dead-letter after 5 attempts, stale-claim reclaim).
+- Password reset and dunning notices now enqueue instead of sending; the
+  request middleware delivers this request's rows after commit, and the
+  worker drains due rows every minute.
+- `SmtpEmailSender` now re-raises after logging/counting, which is what
+  lets the outbox record a retryable failure instead of a false `sent`
+  (regression test added against the real sender).
+- Retention purges terminal outbox rows after `RETENTION_OUTBOX_DAYS`
+  (30); pending/sending rows are never purged.
+- Operations runbook updated with the outbox model and queue-health SQL.
+
+**Verification (measured)**
+- pytest 276 passed, coverage 94.08%; ruff/mypy clean (83 files).
+- Staging: worker image rebuilt and running the new code; migration 0013
+  applied; immediate delivery confirmed in Mailpit.
+- Retry confirmed with Mailpit genuinely unreachable: user got the normal
+  200, row stayed `pending` with `attempts=1`, `gaierror` in
+  `last_error` and a 60 s backoff; after Mailpit returned, the worker
+  delivered on the next due tick (`sent`, `attempts=2`, body blanked).
+
+**Next**: weekend Oracle Cloud deployment (`docs/DEPLOYMENT_ORACLE.md`);
+then real gateway checkout/webhooks once test keys are in `infra/.env`.
+
+**Known issues / notes**
+- Delivery is at-least-once: a crash between SMTP accepting and the
+  `sent` commit can duplicate a message. Accepted trade-off.
+- Mailpit remains a development sink; production needs real `SMTP_*`
+  settings.
+- Operational gotcha: the worker has its own image. When a new migration
+  lands, rebuild **both** `backend` and `worker` or the worker crash-loops
+  on `Can't locate revision` (observed during this phase).

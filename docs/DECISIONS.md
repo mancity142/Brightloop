@@ -1541,3 +1541,59 @@ bogus sibling route returns 404.
 
 ---
 
+
+## DECISIONS-054 - Phase 47: outbound email goes through a transactional outbox
+
+**Decision**: every platform email (password reset, dunning notices) is a
+row in `outbox_emails`, written in the same transaction as the business
+change that triggered it, and delivered only after that transaction
+commits.
+
+- **Why**: the previous path sent inside the request/worker. A send that
+  happened before a rollback could describe state that never existed (a
+  reset token whose row vanished), and an SMTP outage silently lost the
+  message. Enqueue-in-transaction makes the email exist if and only if the
+  business fact does; post-commit delivery makes recipients see only
+  committed facts.
+- **Delivery**: the request middleware drains exactly the ids this session
+  enqueued (`session.info["outbox_ids"]`), so a reset email goes out
+  milliseconds after commit; the worker drains due rows every minute
+  (batch 50) for retries. The session is the request transaction, so the
+  drain runs only after the commit.
+- **Retries**: exponential backoff 1, 2, 4, 8 ... minutes capped at 1 h,
+  `MAX_ATTEMPTS=5`, then `dead` (kept for operators, body blanked). Rows
+  are claimed with `FOR UPDATE SKIP LOCKED` plus a `sending` status;
+  claims older than 10 minutes are reclaimed so a crashed worker cannot
+  strand mail.
+- **Sender contract changed**: `SmtpEmailSender.send` now logs, counts and
+  **re-raises**. It used to swallow failures (to guarantee no 5xx and no
+  user enumeration); with an outbox that would have marked undelivered
+  mail `sent` - and did, in the first staging retry test. The outbox is
+  now the layer that guarantees the caller's response is unaffected, so
+  raising is both safe and required. A regression test exercises the real
+  sender, not a stub.
+- **`email_sent` renamed `email_queued`** on dunning attempts (migration
+  `0013`): `true` now honestly means "durably queued", never "delivered";
+  delivery is the outbox's job and may retry for hours.
+- **At-least-once delivery** is accepted: a crash between SMTP accepting a
+  message and the `sent` update can re-deliver. Duplicate reminders are
+  the safe direction; the alternative (at-most-once) can lose a password
+  reset.
+- **Retention**: terminal rows (sent/dead) are purged after
+  `RETENTION_OUTBOX_DAYS` (default 30); pending/sending rows are never
+  purged because they are undelivered mail. Bodies are blanked the moment
+  a row becomes terminal, so reset tokens do not outlive delivery.
+
+**Measured (2026-11-18)**: pytest **276 passed** (7 outbox tests + updated
+dunning/metrics tests), coverage **94.08%** (gate 92); ruff/mypy clean
+(83 files). Staging: migration `0013` applied (`email_queued` present,
+`outbox_emails` created). Immediate delivery proven end-to-end (forgot
+password -> Mailpit received, row `sent`/1 attempt/body blanked). Retry
+proven deterministically: Mailpit stopped (DNS confirmed failing), reset
+request still returned 200 with the row `pending`, `attempts=1`,
+`last_error` = `gaierror`, backoff 60 s; Mailpit restarted, the next due
+worker tick delivered it (`sent`, `attempts=2`, body blanked, Mailpit
+received the message).
+
+---
+

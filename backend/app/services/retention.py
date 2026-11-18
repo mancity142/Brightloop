@@ -15,6 +15,7 @@ import structlog
 from sqlalchemy import delete, or_, select
 
 from app.core.config import get_settings
+from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.user import PasswordResetToken
 
 logger = structlog.get_logger(__name__)
@@ -40,4 +41,25 @@ def purge_expired_reset_tokens(session: Any, *, now: datetime | None = None) -> 
     )
     count = int(result.rowcount or 0)
     logger.info("retention_reset_tokens_purged", count=count)
+    return count
+
+
+def purge_outbox(session: Any, *, now: datetime | None = None) -> int:
+    """Delete terminal (sent/dead) outbox rows past the retention window.
+
+    Pending/sending rows are never touched: they are undelivered mail.
+    Bodies are already blanked on reaching a terminal state, so this is
+    metadata cleanup rather than a privacy boundary.
+    """
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(days=get_settings().retention_outbox_days)
+    result = session.execute(
+        delete(OutboxEmail).where(
+            OutboxEmail.status.in_((OutboxStatus.sent, OutboxStatus.dead)),
+            OutboxEmail.created_at < cutoff,
+        )
+    )
+    count = int(result.rowcount or 0)
+    if count:
+        logger.info("retention_outbox_purged", count=count)
     return count

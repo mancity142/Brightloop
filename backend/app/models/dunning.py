@@ -53,10 +53,11 @@ class DunningAttempt(Base):
     kind: Mapped[DunningKind] = mapped_column(
         Enum(DunningKind, native_enum=False, length=20), nullable=False
     )
-    # Recorded regardless of delivery; delivery failures are alerted via
-    # bl_email_send_total (Phase 26) - re-sending on every worker tick would
-    # spam the customer on a persistent SMTP outage.
-    email_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Records that a dunning email was written to the outbox in the same
+    # transaction as this attempt (Phase 47). Actual delivery is the
+    # outbox's job and may happen seconds later or be retried for hours;
+    # true here means "durably queued", never "the recipient received it".
+    email_queued: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[object] = mapped_column(
         DateTime(timezone=True), server_default="now()", nullable=False
     )

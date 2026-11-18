@@ -14,12 +14,13 @@ Rules:
   that lands mid-ladder stops it (the subscription returns to ``active``).
 - One attempt per step per invoice (keyed by attempt number, enforced by a
   DB unique constraint) - a re-run is a no-op for steps already taken.
-- The attempt is recorded even when email delivery fails (flagged
-  ``email_sent=false``): re-sending on every worker tick would spam the
-  customer during an SMTP outage, and delivery failures are already
-  alerted via ``bl_email_send_total`` (Phase 26).
+- The notice is written to the email outbox in the same transaction as the
+  attempt (Phase 47), so a recorded step always has a deliverable email
+  (``email_queued=true``); the outbox owns delivery and retries. This
+  replaced the old "send now, record the failure" behaviour, which lost
+  the message on an SMTP outage.
 
-See DECISIONS-039 for the trade-off discussion.
+See DECISIONS-039 (ladder) and DECISIONS-054 (outbox).
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from app.models.dunning import DunningAttempt, DunningKind
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
-from app.services.email import EmailSender, InMemoryEmailSender
+from app.services.outbox import enqueue_email
 
 logger = structlog.get_logger(__name__)
 
@@ -111,31 +112,16 @@ _SUBJECTS = {
 }
 
 
-def _dunning_sender() -> EmailSender:
-    """The sender the ladder uses outside a request context (worker/CLI).
-
-    Tests inject an in-memory sender via ``run_dunning_ladder(sender=...)``.
-    """
-    settings = get_settings()
-    if settings.app_env == "test":
-        return InMemoryEmailSender()
-    from app.services.email import SmtpEmailSender
-
-    return SmtpEmailSender(settings)
-
-
 def run_dunning_ladder(
     session: Any,
     *,
     now: datetime | None = None,
-    sender: EmailSender | None = None,
 ) -> dict[str, object]:
     """Advance the ladder for every overdue open invoice; returns stats."""
     now = now or datetime.now(UTC)
     schedule = parse_schedule(get_settings().dunning_schedule_days)
-    sender = sender or _dunning_sender()
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
-                             "suspensions": 0, "email_failures": 0}
+                             "suspensions": 0, "emails_queued": 0}
 
     invoices = session.scalars(
         select(Invoice).where(Invoice.status == InvoiceStatus.open)
@@ -166,35 +152,29 @@ def run_dunning_ladder(
             if existing is not None:
                 continue  # step already taken; DB constraint backs this up
 
-            email_sent = False
+            email_queued = False
             customer = session.get(User, invoice.customer_id)
             customer_email = customer.email if customer is not None else None
             if customer_email:
-                try:
-                    sender.send(
-                        to=str(customer_email),
-                        subject=f"{_SUBJECTS[kind]}: invoice {invoice.number}",
-                        body=_email_body(
-                            kind=kind, invoice=invoice, days_overdue=days_overdue
-                        ),
-                    )
-                    email_sent = True
-                except Exception:
-                    logger.exception(
-                        "dunning_email_failed",
-                        invoice_number=invoice.number,
-                        kind=kind.value,
-                    )
-                finally:
-                    # Delivery failures are counted (Phase 26 alerting) whether
-                    # or not send() raises - SmtpEmailSender swallows its own.
-                    increment_counter(
-                        "bl_dunning_total",
-                        kind=kind.value,
-                        result="email_sent" if email_sent else "email_failed",
-                    )
-            if not email_sent:
-                stats["email_failures"] += 1
+                # Same transaction as the attempt row: the email exists iff
+                # the recorded step does. Delivery/retries are the outbox's
+                # job (Phase 47).
+                enqueue_email(
+                    session,
+                    to=str(customer_email),
+                    subject=f"{_SUBJECTS[kind]}: invoice {invoice.number}",
+                    body=_email_body(
+                        kind=kind, invoice=invoice, days_overdue=days_overdue
+                    ),
+                )
+                email_queued = True
+                stats["emails_queued"] += 1
+
+            increment_counter(
+                "bl_dunning_total",
+                kind=kind.value,
+                result="email_queued" if email_queued else "no_email",
+            )
 
             session.add(
                 DunningAttempt(
@@ -202,7 +182,7 @@ def run_dunning_ladder(
                     customer_id=invoice.customer_id,
                     attempt_number=index + 1,
                     kind=kind,
-                    email_sent=email_sent,
+                    email_queued=email_queued,
                 )
             )
             if kind == DunningKind.reminder:

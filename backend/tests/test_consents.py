@@ -243,7 +243,7 @@ def test_gdpr_export_includes_dunning_attempts(
                 customer_id=customer_id,
                 attempt_number=1,
                 kind=DunningKind.reminder,
-                email_sent=False,
+                email_queued=False,
             )
         )
         session.commit()

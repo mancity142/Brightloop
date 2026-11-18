@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # Retention (Stage D Phase 28): password-reset tokens are purged once
     # used, or expired by this many days. Financial tables are never touched.
     retention_reset_token_days: int = 30
+    # Outbox history (Phase 47): terminal email rows are purged after this
+    # many days; bodies are blanked as soon as a row is terminal.
+    retention_outbox_days: int = 30
 
     # -- Payments ------------------------------------------------------------
     payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"

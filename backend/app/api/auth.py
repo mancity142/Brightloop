@@ -13,7 +13,7 @@ import jwt
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_email_sender
+from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.rate_limit import get_rate_limiter
@@ -29,7 +29,6 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.services.auth_service import AuthService
-from app.services.email import EmailSender
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -136,7 +135,6 @@ def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,
     session: Session = Depends(get_db),
-    sender: EmailSender = Depends(get_email_sender),
 ) -> MessageResponse:
     settings = get_settings()
     get_rate_limiter().check(
@@ -144,7 +142,9 @@ def forgot_password(
         limit=settings.forgot_rate_limit,
         window_seconds=settings.forgot_rate_window_seconds,
     )
-    message = _get_service(session).forgot_password(email=payload.email, sender=sender)
+    # The service enqueues the reset email; the transaction middleware
+    # delivers it after the token row is durably committed (Phase 47).
+    message = _get_service(session).forgot_password(email=payload.email)
     return MessageResponse(message=message)
 
 
