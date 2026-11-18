@@ -693,6 +693,24 @@ input::placeholder {
   margin-top: var(--space-4);
 }
 
+/* --- Customer 360 recent activity (Phase 46) --- */
+
+.activity {
+  list-style: none;
+  margin: var(--space-2) 0 var(--space-4);
+  padding: 0;
+}
+
+.activity li {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+
+.activity li:last-child {
+  border-bottom: none;
+}
+
 /* --- misc --- */
 
 @media (max-width: 720px) {

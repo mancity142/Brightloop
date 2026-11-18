@@ -14,9 +14,11 @@ from app.core.db import get_db
 from app.models.dunning import DunningAttempt
 from app.models.user import User, UserRole
 from app.schemas.auth import CreateUserRequest, UserOut
+from app.schemas.customer360 import CustomerOverviewOut
 from app.schemas.dunning import DunningAttemptOut
 from app.services.auth_service import AuthService
 from app.services.billing_engine import run_billing_cycle
+from app.services.customer360_service import Customer360Service
 from app.services.dunning import run_dunning_ladder
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -69,6 +71,20 @@ def create_user(
         full_name=payload.full_name,
         role=UserRole(payload.role),
     )
+
+
+@router.get("/customers/{customer_id}/overview", response_model=CustomerOverviewOut)
+def customer_overview(
+    customer_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(require_roles(UserRole.admin))],
+) -> CustomerOverviewOut:
+    """Customer 360: subscriptions, invoices, payments, refunds and totals.
+
+    Admin-only: it aggregates a customer's whole financial history, which
+    is more than the staff-facing billing screens expose.
+    """
+    return Customer360Service(session).overview(customer_id)
 
 
 @router.get("/users", response_model=list[UserOut])

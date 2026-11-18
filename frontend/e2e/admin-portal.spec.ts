@@ -150,3 +150,33 @@ test("admin imports a bank statement and sees the matched row", async ({
   await expect(page.getByText("Unmatched: 1")).toBeVisible();
   await expect(page.getByText("Random grocery store debit")).toBeVisible();
 });
+
+test("admin opens Customer 360 and sees real billing history", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "Users" }).click();
+
+  // Search first: a seeded database holds far more users than one page.
+  await page.getByLabel("Search").fill(customerEmail);
+  await page.getByRole("button", { name: "Search" }).click();
+
+  const customerRow = page.locator("tr", { hasText: customerEmail });
+  await expect(customerRow).toBeVisible();
+  await customerRow.getByRole("link", { name: "View 360" }).click();
+
+  await expect(page).toHaveURL(/\/admin\/customers\/[0-9a-f-]{36}$/);
+  await expect(
+    page.getByRole("heading", { name: /Customer 360 — E2E Customer/ }),
+  ).toBeVisible();
+  await expect(page.getByText("Open balance")).toBeVisible();
+  await expect(page.getByText("Paid to date")).toBeVisible();
+
+  // The subscription and its first invoice are real rows, not placeholders.
+  await expect(page.getByText(new RegExp(recInvoiceNumber)).first()).toBeVisible();
+  await expect(page.getByText("E2E Suite " + tag).first()).toBeVisible();
+
+  await page.getByRole("link", { name: "Back to users" }).click();
+  await expect(page).toHaveURL(/\/admin\/users$/);
+});

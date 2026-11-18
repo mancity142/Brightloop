@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { gdprApi } from "../../api/endpoints";
@@ -143,6 +144,7 @@ export function AdminUsers() {
             <th>Role</th>
             <th>Active</th>
             <th>Joined</th>
+            <th>Billing</th>
             <th>Data actions</th>
           </tr>
         </thead>
@@ -154,6 +156,13 @@ export function AdminUsers() {
               <td>{titleCase(user.role)}</td>
               <td>{user.is_active ? "yes" : "no"}</td>
               <td>{formatDate(user.created_at ?? null)}</td>
+              <td>
+                {user.role === "customer" ? (
+                  <Link to={`/admin/customers/${user.id}`}>View 360</Link>
+                ) : (
+                  <span className="muted">—</span>
+                )}
+              </td>
               <td>
                 <button type="button" onClick={() => void onExport(user)}>
                   Export data
@@ -168,7 +177,7 @@ export function AdminUsers() {
           ))}
           {users.length === 0 && (
             <tr>
-              <td colSpan={6} className="muted">
+              <td colSpan={7} className="muted">
                 No users found.
               </td>
             </tr>

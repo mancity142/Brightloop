@@ -2020,3 +2020,41 @@ both before the weekend Oracle deployment.
   mock gateway on staging.
 - Customers can change quantity too, which is prorated; that is
   deliberate but could be feature-flagged later if sales wants control.
+---
+
+## Phase 46 - Customer 360 (2026-11-18)
+
+**Status**: Done.
+
+**Done**
+- `GET /admin/customers/{id}/overview` (admin-only) returning the
+  customer account, subscriptions with product/plan names, newest 100
+  invoices, payments and refunds, plus totals: paid, refunded, open
+  balance (per currency), overdue invoice count, active subscription
+  count.
+- New `Customer360Service` composes committed rows only; totals are SQL
+  aggregates so they stay exact even though the embedded lists are
+  capped.
+- Admin UI: "View 360" link on customer rows in Users, and a Customer
+  360 page with stat cards, subscriptions/invoices/payments/refunds
+  tables and a recent-activity list built from real timestamps.
+- 4 backend tests (totals after payment + partial refund, open/overdue
+  before payment, 404/400 cases, admin-only permissions) and 1 E2E
+  test.
+
+**Verification (measured)**
+- pytest 268 passed, coverage 93.92%; ruff/mypy clean (81 files).
+- vitest 14/14; E2E 20/20 (50.5s).
+- Staging backend/frontend rebuilt; overview route live (401
+  unauthenticated, 404 for a bogus sibling), app 200. No migration.
+
+**Next**: Phase 47 - outbox pattern for reliable email delivery (last
+pre-weekend work item), then the Oracle Cloud deployment.
+
+**Known issues / notes**
+- Lists are capped at the newest 100 rows per kind; the totals are not
+  capped, so the page is accurate but the tables are "recent", not
+  exhaustive.
+- Customer 360 is admin-only by design; staff use the existing scoped
+  billing screens.
+- Multi-currency totals are shown per currency and never converted.

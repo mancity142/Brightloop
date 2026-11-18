@@ -7,6 +7,7 @@ import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
 import { ResetPassword } from "./pages/ResetPassword";
 import { AdminCatalog } from "./pages/admin/AdminCatalog";
+import { AdminCustomer360 } from "./pages/admin/AdminCustomer360";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
 import { AdminInvoices } from "./pages/admin/AdminInvoices";
@@ -108,6 +109,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin"]}>
               <AdminUsers />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/customers/:customerId"
+          element={
+            <RequireRole roles={["admin"]}>
+              <AdminCustomer360 />
             </RequireRole>
           }
         />

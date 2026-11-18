@@ -245,6 +245,43 @@ export interface CheckoutResponse {
   checkout_url: string | null;
 }
 
+/** One subscription row inside the Customer 360 overview. */
+export interface CustomerSubscriptionRow {
+  id: string;
+  plan_name: string;
+  product_name: string;
+  status: Subscription["status"];
+  quantity: number;
+  unit_amount_minor: number;
+  currency: string;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  trial_ends_at: string | null;
+}
+
+export interface CustomerAmount {
+  currency: string;
+  amount_minor: number;
+}
+
+/** Aggregate totals: sums of recorded rows, never forecasts. */
+export interface CustomerTotals {
+  paid: CustomerAmount[];
+  refunded: CustomerAmount[];
+  open_balance: CustomerAmount[];
+  overdue_invoices: number;
+  active_subscriptions: number;
+}
+
+export interface CustomerOverview {
+  customer: User;
+  subscriptions: CustomerSubscriptionRow[];
+  invoices: Invoice[];
+  payments: Payment[];
+  refunds: Refund[];
+  totals: CustomerTotals;
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;

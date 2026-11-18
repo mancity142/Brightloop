@@ -1502,3 +1502,42 @@ visible on the customer's own invoices page). Staging rebuilt:
 `/catalog/plans` returns 401 unauthenticated (live), app 200.
 
 ---
+
+## DECISIONS-053 - Phase 46: Customer 360 is an admin-only aggregate of recorded rows
+
+**Decision**: add `GET /admin/customers/{customer_id}/overview`, one
+read-only view of a customer's billing life, and a "View 360" entry
+point from the admin Users page.
+
+- **Admin-only** (not staff): the response aggregates the customer's
+  entire financial history (all invoices, payments, refunds, balances)
+  in one payload; staff-facing screens already expose billing work
+  through narrower scoped views. A test asserts staff and customers get
+  403 here, including a customer requesting their own overview.
+- **No new tables, no migration**: the overview composes existing
+  rows. Totals are SQL aggregates over ALL rows for the customer, while
+  the embedded lists return the newest 100 entries per kind (enough for
+  a working view, and the totals stay exact regardless of list length).
+- **Honesty rules**: nothing is estimated or forecast. `paid` sums
+  succeeded payments, `refunded` sums refund rows, `open_balance` sums
+  `total - amount_paid` for open invoices only, and `overdue_invoices`
+  counts open invoices past due.
+- **Multi-currency is never summed** into one number: each total is a
+  list of `{currency, amount_minor}` and the UI renders them joined
+  (e.g. "₹1,000.00 · $50.00"). Adding currencies would silently invent
+  an exchange rate the platform does not have.
+- **Recent activity** is built from real invoice/payment/refund rows
+  sorted by their own timestamps - no synthetic events.
+- Non-customer users are rejected with 400 (an admin account has no
+  billing life to aggregate); unknown ids are 404.
+
+**Measured (2026-11-18)**: pytest **268 passed** (4 new), coverage
+**93.92%** (gate 92); ruff + mypy clean (81 files); `vite build` clean;
+vitest **14/14**; Playwright E2E **20/20** (new Customer 360 test: search
+the user, open the overview, see the real invoice number, subscription
+plan and totals, then navigate back). Staging backend/frontend rebuilt;
+`/admin/customers/{id}/overview` returns 401 unauthenticated while a
+bogus sibling route returns 404.
+
+---
+

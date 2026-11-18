@@ -5,6 +5,7 @@ import type {
   AvailablePlan,
   BankStatement,
   CheckoutResponse,
+  CustomerOverview,
   Discount,
   ErasureResult,
   Invoice,
@@ -119,4 +120,10 @@ export const gdprApi = {
     api.post<ErasureResult>(`/admin/users/${userId}/erasure`),
   exportMyData: () => api.downloadText("/me/export"),
   eraseMyData: () => api.post<ErasureResult>("/me/erasure"),
+};
+
+/** Customer 360 (Phase 46): one read-only aggregate per customer. */
+export const customersApi = {
+  overview: (customerId: string) =>
+    api.get<CustomerOverview>(`/admin/customers/${customerId}/overview`),
 };
