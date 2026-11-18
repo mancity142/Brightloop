@@ -1423,3 +1423,47 @@ has 4 @font-face rules, and a woff2 fetch through the TLS edge
 returns 200 from our own origin.
 
 ---
+
+## DECISIONS-051 - Phase 44: proration policy and the shared money path
+
+**Decision**: plan changes are now possible and are **immediate**, with
+this billing policy:
+
+- The customer pays only the POSITIVE difference between the new and
+  the old plan's value for the remainder of the current period
+  (`new_remaining - old_remaining`, pro-rated by exact seconds with
+  half-up integer rounding).
+- Unused value is never refunded or converted to credit: a downgrade
+  mid-period charges nothing and the unused amount is reported as
+  `credit_forfeited_minor`, which the UI must show before confirming.
+  Rationale: credit notes/balances are a whole subsystem (negative
+  invoices, refund flows, reconciliation) and would have delayed the
+  phase; this policy is explicit, honest, and reversible later.
+- Trialing subscriptions swap plan with no charge at all; the first
+  invoice after the trial is the new plan's full price.
+- The preview is computed by `compute_amounts` in the billing engine -
+  the SAME function that issues real invoices (discount rules
+  included, including the `once`-discount "prior invoice" rule, which
+  models the invoice the commit itself will create). A preview can
+  therefore never disagree with the invoice that follows it, and a
+  test asserts next-invoice preview == the actual renewal invoice.
+- The proration invoice has ONE line item whose amount is the netted
+  difference, so no negative amounts enter the ledger.
+- A second identical change is rejected (409), so a double-click cannot
+  issue a second invoice.
+- Quantity is part of the change payload, so quantity changes are
+  prorated by the same math (the legacy PATCH /quantity endpoint keeps
+  its next-renewal semantics from DECISIONS-016).
+
+**Measured (2026-11-18)**: pytest **261 passed** (12 new), coverage
+**93.77%** (gate 92); ruff + mypy clean (79 files); vitest **14/14**;
+Playwright E2E **18/18** (new admin plan-change test); staging backend
+and frontend images rebuilt - `/plan-change/preview` and
+`/plan-change` return 401 unauthenticated (live, auth-gated) while a
+bogus action returns 404.
+
+**Deferred**: customer self-service plan changes (Phase 45) reuse
+these endpoints with owner-scoped permission; pending-at-renewal
+changes and credit balances are possible future policies.
+
+---

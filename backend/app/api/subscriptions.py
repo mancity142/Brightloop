@@ -14,6 +14,9 @@ from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.schemas.billing import (
     CancelRequest,
+    PlanChangeOut,
+    PlanChangePreviewOut,
+    PlanChangeRequest,
     SubscriptionCreate,
     SubscriptionOut,
     SubscriptionUpdate,
@@ -79,6 +82,42 @@ def update_subscription(
     return SubscriptionService(session).change_quantity(
         subscription_id, actor=actor, quantity=payload.quantity
     )
+
+
+@router.post("/{subscription_id}/plan-change/preview", response_model=PlanChangePreviewOut)
+def preview_plan_change(
+    subscription_id: uuid.UUID,
+    payload: PlanChangeRequest,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> PlanChangePreviewOut:
+    """What a plan change would charge today, and the next invoice."""
+    return SubscriptionService(session).preview_plan_change(
+        subscription_id,
+        actor=actor,
+        plan_id=payload.plan_id,
+        price_id=payload.price_id,
+        quantity=payload.quantity,
+    )
+
+
+@router.post("/{subscription_id}/plan-change", response_model=PlanChangeOut)
+def change_plan(
+    subscription_id: uuid.UUID,
+    payload: PlanChangeRequest,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> PlanChangeOut:
+    """Apply a plan change immediately; invoice only the positive
+    prorated difference (unused time is never refunded, DECISIONS-051)."""
+    subscription, invoice, preview = SubscriptionService(session).change_plan(
+        subscription_id,
+        actor=actor,
+        plan_id=payload.plan_id,
+        price_id=payload.price_id,
+        quantity=payload.quantity,
+    )
+    return PlanChangeOut(subscription=subscription, invoice=invoice, preview=preview)
 
 
 @router.post("/{subscription_id}/cancel", response_model=SubscriptionOut)

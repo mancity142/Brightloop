@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.quotes import QuoteStatus
 from app.models.subscriptions import SubscriptionStatus
+from app.schemas.invoices import InvoiceOut
 
 
 class QuoteOut(BaseModel):
@@ -84,6 +85,72 @@ class SubscriptionCreate(BaseModel):
 
 class SubscriptionUpdate(BaseModel):
     quantity: int = Field(ge=1, le=10_000)
+
+
+class PlanChangeRequest(BaseModel):
+    """Request a plan/price/quantity change (preview or commit).
+
+    ``price_id`` defaults to the plan's active price in the subscription
+    currency; ``quantity`` defaults to the current quantity.
+    """
+
+    plan_id: uuid.UUID
+    price_id: uuid.UUID | None = None
+    quantity: int | None = Field(default=None, ge=1, le=10_000)
+
+
+class MoneyBreakdown(BaseModel):
+    subtotal_minor: int
+    discount_minor: int
+    tax_minor: int
+    total_minor: int
+
+
+class NextInvoicePreview(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    due_date: datetime
+    subtotal_minor: int
+    discount_minor: int
+    tax_minor: int
+    total_minor: int
+
+
+class PlanChangePreviewOut(BaseModel):
+    """What a plan change will cost before anything is committed.
+
+    ``charge_today`` is the invoice the commit would create right now.
+    ``credit_forfeited_minor`` is unused value on the current plan that
+    the customer gives up (policy: unused time is never refunded,
+    DECISIONS-051) - the UI must show this before confirming.
+    """
+
+    subscription_id: uuid.UUID
+    currency: str
+    effective: str
+    current_plan_id: uuid.UUID
+    current_price_id: uuid.UUID
+    current_unit_amount_minor: int
+    current_quantity: int
+    new_plan_id: uuid.UUID
+    new_price_id: uuid.UUID
+    new_unit_amount_minor: int
+    new_quantity: int
+    period_start: datetime
+    period_end: datetime
+    remaining_seconds: int
+    period_seconds: int
+    old_remaining_value_minor: int
+    new_remaining_value_minor: int
+    charge_today: MoneyBreakdown
+    credit_forfeited_minor: int
+    next_invoice: NextInvoicePreview
+
+
+class PlanChangeOut(BaseModel):
+    subscription: SubscriptionOut
+    invoice: InvoiceOut | None = None
+    preview: PlanChangePreviewOut
 
 
 class CancelRequest(BaseModel):

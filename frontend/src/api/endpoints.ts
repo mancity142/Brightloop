@@ -9,6 +9,9 @@ import type {
   Invoice,
   Payment,
   Plan,
+  PlanChangePreview,
+  PlanChangeRequest,
+  PlanChangeResult,
   Price,
   Product,
   Quote,
@@ -55,6 +58,10 @@ export const subscriptionsApi = {
   cancel: (id: string) => api.post<Subscription>(`/subscriptions/${id}/cancel`),
   pause: (id: string) => api.post<Subscription>(`/subscriptions/${id}/pause`),
   resume: (id: string) => api.post<Subscription>(`/subscriptions/${id}/resume`),
+  previewPlanChange: (id: string, body: PlanChangeRequest) =>
+    api.post<PlanChangePreview>(`/subscriptions/${id}/plan-change/preview`, body),
+  changePlan: (id: string, body: PlanChangeRequest) =>
+    api.post<PlanChangeResult>(`/subscriptions/${id}/plan-change`, body),
 };
 
 export const invoicesApi = {

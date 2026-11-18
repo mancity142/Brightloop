@@ -667,6 +667,32 @@ input::placeholder {
   font-weight: 500;
 }
 
+/* --- plan change panel (Phase 44) --- */
+
+.plan-change {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.plan-change h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 1rem;
+}
+
+.plan-change .inline-form {
+  margin: var(--space-3) 0;
+}
+
+.plan-change label {
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+.plan-change .stat-grid {
+  margin-top: var(--space-4);
+}
+
 /* --- misc --- */
 
 @media (max-width: 720px) {

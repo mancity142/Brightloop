@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 
 import {
   ADMIN_EMAIL,
+  API,
   apiLogin,
   createCustomer,
   createQuote,
@@ -16,6 +17,8 @@ let catalog: Awaited<ReturnType<typeof ensureCatalog>>;
 let quote: Awaited<ReturnType<typeof createQuote>>;
 let recInvoiceNumber: string;
 let recInvoiceTotal: number;
+let changeSub: Awaited<ReturnType<typeof createSubscription>>;
+let targetPlanId: string;
 
 test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   tag = runId();
@@ -27,6 +30,30 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   const recSub = await createSubscription(request, customerId, catalog);
   recInvoiceNumber = recSub.invoice_number;
   recInvoiceTotal = recSub.invoice_total;
+
+  // A second, pricier plan (own product) for the plan-change test.
+  const targetProduct = (await (
+    await request.post(`${API}/products`, {
+      data: { name: `E2E Max Suite ${tag}` },
+    })
+  ).json()) as { id: string };
+  const targetPlan = (await (
+    await request.post(`${API}/products/${targetProduct.id}/plans`, {
+      data: {
+        name: `E2E Max ${tag}`,
+        interval_unit: "month",
+        interval_count: 1,
+      },
+    })
+  ).json()) as { id: string };
+  await request.patch(`${API}/plans/${targetPlan.id}`, {
+    data: { status: "active" },
+  });
+  await request.post(`${API}/plans/${targetPlan.id}/prices`, {
+    data: { currency: "INR", unit_amount_minor: 149_900 },
+  });
+  targetPlanId = targetPlan.id;
+  changeSub = await createSubscription(request, customerId, catalog);
 });
 
 test("admin sees the finance dashboard", async ({ page }) => {
@@ -67,6 +94,34 @@ test("admin sends and accepts a quote from the quotes page", async ({ page }) =>
   await expect(row.getByText("Sent", { exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Accept" }).click();
   await expect(row.getByText("Accepted", { exact: true })).toBeVisible();
+});
+
+test("admin previews and applies a prorated plan change", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(ADMIN_EMAIL);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "Subscriptions" }).click();
+
+  const row = page.locator("tr", {
+    has: page.getByText(changeSub.subscription_id.slice(0, 8)),
+  });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Change plan" }).click();
+
+  await page.locator("#change-plan-select").selectOption(targetPlanId);
+  await page.getByRole("button", { name: "Preview change" }).click();
+
+  // The preview must show both numbers before anything commits.
+  await expect(page.getByText("Charge today")).toBeVisible();
+  await expect(page.getByText("Next invoice")).toBeVisible();
+  await expect(
+    page.getByText(/The new plan value for that time is/),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Confirm change" }).click();
+  await expect(page.getByText(/Plan changed\. Invoice INV-/)).toBeVisible();
+  await expect(row.getByText(/1,499\.00/)).toBeVisible();
 });
 
 test("admin imports a bank statement and sees the matched row", async ({

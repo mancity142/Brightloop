@@ -80,6 +80,112 @@ def _period_description(plan: Plan) -> str:
     return f"{plan.name} - every {plan.interval_count} {unit}s"
 
 
+@dataclass(frozen=True)
+class InvoiceAmounts:
+    """Money breakdown for one invoice: the single path for discounts/tax.
+
+    Both real invoice issuance and the proration preview go through
+    :func:`compute_amounts`, so a preview can never disagree with the
+    invoice that follows it.
+    """
+
+    subtotal_minor: int
+    discount_minor: int
+    tax_minor: int
+    total_minor: int
+
+
+def has_prior_invoice(session: Session, subscription_id: uuid.UUID) -> bool:
+    """Whether any non-void invoice exists for the subscription."""
+    count = session.scalar(
+        select(func.count()).select_from(Invoice).where(
+            Invoice.subscription_id == subscription_id,
+            Invoice.status != InvoiceStatus.void,
+        )
+    ) or 0
+    return int(count) > 0
+
+
+def compute_amounts(
+    session: Session,
+    subscription: Subscription,
+    *,
+    subtotal_minor: int,
+    prior_invoice: bool | None = None,
+) -> InvoiceAmounts:
+    """Discount + tax for a subtotal. ``prior_invoice`` lets previews
+    model the invoice that the commit itself will create."""
+    discount_minor = 0
+    if subscription.discount_id is not None:
+        discount = session.get(Discount, subscription.discount_id)
+        if discount is not None:
+            if prior_invoice is None:
+                prior_invoice = has_prior_invoice(session, subscription.id)
+            discount_minor = compute_discount_minor(
+                discount,
+                subtotal_minor=subtotal_minor,
+                has_prior_invoice=prior_invoice,
+            )
+    net_minor = subtotal_minor - discount_minor
+
+    tax_minor = 0
+    if subscription.tax_rate_id is not None:
+        catalog = CatalogRepository(session)
+        tax_rate = catalog.get_tax(subscription.tax_rate_id)
+        if tax_rate is not None and tax_rate.is_active:
+            tax_minor = round_half_up(net_minor, tax_rate.basis_points)
+    return InvoiceAmounts(
+        subtotal_minor=subtotal_minor,
+        discount_minor=discount_minor,
+        tax_minor=tax_minor,
+        total_minor=net_minor + tax_minor,
+    )
+
+
+def write_invoice(
+    session: Session,
+    subscription: Subscription,
+    *,
+    amounts: InvoiceAmounts,
+    period_start: datetime,
+    period_end: datetime,
+    now: datetime,
+    description: str,
+    quantity: int,
+    unit_amount_minor: int,
+) -> Invoice:
+    """Persist an open invoice plus its single line item."""
+    invoice = Invoice(
+        number=next_invoice_number(session),
+        subscription_id=subscription.id,
+        customer_id=subscription.customer_id,
+        currency=subscription.currency,
+        period_start=period_start,
+        period_end=period_end,
+        subtotal_minor=amounts.subtotal_minor,
+        discount_minor=amounts.discount_minor,
+        tax_minor=amounts.tax_minor,
+        total_minor=amounts.total_minor,
+        amount_paid_minor=0,
+        status=InvoiceStatus.open,
+        issued_at=now,
+        due_date=now + timedelta(days=get_settings().invoice_due_days),
+    )
+    session.add(invoice)
+    session.flush()
+    session.add(
+        InvoiceLineItem(
+            invoice_id=invoice.id,
+            description=description,
+            quantity=quantity,
+            unit_amount_minor=unit_amount_minor,
+            amount_minor=amounts.subtotal_minor,
+        )
+    )
+    session.flush()
+    return invoice
+
+
 def issue_invoice(
     session: Session,
     subscription: Subscription,
@@ -95,60 +201,48 @@ def issue_invoice(
         raise NotFoundError("Plan not found for subscription.")
 
     subtotal_minor = subscription.unit_amount_minor * subscription.quantity
-
-    discount_minor = 0
-    if subscription.discount_id is not None:
-        discount = session.get(Discount, subscription.discount_id)
-        if discount is not None:
-            has_prior_invoice = session.scalar(
-                select(func.count()).select_from(Invoice).where(
-                    Invoice.subscription_id == subscription.id,
-                    Invoice.status != InvoiceStatus.void,
-                )
-            ) or 0
-            discount_minor = compute_discount_minor(
-                discount,
-                subtotal_minor=subtotal_minor,
-                has_prior_invoice=int(has_prior_invoice) > 0,
-            )
-    net_minor = subtotal_minor - discount_minor
-
-    tax_minor = 0
-    if subscription.tax_rate_id is not None:
-        tax_rate = catalog.get_tax(subscription.tax_rate_id)
-        if tax_rate is not None and tax_rate.is_active:
-            tax_minor = round_half_up(net_minor, tax_rate.basis_points)
-    total_minor = net_minor + tax_minor
-
-    invoice = Invoice(
-        number=next_invoice_number(session),
-        subscription_id=subscription.id,
-        customer_id=subscription.customer_id,
-        currency=subscription.currency,
+    amounts = compute_amounts(session, subscription, subtotal_minor=subtotal_minor)
+    return write_invoice(
+        session,
+        subscription,
+        amounts=amounts,
         period_start=period_start,
         period_end=period_end,
-        subtotal_minor=subtotal_minor,
-        discount_minor=discount_minor,
-        tax_minor=tax_minor,
-        total_minor=total_minor,
-        amount_paid_minor=0,
-        status=InvoiceStatus.open,
-        issued_at=now,
-        due_date=now + timedelta(days=get_settings().invoice_due_days),
+        now=now,
+        description=_period_description(plan),
+        quantity=subscription.quantity,
+        unit_amount_minor=subscription.unit_amount_minor,
     )
-    session.add(invoice)
-    session.flush()
-    session.add(
-        InvoiceLineItem(
-            invoice_id=invoice.id,
-            description=_period_description(plan),
-            quantity=subscription.quantity,
-            unit_amount_minor=subscription.unit_amount_minor,
-            amount_minor=subtotal_minor,
-        )
+
+
+def issue_proration_invoice(
+    session: Session,
+    subscription: Subscription,
+    *,
+    charge_subtotal_minor: int,
+    period_start: datetime,
+    period_end: datetime,
+    now: datetime,
+    description: str,
+) -> Invoice:
+    """Invoice the positive prorated difference of a mid-period change.
+
+    The unused remainder of the old plan is embedded in the charge (the
+    caller passes ``new_remainder - old_remainder``), so the invoice has
+    one honest line item and no negative amounts.
+    """
+    amounts = compute_amounts(session, subscription, subtotal_minor=charge_subtotal_minor)
+    return write_invoice(
+        session,
+        subscription,
+        amounts=amounts,
+        period_start=period_start,
+        period_end=period_end,
+        now=now,
+        description=description,
+        quantity=1,
+        unit_amount_minor=charge_subtotal_minor,
     )
-    session.flush()
-    return invoice
 
 
 def _advance_period(

@@ -8,17 +8,26 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.core.periods import add_interval
+from app.core.proration import prorate_minor
 from app.core.state_machine import assert_subscription_transition
 from app.models.catalog import Plan, PlanStatus, Price
+from app.models.invoices import Invoice
 from app.models.quotes import QuoteStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.repositories.billing_repository import QuoteRepository, SubscriptionRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.user_repository import UserRepository
-from app.services.billing_engine import issue_invoice
+from app.schemas.billing import MoneyBreakdown, NextInvoicePreview, PlanChangePreviewOut
+from app.services.billing_engine import (
+    compute_amounts,
+    has_prior_invoice,
+    issue_invoice,
+    issue_proration_invoice,
+)
 from app.services.discount_service import DiscountService
 
 
@@ -236,6 +245,230 @@ class SubscriptionService:
             raise ValidationError("Ended subscriptions cannot be modified.")
         subscription.quantity = quantity
         return subscription
+
+    # -- Plan change with proration (DECISIONS-051) -----------------------
+
+    def _resolve_change_target(
+        self,
+        subscription: Subscription,
+        *,
+        plan_id: uuid.UUID,
+        price_id: uuid.UUID | None,
+        quantity: int | None,
+    ) -> tuple[Plan, Price, int]:
+        plan = self.catalog.get_plan(plan_id)
+        if plan is None:
+            raise NotFoundError("Plan not found.")
+        if plan.status != PlanStatus.active:
+            raise ValidationError(
+                f"Plans in status {plan.status.value!r} cannot be subscribed.",
+                details={"field": "plan_id"},
+            )
+        if price_id is None:
+            price = self.catalog.get_active_price(plan.id, subscription.currency)
+            if price is None:
+                raise NotFoundError(
+                    f"This plan has no active {subscription.currency} price."
+                )
+        else:
+            price = self.catalog.get_price(price_id)
+            if price is None or price.plan_id != plan.id:
+                raise NotFoundError("Price not found for this plan.")
+            if price.is_archived:
+                raise ValidationError(
+                    "This price is archived; choose an active price.",
+                    details={"field": "price_id"},
+                )
+            if price.currency != subscription.currency:
+                raise ValidationError(
+                    "Plan changes must stay in the subscription's currency.",
+                    details={"field": "price_id"},
+                )
+        return plan, price, quantity if quantity is not None else subscription.quantity
+
+    def _build_preview(
+        self,
+        subscription: Subscription,
+        *,
+        plan: Plan,
+        price: Price,
+        quantity: int,
+        now: datetime,
+    ) -> PlanChangePreviewOut:
+        """Compute the money a change would move, using the invoice math.
+
+        Policy (DECISIONS-051): the change is immediate. The customer pays
+        only the positive difference between the new and old plan's value
+        for the remainder of the period; unused value is never refunded.
+        """
+        if subscription.status in (
+            SubscriptionStatus.canceled,
+            SubscriptionStatus.expired,
+        ):
+            raise ValidationError("Ended subscriptions cannot change plan.")
+        if subscription.status == SubscriptionStatus.paused:
+            raise ValidationError("Resume the subscription before changing plan.")
+        if (
+            subscription.plan_id == plan.id
+            and subscription.price_id == price.id
+            and subscription.quantity == quantity
+        ):
+            raise ConflictError("The subscription is already on this plan.")
+
+        trialing = subscription.status == SubscriptionStatus.trialing
+        period_start: datetime
+        period_end: datetime
+        trial_end: datetime | None = None
+
+        if trialing:
+            trial_end = subscription.trial_ends_at
+            if trial_end is None:  # pragma: no cover - creation always sets it
+                raise ValidationError("Trialing subscription has no trial end date.")
+            period_start = subscription.current_period_start or now
+            period_end = subscription.current_period_end or trial_end
+            remaining = 0
+            period = 0
+            old_remaining = 0
+            new_remaining = 0
+        else:
+            if subscription.current_period_start is None or subscription.current_period_end is None:
+                raise ValidationError("Subscription has no billing period.")
+            period_start = subscription.current_period_start
+            period_end = subscription.current_period_end
+            period = int((period_end - period_start).total_seconds())
+            if period <= 0:  # pragma: no cover - created with a valid period
+                raise ValidationError("Subscription billing period is invalid.")
+            remaining = max(0, int((period_end - now).total_seconds()))
+            old_subtotal = subscription.unit_amount_minor * subscription.quantity
+            new_subtotal = price.unit_amount_minor * quantity
+            old_remaining = prorate_minor(
+                old_subtotal, remaining_seconds=remaining, period_seconds=period
+            )
+            new_remaining = prorate_minor(
+                new_subtotal, remaining_seconds=remaining, period_seconds=period
+            )
+
+        charge_subtotal = max(0, new_remaining - old_remaining)
+        forfeited = max(0, old_remaining - new_remaining)
+
+        charge = compute_amounts(
+            self._session, subscription, subtotal_minor=charge_subtotal
+        )
+        # Model the invoice this commit will create: a once-only discount
+        # consumed by it must not be granted again on the next renewal.
+        prior_now = has_prior_invoice(self._session, subscription.id)
+        prior_after_change = prior_now or charge_subtotal > 0
+
+        if trialing:
+            assert trial_end is not None
+            next_start = trial_end
+        else:
+            next_start = period_end
+        next_end = add_interval(next_start, plan.interval_unit, plan.interval_count)
+        next_due = next_start + timedelta(days=get_settings().invoice_due_days)
+        new_subtotal = price.unit_amount_minor * quantity
+        next_amounts = compute_amounts(
+            self._session,
+            subscription,
+            subtotal_minor=new_subtotal,
+            prior_invoice=prior_after_change,
+        )
+
+        return PlanChangePreviewOut(
+            subscription_id=subscription.id,
+            currency=subscription.currency,
+            effective="immediate",
+            current_plan_id=subscription.plan_id,
+            current_price_id=subscription.price_id,
+            current_unit_amount_minor=subscription.unit_amount_minor,
+            current_quantity=subscription.quantity,
+            new_plan_id=plan.id,
+            new_price_id=price.id,
+            new_unit_amount_minor=price.unit_amount_minor,
+            new_quantity=quantity,
+            period_start=period_start,
+            period_end=period_end,
+            remaining_seconds=remaining,
+            period_seconds=period,
+            old_remaining_value_minor=old_remaining,
+            new_remaining_value_minor=new_remaining,
+            charge_today=MoneyBreakdown(
+                subtotal_minor=charge.subtotal_minor,
+                discount_minor=charge.discount_minor,
+                tax_minor=charge.tax_minor,
+                total_minor=charge.total_minor,
+            ),
+            credit_forfeited_minor=forfeited,
+            next_invoice=NextInvoicePreview(
+                period_start=next_start,
+                period_end=next_end,
+                due_date=next_due,
+                subtotal_minor=next_amounts.subtotal_minor,
+                discount_minor=next_amounts.discount_minor,
+                tax_minor=next_amounts.tax_minor,
+                total_minor=next_amounts.total_minor,
+            ),
+        )
+
+    def preview_plan_change(
+        self,
+        subscription_id: uuid.UUID,
+        *,
+        actor: User,
+        plan_id: uuid.UUID,
+        price_id: uuid.UUID | None,
+        quantity: int | None,
+    ) -> PlanChangePreviewOut:
+        subscription = self.get_subscription(subscription_id, actor=actor)
+        plan, price, new_quantity = self._resolve_change_target(
+            subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
+        )
+        return self._build_preview(
+            subscription, plan=plan, price=price, quantity=new_quantity,
+            now=datetime.now(UTC),
+        )
+
+    def change_plan(
+        self,
+        subscription_id: uuid.UUID,
+        *,
+        actor: User,
+        plan_id: uuid.UUID,
+        price_id: uuid.UUID | None,
+        quantity: int | None,
+    ) -> tuple[Subscription, Invoice | None, PlanChangePreviewOut]:
+        """Apply a plan change now and invoice the positive difference."""
+        if actor.role == UserRole.customer:
+            raise PermissionDeniedError("Customers cannot change plans yet.")
+        subscription = self.get_subscription(subscription_id, actor=actor)
+        plan, price, new_quantity = self._resolve_change_target(
+            subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
+        )
+        now = datetime.now(UTC)
+        preview = self._build_preview(
+            subscription, plan=plan, price=price, quantity=new_quantity, now=now
+        )
+        old_plan = self.catalog.get_plan(subscription.plan_id)
+        invoice = None
+        if preview.charge_today.subtotal_minor > 0:
+            old_name = old_plan.name if old_plan is not None else "current plan"
+            invoice = issue_proration_invoice(
+                self._session,
+                subscription,
+                charge_subtotal_minor=preview.charge_today.subtotal_minor,
+                period_start=now,
+                period_end=preview.period_end,
+                now=now,
+                description=(
+                    f"Prorated plan change: {old_name} -> {plan.name} "
+                    f"({preview.remaining_seconds // 3600}h remaining)"
+                ),
+            )
+        subscription.plan_id = plan.id
+        subscription.price_id = price.id
+        subscription.unit_amount_minor = price.unit_amount_minor
+        subscription.quantity = new_quantity
+        return subscription, invoice, preview
 
     def activate_trial_end(self, subscription_id: uuid.UUID) -> Subscription:
         """Trial finished: move to active (used by the Phase 4 worker)."""

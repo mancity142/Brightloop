@@ -33,7 +33,7 @@ export interface Plan {
   product_id: string;
   name: string;
   description: string | null;
-  status: "draft" | "active" | "retired";
+  status: "draft" | "active" | "archived";
   interval_unit: "day" | "week" | "month" | "year";
   interval_count: number;
   trial_days: number;
@@ -124,6 +124,58 @@ export interface Invoice {
   issued_at: string;
   due_date: string;
   paid_at: string | null;
+}
+
+export interface MoneyBreakdown {
+  subtotal_minor: number;
+  discount_minor: number;
+  tax_minor: number;
+  total_minor: number;
+}
+
+export interface NextInvoicePreview {
+  period_start: string;
+  period_end: string;
+  due_date: string;
+  subtotal_minor: number;
+  discount_minor: number;
+  tax_minor: number;
+  total_minor: number;
+}
+
+export interface PlanChangePreview {
+  subscription_id: string;
+  currency: string;
+  effective: string;
+  current_plan_id: string;
+  current_price_id: string;
+  current_unit_amount_minor: number;
+  current_quantity: number;
+  new_plan_id: string;
+  new_price_id: string;
+  new_unit_amount_minor: number;
+  new_quantity: number;
+  period_start: string;
+  period_end: string;
+  remaining_seconds: number;
+  period_seconds: number;
+  old_remaining_value_minor: number;
+  new_remaining_value_minor: number;
+  charge_today: MoneyBreakdown;
+  credit_forfeited_minor: number;
+  next_invoice: NextInvoicePreview;
+}
+
+export interface PlanChangeRequest {
+  plan_id: string;
+  price_id?: string;
+  quantity?: number;
+}
+
+export interface PlanChangeResult {
+  subscription: Subscription;
+  invoice: Invoice | null;
+  preview: PlanChangePreview;
 }
 
 export interface Payment {

@@ -1945,3 +1945,44 @@ plan actions; Oracle deployment remains the weekend user-gated item.
 **Known issues / notes**
 - Only latin subsets are bundled. Any future non-latin locale would
   need its subset added (one import line per subset).
+---
+
+## Phase 44 - plan changes with proration preview (2026-11-18)
+
+**Status**: Done.
+
+**Done**
+- Plan change backend: `POST /subscriptions/{id}/plan-change/preview`
+  and `POST /subscriptions/{id}/plan-change` (staff-only this phase).
+- New `app/core/proration.py`: integer-only, half-up, bounded
+  pro-rating by exact seconds.
+- Billing engine refactor: `compute_amounts` + `write_invoice` are now
+  the single money path for real invoices, proration invoices and
+  previews (discount `once`-rule and tax included).
+- Policy (DECISIONS-051): changes are immediate; only the positive
+  difference is invoiced; unused time is never refunded and the
+  forfeited amount is surfaced in the preview.
+- Trialing swap = no charge; the first post-trial invoice is the new
+  plan's full price (preview asserts this).
+- Admin UI: Change plan panel with plan/qty pickers, Preview change
+  (charge today + next invoice + forfeiture warning), Confirm change,
+  toast confirmation; reuses StatCard/formatMoney styling.
+- 12 new backend tests + 5 proration unit tests; new E2E test.
+
+**Verification (measured)**
+- pytest 261 passed, coverage 93.77%; ruff/mypy clean (79 files).
+- vitest 14/14; E2E 18/18 (50.4s).
+- Staging images rebuilt; both routes live (401 unauthenticated,
+  404 for a bogus sibling route). No schema migration needed.
+
+**Next**: Phase 45 - customer self-service plan actions on the portal
+(reusing preview/commit with owner-scoped permissions), then
+Customer 360/outbox before the weekend deployment.
+
+**Known issues / notes**
+- Policy is immediate-change with no credits/refunds; downgrades
+  forfeit unused time (stated in the UI before confirming). Pending
+  changes at renewal and credit balances are deliberately out of scope.
+- Discount interplay: the proration charge uses the subscription's
+  existing discount and tax rate; a `once` discount consumed by the
+  immediate invoice is correctly not repeated on the next renewal.
