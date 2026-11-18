@@ -437,10 +437,27 @@ class SubscriptionService:
         price_id: uuid.UUID | None,
         quantity: int | None,
     ) -> tuple[Subscription, Invoice | None, PlanChangePreviewOut]:
-        """Apply a plan change now and invoice the positive difference."""
-        if actor.role == UserRole.customer:
-            raise PermissionDeniedError("Customers cannot change plans yet.")
+        """Apply a plan change now and invoice the positive difference.
+
+        Owners may change their own subscription (self-service); staff may
+        change any. Customers must be current: past-due accounts must pay
+        their open invoices first (DECISIONS-052).
+        """
         subscription = self.get_subscription(subscription_id, actor=actor)
+        if actor.role == UserRole.customer:
+            if subscription.status == SubscriptionStatus.past_due:
+                raise ValidationError(
+                    "Pay your open invoices before changing plans.",
+                    details={"field": "status"},
+                )
+            if subscription.status not in (
+                SubscriptionStatus.active,
+                SubscriptionStatus.trialing,
+            ):
+                raise ValidationError(
+                    "This subscription cannot change plan right now.",
+                    details={"field": "status"},
+                )
         plan, price, new_quantity = self._resolve_change_target(
             subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
         )

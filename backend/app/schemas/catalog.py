@@ -32,6 +32,19 @@ class ProductUpdate(BaseModel):
     is_archived: bool | None = None
 
 
+class AvailablePlanOut(BaseModel):
+    """A plan a customer may switch to: active, with a live price."""
+
+    plan_id: uuid.UUID
+    plan_name: str
+    product_name: str
+    interval_unit: IntervalUnit
+    interval_count: int
+    price_id: uuid.UUID
+    currency: str
+    unit_amount_minor: int
+
+
 class PlanOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -1467,3 +1467,38 @@ these endpoints with owner-scoped permission; pending-at-renewal
 changes and credit balances are possible future policies.
 
 ---
+
+## DECISIONS-052 - Phase 45: self-service plan changes and a customer-safe catalog
+
+**Decision**: customers can now change their own subscription's plan
+(and quantity) from the portal, using the Phase 44 endpoints:
+
+- Permission moved from "staff-only route" to
+  "authenticated + service-level rules": owners may preview and commit
+  changes on their OWN subscription only (ownership is enforced by
+  `get_subscription`); staff keep full access.
+- Customers must be current: `past_due` accounts get a 400 asking them
+  to pay open invoices first; `paused`/ended subscriptions are blocked.
+  Read-only previews remain available to everyone who can see the
+  subscription, so a past-due customer can still see the cost.
+- Plan changes are immediate and prorated exactly as in
+  DECISIONS-051 - the customer sees the same preview the admin does,
+  including the "unused time is not refunded" warning before confirming.
+- New customer-safe endpoint `GET /catalog/plans?currency=XXX`
+  (any authenticated user): returns ONLY active plans on non-archived
+  products with a live price in that currency. The staff catalog
+  endpoints stay staff-only, so drafts and archived prices are never
+  exposed. Rationale: the plan picker must not leak unpublished pricing,
+  and a customer cannot be expected to choose from an empty list.
+- The plan-change panel is now a shared component used by both the
+  admin subscriptions page and the customer portal - one implementation,
+  two permission scopes.
+
+**Measured (2026-11-18)**: pytest **264 passed**, coverage **93.78%**
+(gate 92); ruff + mypy clean (79 files); `vite build` clean; vitest
+**14/14**; Playwright E2E **19/19** (new customer self-service upgrade
+test: preview -> confirm -> toast names the invoice -> the invoice is
+visible on the customer's own invoices page). Staging rebuilt:
+`/catalog/plans` returns 401 unauthenticated (live), app 200.
+
+---

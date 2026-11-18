@@ -8,11 +8,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
 from app.models.catalog import Plan, Price, Product
-from app.models.user import UserRole
+from app.models.user import User, UserRole
 from app.schemas.catalog import (
+    AvailablePlanOut,
     PlanCreate,
     PlanOut,
     PlanUpdate,
@@ -28,6 +29,20 @@ router = APIRouter(tags=["catalog"])
 
 _write_admin = Depends(require_roles(UserRole.admin))
 _read_staff = Depends(require_roles(UserRole.admin, UserRole.staff))
+
+
+@router.get("/catalog/plans", response_model=list[AvailablePlanOut])
+def list_available_plans(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(get_current_user)],
+    currency: Annotated[str, Query(min_length=3, max_length=3)] = "INR",
+) -> list[AvailablePlanOut]:
+    """Customer-safe catalog: active plans with a live price in a currency.
+
+    Used by self-service plan changes so any authenticated user can see
+    what they may switch to, without exposing drafts or archived prices.
+    """
+    return CatalogService(session).list_available_plans(currency=currency)
 
 
 @router.post("/products", status_code=status.HTTP_201_CREATED, response_model=ProductOut)

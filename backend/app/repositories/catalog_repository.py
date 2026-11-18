@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models.catalog import Plan, Price, Product, TaxRate
+from app.models.catalog import Plan, PlanStatus, Price, Product, TaxRate
 
 
 class CatalogRepository:
@@ -78,6 +78,24 @@ class CatalogRepository:
                 select(Price).where(Price.plan_id == plan_id).order_by(Price.created_at)
             )
         )
+
+    def list_available_plans(
+        self, currency: str
+    ) -> list[tuple[Plan, Product, Price]]:
+        """Active plans with a live price in ``currency`` (customer-safe)."""
+        rows = self._session.execute(
+            select(Plan, Product, Price)
+            .join(Product, Product.id == Plan.product_id)
+            .join(Price, Price.plan_id == Plan.id)
+            .where(
+                Plan.status == PlanStatus.active,
+                Product.is_archived.is_(False),
+                Price.currency == currency,
+                Price.is_archived.is_(False),
+            )
+            .order_by(Product.name, Plan.name)
+        ).all()
+        return [(row[0], row[1], row[2]) for row in rows]
 
     # -- Taxes ------------------------------------------------------------
 

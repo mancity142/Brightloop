@@ -107,6 +107,17 @@ export interface Subscription {
   canceled_at: string | null;
 }
 
+export interface AvailablePlan {
+  plan_id: string;
+  plan_name: string;
+  product_name: string;
+  interval_unit: "day" | "week" | "month" | "year";
+  interval_count: number;
+  price_id: string;
+  currency: string;
+  unit_amount_minor: number;
+}
+
 export interface Invoice {
   id: string;
   number: string;

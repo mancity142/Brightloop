@@ -8,11 +8,35 @@ from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.money import is_valid_currency
 from app.models.catalog import IntervalUnit, Plan, PlanStatus, Price, Product, TaxRate
 from app.repositories.catalog_repository import CatalogRepository
+from app.schemas.catalog import AvailablePlanOut
 
 
 class CatalogService:
     def __init__(self, session) -> None:
         self._repo = CatalogRepository(session)
+
+    def list_available_plans(self, *, currency: str) -> list[AvailablePlanOut]:
+        """Plans a customer can switch to: active plans with a live price
+        in ``currency``. Drafts, archived plans and archived prices never
+        appear - customers see only what is purchasable."""
+        code = currency.upper()
+        if not is_valid_currency(code):
+            raise ValidationError(
+                "Unsupported currency.", details={"field": "currency"}
+            )
+        return [
+            AvailablePlanOut(
+                plan_id=plan.id,
+                plan_name=plan.name,
+                product_name=product.name,
+                interval_unit=plan.interval_unit,
+                interval_count=plan.interval_count,
+                price_id=price.id,
+                currency=price.currency,
+                unit_amount_minor=price.unit_amount_minor,
+            )
+            for plan, product, price in self._repo.list_available_plans(code)
+        ]
 
     # -- Products ---------------------------------------------------------
 

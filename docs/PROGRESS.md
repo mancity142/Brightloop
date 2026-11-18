@@ -1986,3 +1986,37 @@ Customer 360/outbox before the weekend deployment.
 - Discount interplay: the proration charge uses the subscription's
   existing discount and tax rate; a `once` discount consumed by the
   immediate invoice is correctly not repeated on the next renewal.
+---
+
+## Phase 45 - customer self-service plan changes (2026-11-18)
+
+**Status**: Done.
+
+**Done**
+- Customers can preview and apply plan/quantity changes on their own
+  subscription from the portal (owners only; staff unchanged).
+- Past-due customers are asked to pay open invoices first; previews stay
+  readable. Paused/ended subscriptions cannot change plan.
+- New `GET /catalog/plans?currency=` (authenticated, customer-safe):
+  active plans, non-archived products, live prices only.
+- `PlanChangePanel` extracted as a shared component used by the admin
+  and customer pages (single implementation of the preview/confirm UX).
+- Customer portal: "Change plan" action for active and trialing rows.
+- Tests: 1 customer-safe catalog test + 2 customer permission tests
+  replacing the old staff-only assertion; new E2E customer upgrade test.
+
+**Verification (measured)**
+- pytest 264 passed, coverage 93.78%; ruff/mypy clean (79 files).
+- vitest 14/14; E2E 19/19 (48.6s).
+- Staging backend/frontend rebuilt and serving; `/catalog/plans` is
+  auth-gated (401), plan-change routes live, app 200.
+
+**Next**: Customer 360 (read-only), outbox pattern for email delivery -
+both before the weekend Oracle deployment.
+
+**Known issues / notes**
+- Self-service upgrades create an open invoice the customer pays through
+  the existing checkout flow; with no gateway keys this is still the
+  mock gateway on staging.
+- Customers can change quantity too, which is prorated; that is
+  deliberate but could be feature-flagged later if sales wants control.

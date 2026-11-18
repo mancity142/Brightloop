@@ -2,6 +2,7 @@
 
 import { api } from "./client";
 import type {
+  AvailablePlan,
   BankStatement,
   CheckoutResponse,
   Discount,
@@ -40,6 +41,9 @@ export const catalogApi = {
   listPlans: (productId: string) => api.get<Plan[]>(`/products/${productId}/plans`),
   listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
   listTaxes: () => api.get<TaxRate[]>("/taxes"),
+  /** Customer-safe: active plans with a live price in one currency. */
+  availablePlans: (currency: string) =>
+    api.getWithQuery<AvailablePlan[]>("/catalog/plans", { currency }),
 };
 
 export const discountsApi = {

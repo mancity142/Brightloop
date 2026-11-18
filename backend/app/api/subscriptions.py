@@ -89,7 +89,7 @@ def preview_plan_change(
     subscription_id: uuid.UUID,
     payload: PlanChangeRequest,
     session: Annotated[Session, Depends(get_db)],
-    actor: Annotated[User, _write_staff],
+    actor: Annotated[User, Depends(get_current_user)],
 ) -> PlanChangePreviewOut:
     """What a plan change would charge today, and the next invoice."""
     return SubscriptionService(session).preview_plan_change(
@@ -106,10 +106,11 @@ def change_plan(
     subscription_id: uuid.UUID,
     payload: PlanChangeRequest,
     session: Annotated[Session, Depends(get_db)],
-    actor: Annotated[User, _write_staff],
+    actor: Annotated[User, Depends(get_current_user)],
 ) -> PlanChangeOut:
     """Apply a plan change immediately; invoice only the positive
-    prorated difference (unused time is never refunded, DECISIONS-051)."""
+    prorated difference (unused time is never refunded, DECISIONS-051).
+    Customers may change their own subscription (self-service)."""
     subscription, invoice, preview = SubscriptionService(session).change_plan(
         subscription_id,
         actor=actor,

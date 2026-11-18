@@ -18,7 +18,7 @@ from app.core.db import get_session_factory
 from app.core.money import round_half_up
 from app.core.security import hash_password
 from app.models.catalog import Price
-from app.models.subscriptions import Subscription
+from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.billing_engine import run_billing_cycle
 
@@ -136,6 +136,18 @@ def _run_cycle() -> None:
     session = factory()
     try:
         run_billing_cycle(session)
+        session.commit()
+    finally:
+        session.close()
+
+
+def _set_status(subscription_id: str, status: SubscriptionStatus) -> None:
+    factory = get_session_factory()
+    session = factory()
+    try:
+        sub = session.get(Subscription, UUID(subscription_id))
+        assert sub is not None
+        sub.status = status
         session.commit()
     finally:
         session.close()
@@ -323,14 +335,111 @@ def test_trial_change_charges_nothing_and_next_invoice_is_full_price(
 # --------------------------------------------------------------------------- #
 
 
-def test_customer_cannot_preview_or_change_plan(client: TestClient) -> None:
+def test_available_plans_is_customer_safe(client: TestClient) -> None:
+    setup = _setup(client)
+
+    # Hidden things: a draft plan and a plan on an archived product.
+    product = client.post("/api/v1/products", json={"name": "Hidden product"}).json()
+    draft = client.post(
+        f"/api/v1/products/{product['id']}/plans",
+        json={"name": "Draft plan", "interval_unit": "month", "interval_count": 1},
+    ).json()
+    client.post(
+        f"/api/v1/plans/{draft['id']}/prices",
+        json={"currency": "INR", "unit_amount_minor": 500_00},
+    )
+    archived_product = client.post(
+        "/api/v1/products", json={"name": "Archived product"}
+    ).json()
+    archived_plan = client.post(
+        f"/api/v1/products/{archived_product['id']}/plans",
+        json={"name": "Archived plan", "interval_unit": "month", "interval_count": 1},
+    ).json()
+    client.patch(f"/api/v1/plans/{archived_plan['id']}", json={"status": "active"})
+    client.post(
+        f"/api/v1/plans/{archived_plan['id']}/prices",
+        json={"currency": "INR", "unit_amount_minor": 700_00},
+    )
+    client.patch(
+        f"/api/v1/products/{archived_product['id']}", json={"is_archived": True}
+    )
+
+    _login(client, CUSTOMER)
+    resp = client.get("/api/v1/catalog/plans", params={"currency": "INR"})
+    assert resp.status_code == 200, resp.text
+    plans = resp.json()
+    names = {plan["plan_name"] for plan in plans}
+    assert {"Pro", "Max"} <= names
+    assert "Draft plan" not in names
+    assert "Archived plan" not in names
+    assert all(plan["currency"] == "INR" for plan in plans)
+    ids = {plan["plan_id"] for plan in plans}
+    assert setup["plans"]["Pro"]["plan_id"] in ids
+
+    # No USD prices exist in this test database.
+    assert client.get("/api/v1/catalog/plans", params={"currency": "USD"}).json() == []
+
+    client.post("/api/v1/auth/logout")
+    assert client.get("/api/v1/catalog/plans").status_code == 401
+
+
+def test_customer_can_preview_and_change_own_plan(client: TestClient) -> None:
     setup = _setup(client)
     sub = _subscribe(client, setup, "Pro")
+    _shift_period(sub["id"], start_days=-20, end_days=10)
     _login(client, CUSTOMER)
+    url = f"/api/v1/subscriptions/{sub['id']}/plan-change"
+
+    preview = client.post(f"{url}/preview", json=_change_body(setup, "Max"))
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["charge_today"]["total_minor"] > 0
+
+    commit = client.post(url, json=_change_body(setup, "Max"))
+    assert commit.status_code == 200, commit.text
+    body = commit.json()
+    assert body["subscription"]["plan_id"] == setup["plans"]["Max"]["plan_id"]
+    assert body["invoice"] is not None
+    assert body["invoice"]["total_minor"] == body["preview"]["charge_today"]["total_minor"]
+
+
+def test_customer_cannot_change_another_customers_plan(client: TestClient) -> None:
+    setup = _setup(client)
+    sub = _subscribe(client, setup, "Pro")
+    created = client.post(
+        "/api/v1/admin/users",
+        json={"email": "other@example.com", "password": PASSWORD,
+              "full_name": "Other", "role": "customer"},
+    )
+    assert created.status_code == 201
+    _login(client, "other@example.com")
+
     url = f"/api/v1/subscriptions/{sub['id']}/plan-change"
     assert client.post(f"{url}/preview", json=_change_body(setup, "Max")).status_code == 403
     assert client.post(url, json=_change_body(setup, "Max")).status_code == 403
+    _login(client, ADMIN)  # invoice list is customer-scoped; check as admin
     assert len(_invoices(client, sub["id"])) == 1
+
+
+def test_customer_change_blocked_when_past_due_but_staff_unaffected(
+    client: TestClient,
+) -> None:
+    setup = _setup(client)
+    sub = _subscribe(client, setup, "Pro")
+    _set_status(sub["id"], SubscriptionStatus.past_due)
+    url = f"/api/v1/subscriptions/{sub['id']}/plan-change"
+
+    _login(client, CUSTOMER)
+    # Read-only preview stays available so the customer can see the cost.
+    assert client.post(f"{url}/preview", json=_change_body(setup, "Max")).status_code == 200
+    blocked = client.post(url, json=_change_body(setup, "Max"))
+    assert blocked.status_code == 400
+    assert "Pay your open invoices" in blocked.text
+    assert len(_invoices(client, sub["id"])) == 1
+
+    _login(client, ADMIN)
+    allowed = client.post(url, json=_change_body(setup, "Max"))
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["subscription"]["plan_id"] == setup["plans"]["Max"]["plan_id"]
 
 
 def test_change_to_same_plan_is_a_conflict(client: TestClient) -> None:

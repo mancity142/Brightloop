@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { subscriptionsApi } from "../../api/endpoints";
 import type { Subscription } from "../../api/types";
+import { PlanChangePanel } from "../../components/PlanChangePanel";
 import {
   EmptyState,
   ErrorNote,
@@ -15,6 +16,7 @@ import { formatDate, formatMoney } from "../../lib/format";
 export function CustomerSubscriptions() {
   const [subs, setSubs] = useState<Subscription[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [changing, setChanging] = useState<Subscription | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -83,9 +85,14 @@ export function CustomerSubscriptions() {
               </td>
               <td>
                 {sub.status === "active" && (
-                  <button type="button" onClick={() => act(sub, "cancel")}>
-                    Cancel
-                  </button>
+                  <>
+                    <button type="button" onClick={() => setChanging(sub)}>
+                      Change plan
+                    </button>
+                    <button type="button" onClick={() => act(sub, "cancel")}>
+                      Cancel
+                    </button>
+                  </>
                 )}
                 {sub.status === "paused" && (
                   <button type="button" onClick={() => act(sub, "cancel")}>
@@ -93,7 +100,14 @@ export function CustomerSubscriptions() {
                   </button>
                 )}
                 {sub.status === "trialing" && (
-                  <span className="muted">Trial ends {formatDate(sub.trial_ends_at)}</span>
+                  <>
+                    <button type="button" onClick={() => setChanging(sub)}>
+                      Change plan
+                    </button>
+                    <span className="muted">
+                      Trial ends {formatDate(sub.trial_ends_at)}
+                    </span>
+                  </>
                 )}
               </td>
             </tr>
@@ -110,6 +124,14 @@ export function CustomerSubscriptions() {
           )}
         </tbody>
       </table>
+
+      {changing !== null && (
+        <PlanChangePanel
+          subscription={changing}
+          onClose={() => setChanging(null)}
+          onChanged={reload}
+        />
+      )}
     </Section>
   );
 }

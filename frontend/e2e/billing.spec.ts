@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 
 import {
   ADMIN_EMAIL,
+  API,
   apiLogin,
   completeMockPayment,
   createCustomer,
@@ -19,6 +20,8 @@ let manualInvoiceTotal: number;
 let refundInvoiceNumber: string;
 let refundInvoiceTotal: number;
 let subscriptionId: string;
+let planChangeSubId: string;
+let upgradePlanId: string;
 
 test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   tag = runId();
@@ -29,6 +32,7 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   const first = await createSubscription(request, customerId, catalog);
   const second = await createSubscription(request, customerId, catalog);
   const third = await createSubscription(request, customerId, catalog);
+  const fourth = await createSubscription(request, customerId, catalog);
   subscriptionId = first.subscription_id;
   invoiceNumber = first.invoice_number;
   invoiceTotal = first.invoice_total;
@@ -36,6 +40,26 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   manualInvoiceTotal = second.invoice_total;
   refundInvoiceNumber = third.invoice_number;
   refundInvoiceTotal = third.invoice_total;
+  planChangeSubId = fourth.subscription_id;
+
+  // A pricier plan for the self-service upgrade test.
+  const upgradeProduct = (await (
+    await request.post(`${API}/products`, {
+      data: { name: `E2E Upgrade Suite ${tag}` },
+    })
+  ).json()) as { id: string };
+  const upgradePlan = (await (
+    await request.post(`${API}/products/${upgradeProduct.id}/plans`, {
+      data: { name: `E2E Scale ${tag}`, interval_unit: "month", interval_count: 1 },
+    })
+  ).json()) as { id: string };
+  await request.patch(`${API}/plans/${upgradePlan.id}`, {
+    data: { status: "active" },
+  });
+  await request.post(`${API}/plans/${upgradePlan.id}/prices`, {
+    data: { currency: "INR", unit_amount_minor: 149_900 },
+  });
+  upgradePlanId = upgradePlan.id;
 });
 
 test("customer pays an open invoice through mock checkout + webhook", async ({
@@ -80,6 +104,38 @@ test("admin pauses and resumes a subscription", async ({ page }) => {
   await expect(row.getByText("Paused", { exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Resume" }).click();
   await expect(row.getByText("Active", { exact: true })).toBeVisible();
+});
+
+test("customer upgrades their plan from the portal", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(customerEmail);
+  await page.getByLabel("Password").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("link", { name: "My subscriptions" }).click();
+
+  const row = page.locator("tr", {
+    has: page.getByText(planChangeSubId.slice(0, 8)),
+  });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Change plan" }).click();
+
+  await page.locator("#change-plan-select").selectOption(upgradePlanId);
+  await page.getByRole("button", { name: "Preview change" }).click();
+  await expect(page.getByText("Charge today")).toBeVisible();
+  await expect(page.getByText("Next invoice")).toBeVisible();
+
+  await page.getByRole("button", { name: "Confirm change" }).click();
+  const toast = page.getByText(/Plan changed\. Invoice INV-/);
+  await expect(toast).toBeVisible();
+  const invoiceNumber = (await toast.textContent())?.match(/INV-\d+/)?.[0];
+  expect(invoiceNumber, "toast should name the proration invoice").toBeTruthy();
+  await expect(row.getByText(/1,499\.00/)).toBeVisible();
+
+  // The proration invoice is the customer's own open invoice.
+  await page.getByRole("link", { name: "My invoices" }).click();
+  await expect(
+    page.locator("tr", { has: page.getByText(invoiceNumber as string) }),
+  ).toBeVisible();
 });
 
 test("staff records a manual payment from the admin invoices page", async ({
