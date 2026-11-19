@@ -2147,7 +2147,11 @@ then real gateway checkout/webhooks once test keys are in `infra/.env`.
   cycles -> exactly 1 renewal invoice; DB snapshot -> 0 duplicate
   customer+plan pairs.
 - pytest **282 passed**, coverage **94.07%** (gate 92); ruff/mypy clean
-  (83 files).
+  (83 files); frontend unchanged (vitest 14/14, `tsc --noEmit` clean).
+- Staging: backend and worker images rebuilt, migration `0014` applied on
+  startup (`alembic_version = 0014_subscription_overlap`,
+  `uq_subscriptions_customer_plan_live` present), worker scheduled
+  normally, `https://localhost` returns 200.
 
 **Next**: apply migration `0014` to staging (rebuild backend and worker);
 weekend Oracle Cloud deployment; real gateway checkout/webhooks.
