@@ -24,12 +24,12 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
 ## Explicit non-goals (never claimed, not built)
 
 - **No real money movement.** No gateway is wired to a production
-  account. Razorpay is integrated against the Payment Links API shape
-  and its webhook signatures are verified with the real HMAC contract,
-  but the adapter has only been exercised without live API keys. The
-  mock gateway is the checkout used in demos and tests. Stripe is
-  declared unimplemented and surfaced as such in the API
-  (`(stripe: unimplemented)` note on the payment).
+  account. Razorpay and Stripe are both integrated against their Payment
+  Links APIs (DECISIONS-027, DECISIONS-033) and their webhook signatures
+  are verified with the real HMAC contracts, but neither adapter has been
+  exercised with live API keys. The mock gateway is the checkout used in
+  demos and tests. No card data ever reaches this application: checkout
+  happens on the gateway's hosted page.
 - **No gateway-side refunds.** Refunds are staff-recorded credit notes
   with FIFO allocation against payments (DECISIONS-028). The platform
   never calls a gateway to reverse a charge; "refund" here means the

@@ -2234,3 +2234,54 @@ when test keys arrive.
 - The consistency review covered subscription, billing, payment, dunning
   and invoice rules. It is a code-and-probe review, not an independent
   third-party audit.
+---
+
+## Phase 50 - Service adoption policy: rent transport, never the ledger (2026-11-19)
+
+**Status**: Done (documentation and policy; no runtime change).
+
+**Done**
+- Added `docs/INTEGRATIONS.md`: a service adoption register covering
+  payments, email, storage, tax, identity, observability, edge/CDN,
+  queues, BI and customer-facing embeds, with an explicit verdict per
+  candidate and the trigger that would change it.
+- Added DECISIONS-057: a service may be adopted only as transport or
+  distribution beneath our system of record. Four hard lines: no vendor
+  owns the ledger; nothing external in the renewal path; no client-side
+  third-party code; personal data leaving the host is minimized,
+  documented and erasable.
+- Recorded the concrete consequences: Razorpay/Stripe stay payment rails
+  (adapters already built, awaiting test keys); S3-compatible encrypted
+  off-site backups are the highest-value next adoption; a transactional
+  email provider and ACME wait for the domain; tax SaaS, SSO, Cloudflare,
+  Metabase and a queue broker are deferred behind interfaces/triggers;
+  merchant-of-record, hosted auth cores, hosted databases and
+  client-side embeds are rejected.
+- Corrected two stale documents: `SCOPE_AND_LIMITATIONS.md` and
+  `ARCHITECTURE.md` still called Stripe unimplemented. The adapter has
+  been real since DECISIONS-033; docs now match source.
+
+**Verification**
+- Source-checked the claim before documenting it: `StripeGateway.create_intent`
+  creates a Payment Link and `verify_stripe_signature` / `parse_stripe_webhook`
+  are wired in `app/api/webhooks.py`.
+- Documentation-only change: no Python, migration, frontend or compose
+  file touched. The suite is unchanged at **287 passed**, coverage
+  **94.04%** (gate 92), ruff/mypy clean (83 files). No container was
+  rebuilt and staging was not disturbed.
+
+**Next**: adopt encrypted off-site backups (S3-compatible, client-side
+encryption, one restore drill); wire Razorpay/Stripe test keys when they
+arrive; add the SMTP provider, ACME and uptime ping once the Oracle host
+has a domain.
+
+**Known issues / notes**
+- This is a policy and assessment, not an exercised integration: no
+  vendor account, key or DPA exists yet. A row saying "Adopt" is an
+  approval, not a claim that the service is configured.
+- Adopting any personal-data processor requires a subprocessor entry and
+  an erasure/exit answer; the register states this but no register of
+  subprocessors is maintained yet.
+- Open operator questions: billing jurisdictions (decides tax SaaS), a
+  real SSO requirement (decides WorkOS), and the object-storage vendor
+  (S3 vs R2 vs B2).

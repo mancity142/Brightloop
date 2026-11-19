@@ -97,7 +97,9 @@ Rules the layers enforce:
   Webhooks authenticate with HMAC-SHA256 over the raw body in
   `X-Razorpay-Signature` and are normalized to the app's
   `(ref, amount, status)` contract before the core touches them.
-- `stripe` - explicitly "not implemented in this build".
+- `stripe` - real Payment Links adapter with `Stripe-Signature`
+  verification (`t=<ts>,v1=<hex>`, 300 s tolerance), same contract as
+  Razorpay; no live keys exercised yet (DECISIONS-033).
 
 Webhook routes (`/webhooks/{gateway}`) carry **no session auth**: the
 signature is the authenticator, verified over the raw body bytes.

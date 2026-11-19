@@ -1711,3 +1711,67 @@ due-date conflict is pinned by a regression test. pytest **287 passed**
 
 ---
 
+## DECISIONS-057 - Service adoption: rent transport, never the ledger
+
+**Decision**: third-party services may be adopted only as transport or
+distribution beneath our own system of record. The full register lives in
+`docs/INTEGRATIONS.md`; the policy is four hard lines:
+
+1. **No vendor owns the ledger.** Subscriptions, invoices, payments,
+   refunds, credit notes and tax amounts stay in our PostgreSQL. A vendor
+   may move money or carry a message; it may never be the source of truth
+   for a recorded amount or state. This rejects merchant-of-record
+   platforms (Paddle, Lemon Squeezy) and hosted subscription engines
+   (Stripe Billing, Chargebee, Recurly) as substitutes for the product.
+2. **Nothing external sits in the renewal path.** The billing cycle and
+   dunning ladder must complete with every vendor offline. Checkout-link
+   creation, email and tax lookup are side effects retried from our own
+   rows (outbox, invoice, stored rate).
+3. **No client-side third-party code.** No CDN scripts, fonts, support
+   widgets, analytics or session replay in the SPA (DECISIONS-050). This
+   rejects Intercom/Zendesk widgets and GA4/Hotjar.
+4. **Personal data leaving the host is minimized and accountable.**
+   Documented subprocessor, DPA where applicable, smallest payload, and an
+   erasure/exit answer. Secrets remain in gitignored env.
+
+**Consequences by category**:
+
+- **Keep and use now**: Razorpay and Stripe Payment Links (built, awaiting
+  live test keys), SMTP (provider swap only), self-hosted
+  Prometheus/Grafana/Alertmanager.
+- **Adopt at the next trigger**: S3-compatible encrypted off-site backups
+  (now - fixes the second-directory-on-the-same-host gap), a transactional
+  email provider once a domain exists (SPF/DKIM/DMARC), ACME certificates,
+  an uptime ping, and a self-hosted error tracker (GlitchTip) later.
+- **Defer behind a boundary**: tax SaaS (only after a `TaxProvider` exists;
+  the current basis-point rate table is authoritative for one
+  jurisdiction), SSO/OIDC (only for a real enterprise requirement, mapped
+  to local users, RBAC stays local), Cloudflare/WAF (requires the trusted
+  proxy logic to change), Metabase (read-only role), a queue broker
+  (single worker + `SKIP LOCKED` is sufficient), hosted feature flags.
+- **Rejected**: hosted auth cores (Auth0/Clerk/Firebase/Supabase),
+  hosted databases (Supabase/Firebase/PlanetScale), client-side embeds,
+  and any vendor that would become the billing engine.
+
+**Also corrected**: `SCOPE_AND_LIMITATIONS.md` and `ARCHITECTURE.md` still
+described Stripe as unimplemented; the adapter has been real since
+DECISIONS-033 (Payment Links + `Stripe-Signature` verification). Docs now
+match the code.
+
+**Alternatives considered**: (a) adopt a merchant-of-record to outsource
+tax and compliance - rejected because it hides the ledger and the invoice
+relationship; (b) adopt a hosted auth provider to gain SSO/MFA quickly -
+rejected because it splits identity from RBAC and moves customer PII;
+(c) adopt everything at once - rejected because each vendor adds a
+subprocessor, an outage mode and an exit cost before there is a customer
+that needs it.
+
+**Measured (2026-11-19)**: documentation-only change. No code, migration,
+container or test changed; the suite remains **287 passed**, coverage
+**94.04%** (gate 92), ruff/mypy clean (83 files). The gateway claim was
+verified in source (`StripeGateway` creates Payment Links and
+`verify_stripe_signature` is wired in `app/api/webhooks.py`), not taken
+from the old docs.
+
+---
+
