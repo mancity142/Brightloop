@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from sqlalchemy import func, select
@@ -44,6 +44,7 @@ from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
+from app.services.billing_engine import has_other_overdue_invoice
 from app.services.gateways import MANUAL_GATEWAY, get_gateway
 
 logger = structlog.get_logger(__name__)
@@ -313,7 +314,16 @@ class PaymentService:
             invoice.status == InvoiceStatus.paid
             and subscription is not None
             and subscription.status == SubscriptionStatus.past_due
+            and not has_other_overdue_invoice(
+                self._session,
+                subscription_id=subscription.id,
+                exclude_invoice_id=invoice.id,
+            )
         ):
+            # Only clear past_due when this payment settles the LAST overdue
+            # invoice. Paying one of two overdue invoices leaves the account
+            # delinquent; flipping active would briefly re-open self-service
+            # plan changes and then flip back on the next cycle (Phase 49).
             assert_subscription_transition(
                 subscription.status, SubscriptionStatus.active
             )
@@ -446,10 +456,15 @@ class PaymentService:
 
         total_refunded = already_refunded + amount_minor
         if total_refunded >= invoice.total_minor:
-            # Whole invoice refunded: the money is back with the customer.
+            # Whole invoice refunded: the money is back with the customer
+            # and the debt is restored. Give the reopened invoice a FRESH
+            # due date: keeping the original one (often long past) would
+            # make the next cycle mark past_due and the same dunning tick
+            # could suspend the customer (Phase 49).
             invoice.status = InvoiceStatus.open
             invoice.paid_at = None
             invoice.amount_paid_minor = 0
+            invoice.due_date = now + timedelta(days=get_settings().invoice_due_days)
         self._session.flush()
         logger.info(
             "refund_recorded",

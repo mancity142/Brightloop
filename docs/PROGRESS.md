@@ -2165,3 +2165,72 @@ weekend Oracle Cloud deployment; real gateway checkout/webhooks.
   status remains the source of truth for access.
 - Email delivery stays at-least-once (DECISIONS-054); billing mutations
   are exactly-once per invoice via the row locks above.
+---
+
+## Phase 49 - Cross-rule consistency review: overlap on plan change, past_due, void, suspension (2026-11-19)
+
+**Status**: Done.
+
+**Done**
+- Reviewed the platform for rules that contradict each other, not just
+  isolated bugs. Probed each suspicion against the live API, then fixed
+  the four confirmed conflicts:
+- **Plan change into an already-held plan returned 500.** Stacking
+  different plans is legal, so a customer could hold A and B and then
+  change A -> B; the create-path guard did not run, and the partial
+  unique index raised an unhandled `IntegrityError` at commit. The plan
+  change now pre-checks and returns the same 409 as creation, and flushes
+  inside the service so the residual concurrent-change race also becomes
+  a 409 instead of a 500.
+- **Paying one of two overdue invoices cleared `past_due`.** The payment
+  path reactivated on any fully paid invoice, so the subscription flipped
+  `active` for one cycle (re-opening self-service plan changes) and then
+  flipped back. `past_due` is now account-level: reactivation requires no
+  other overdue open invoice.
+- **Voiding the only overdue invoice left a permanent dead end.** The
+  subscription stayed `past_due` with zero open invoices; no payment could
+  arrive and no transition could clear it. Voiding the last overdue
+  invoice now restores `active`.
+- **The suspension email promised reactivation that cannot happen.**
+  Suspension sets `expired` (terminal), and settling the invoice does not
+  restore service. The notice now says so and points to starting a new
+  subscription or contacting support.
+- **A full refund reopened the invoice with its original due date.** If
+  the invoice had been paid weeks earlier, the restored debt was already
+  overdue: the next cycle marked the subscription `past_due`, and the same
+  dunning run could walk the entire ladder and suspend a customer who had
+  just been refunded. Reopening now sets a fresh due date
+  (`now + INVOICE_DUE_DAYS`).
+- 5 new regression tests; the dunning test now asserts the suspension
+  notice makes no reactivation promise. Operations runbook updated
+  (`past_due` is account-level, void semantics, terminal suspension,
+  refund due-date reset).
+
+**Verification (measured)**
+- Live API probes, before -> after: plan change into a held plan
+  **500 -> 409** (message: "already has a live subscription on that
+  plan"); voiding the only overdue invoice **past_due -> active**; paying
+  one of two overdue invoices **active -> past_due**, and still
+  `past_due` after the next billing cycle. The refund conflict is pinned
+  by a regression test (fresh due date; the next cycle leaves the
+  subscription `active`).
+- pytest **287 passed** (5 new), coverage **94.04%** (gate 92);
+  ruff/mypy clean (83 files); frontend unchanged.
+- Staging: backend and worker images rebuilt with the Phase 49 code (no
+  migration), backend healthy, worker scheduled normally, `https://localhost`
+  returns 200, `alembic_version` remains `0014_subscription_overlap`.
+
+**Next**: weekend Oracle Cloud deployment; real gateway checkout/webhooks
+when test keys arrive.
+
+**Known issues / notes**
+- Quantity has two intentional paths: `POST /plan-change` prorates
+  immediately (customer-facing), while staff `PATCH /subscriptions/{id}`
+  keeps next-renewal semantics (DECISIONS-016/051/052). Documented, not a
+  defect.
+- Suspension remains terminal by policy. Automatic reactivation after
+  payment would need a non-terminal `suspended` state (or equivalent) and
+  is deliberately out of scope.
+- The consistency review covered subscription, billing, payment, dunning
+  and invoice rules. It is a code-and-probe review, not an independent
+  third-party audit.

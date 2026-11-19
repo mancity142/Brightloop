@@ -73,6 +73,34 @@ def next_invoice_number(session: Session) -> str:
     return f"{INVOICE_PREFIX}-{counter.value:06d}"
 
 
+def has_other_overdue_invoice(
+    session: Session,
+    *,
+    subscription_id: uuid.UUID,
+    exclude_invoice_id: uuid.UUID,
+    now: datetime | None = None,
+) -> bool:
+    """True when the subscription still has another open, overdue invoice.
+
+    ``past_due`` describes the subscription, not one invoice: settling or
+    voiding a single invoice must not clear it while another overdue
+    invoice remains (Phase 49). The caller passes the invoice it just
+    settled/voided so only the *others* are counted.
+    """
+    now = now or datetime.now(UTC)
+    count = session.scalar(
+        select(func.count())
+        .select_from(Invoice)
+        .where(
+            Invoice.subscription_id == subscription_id,
+            Invoice.id != exclude_invoice_id,
+            Invoice.status == InvoiceStatus.open,
+            Invoice.due_date < now,
+        )
+    )
+    return bool(count)
+
+
 def _period_description(plan: Plan) -> str:
     unit = plan.interval_unit.value
     if plan.interval_count == 1:
@@ -390,4 +418,22 @@ class InvoiceService:
             raise ConflictError("Invoices with recorded payments cannot be voided.")
         invoice.status = InvoiceStatus.void
         invoice.voided_at = datetime.now(UTC)
+        # Voiding the invoice that caused past_due must clear the flag once
+        # no other overdue invoice remains; otherwise a waived charge would
+        # leave the subscription permanently past_due with nothing to pay
+        # (Phase 49, found by the consistency review).
+        subscription = self._session.get(Subscription, invoice.subscription_id)
+        if (
+            subscription is not None
+            and subscription.status == SubscriptionStatus.past_due
+            and not has_other_overdue_invoice(
+                self._session,
+                subscription_id=subscription.id,
+                exclude_invoice_id=invoice.id,
+            )
+        ):
+            assert_subscription_transition(
+                subscription.status, SubscriptionStatus.active
+            )
+            subscription.status = SubscriptionStatus.active
         return invoice

@@ -327,6 +327,19 @@ class SubscriptionService:
                 f"Plans in status {plan.status.value!r} cannot be subscribed.",
                 details={"field": "plan_id"},
             )
+        # The one-live-subscription-per-plan invariant also applies to plan
+        # CHANGES: changing A -> B while the customer already holds a live B
+        # would mint the exact duplicate the partial unique index forbids
+        # (and used to surface as a 500). Phase 49.
+        existing = self.subscriptions.get_live_for_customer_plan(
+            customer_id=subscription.customer_id, plan_id=plan.id
+        )
+        if existing is not None and existing.id != subscription.id:
+            raise ConflictError(
+                "This customer already has a live subscription on that plan. "
+                "Change or cancel that subscription first.",
+                details={"existing_subscription_id": str(existing.id)},
+            )
         if price_id is None:
             price = self.catalog.get_active_price(plan.id, subscription.currency)
             if price is None:
@@ -571,6 +584,17 @@ class SubscriptionService:
         subscription.price_id = price.id
         subscription.unit_amount_minor = price.unit_amount_minor
         subscription.quantity = new_quantity
+        try:
+            # The service pre-check is not atomic: two concurrent changes of
+            # DIFFERENT subscriptions onto the same plan can both pass it.
+            # Flush here so the index violation becomes a clean 409 instead
+            # of a 500 raised later by the commit middleware (Phase 49).
+            self._session.flush()
+        except IntegrityError as exc:
+            raise ConflictError(
+                "This customer already has a live subscription on that plan. "
+                "Change or cancel that subscription first."
+            ) from exc
         return subscription, invoice, preview
 
     def activate_trial_end(self, subscription_id: uuid.UUID) -> Subscription:

@@ -7,6 +7,8 @@ through the API (never invented state).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -162,6 +164,29 @@ def test_full_refund_reopens_invoice_and_marks_payment_refunded(client: TestClie
     assert resp.status_code == 201, resp.text
     repaid = client.get(f"/api/v1/invoices/{invoice['id']}").json()
     assert repaid["status"] == "paid"
+
+
+def test_full_refund_grants_a_fresh_due_date(client: TestClient) -> None:
+    """A reopened (refunded) debt must not be instantly overdue.
+
+    Before Phase 49 the original due date survived the refund, so the next
+    billing cycle marked the subscription past_due and the same dunning run
+    could walk the whole ladder and suspend a customer who had just paid.
+    """
+    invoice = _paid_invoice(client)
+    resp = _refund(client, invoice["id"], {"amount_minor": invoice["total_minor"]})
+    assert resp.status_code == 201, resp.text
+
+    after = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert after["status"] == "open"
+    assert datetime.fromisoformat(after["due_date"]) > datetime.now(UTC)
+
+    _login(client, ADMIN)
+    client.post("/api/v1/admin/billing/run").raise_for_status()
+    subscription = client.get(
+        f"/api/v1/subscriptions/{invoice['subscription_id']}"
+    ).json()
+    assert subscription["status"] == "active"
 
 
 def test_refund_allocates_fifo_across_split_payments(client: TestClient) -> None:

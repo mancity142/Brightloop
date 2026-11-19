@@ -100,8 +100,9 @@ def _email_body(*, kind: DunningKind, invoice: Invoice, days_overdue: int) -> st
         )
     return (
         f"Hello,\n\n{common}\n\nThe subscription has now been suspended and "
-        "service access has ended. Settle the outstanding invoice to "
-        "reactivate.\n\n- Brightloop Billing\n"
+        "service access has ended. Paying the invoice settles the balance; it "
+        "does not restart this subscription. Start a new subscription or "
+        "contact support to resume service.\n\n- Brightloop Billing\n"
     )
 
 

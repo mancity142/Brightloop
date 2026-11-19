@@ -184,6 +184,13 @@ def test_full_ladder_through_suspension(
     assert any("Final notice" in s for s in subjects)
     assert any("suspended" in s for s in subjects)
 
+    # The suspension notice must not promise something the system does not
+    # do: `expired` is terminal and settling the invoice does not reactivate
+    # it (Phase 49 consistency review).
+    suspension = next(m for m in email_sender.sent if "suspended" in m["subject"])
+    assert "reactivate" not in suspension["body"].lower()
+    assert "does not restart" in suspension["body"]
+
 
 def test_ladder_steps_progressively(client: TestClient, email_sender) -> None:
     sub = _create_subscription(client)

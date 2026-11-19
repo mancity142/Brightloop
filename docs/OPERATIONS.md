@@ -202,7 +202,16 @@ Default schedule (`DUNNING_SCHEDULE_DAYS=0,3,7,10`, days past due):
 Rules (all enforced and tested):
 
 - A payment landing at any point stops the ladder; the invoice leaves
-  `open` and the subscription returns to `active`.
+  `open`. The subscription returns to `active` only when no other overdue
+  invoice remains: `past_due` describes the account, not one invoice.
+  Paying one of two overdue invoices keeps it `past_due`.
+- Voiding the **last** overdue open invoice restores `active` as well
+  (waiving a charge is not a payment, but it removes the delinquency).
+- Suspension is terminal: `expired` cannot return to `active`, and
+  settling the invoice does **not** restore service. The plan is free
+  (expired rows are excluded from the overlap guard), so the customer or
+  staff starts a new subscription. The suspension email states this
+  explicitly instead of promising automatic reactivation.
 - One attempt per step per invoice (DB unique constraint) - re-runs are
   no-ops for steps already taken.
 - The notice is written to the email outbox in the same transaction as the
@@ -246,7 +255,9 @@ ORDER BY created_at LIMIT 20;
 **One live subscription per customer and plan.** `trialing`, `active`,
 `past_due` and `paused` all count as live. The service returns a 409 with
 the existing subscription id; the partial unique index
-`uq_subscriptions_customer_plan_live` is the race-proof backstop. Migration
+`uq_subscriptions_customer_plan_live` is the race-proof backstop. The same
+guard applies to **plan changes**: changing subscription A onto a plan the
+customer already holds live is a 409, not a second live row. Migration
 `0014` refuses to run while duplicates exist, because deciding which
 duplicate to keep is a business call, not a schema change. Check it:
 
@@ -273,6 +284,13 @@ front (`prorate_minor` clamps the window).
 **Resume never back-bills.** Resuming a paused subscription whose paid
 period has already ended starts a fresh period at `now` and invoices it
 immediately. The elapsed paused window is never billed.
+
+**`past_due` is account-level.** A subscription becomes `past_due` when it
+has an open invoice past its due date. It returns to `active` only when
+the **last** overdue invoice is settled (paid or voided); paying one of
+two overdue invoices leaves it `past_due`. This prevents a one-cycle
+"active" window that would re-open self-service plan changes while the
+account is still delinquent.
 
 **Concurrent runs cannot double-charge.** The billing cycle claims due
 subscriptions with `FOR UPDATE SKIP LOCKED`; a second overlapping cycle

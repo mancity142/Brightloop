@@ -1653,3 +1653,61 @@ integrity tests), coverage **94.07%**; ruff/mypy clean (83 files).
 
 ---
 
+## DECISIONS-056 - Phase 49: one state model for past_due, suspension and plan overlap
+
+**Decision**: a consistency review looked for rules that *contradict each
+other* (not just bugs) and closed four real conflicts:
+
+- **A plan change can no longer create the duplicate the overlap guard
+  forbids.** Changing subscription A onto plan B while the customer
+  already holds a live B passed the pre-check (create paths only) and then
+  hit the partial unique index in the request commit, surfacing as a 500.
+  `_resolve_change_target` now rejects it with the same 409 as creation,
+  and `change_plan` flushes inside the service so the remaining
+  concurrent-change race also becomes a 409. Stacking *different* plans is
+  still allowed; the invariant is per customer and plan.
+- **`past_due` is a property of the account, not of one invoice.** Paying
+  one of two overdue invoices used to flip the subscription to `active`
+  until the next billing cycle marked it `past_due` again - a one-cycle
+  window in which the customer could change plans despite a delinquent
+  invoice. Reactivation now requires that no other overdue open invoice
+  remains (`has_other_overdue_invoice`).
+- **Voiding the last overdue invoice restores `active`.** Waiving an
+  erroneous charge used to leave the subscription permanently `past_due`
+  with zero open invoices: no payment could arrive, and no API transition
+  could clear it. The void path now applies the same last-overdue rule.
+- **The suspension email no longer promises automatic reactivation.**
+  Suspension sets `expired`, which is terminal (DECISIONS-039), and
+  settling the invoice does not restore service. The notice now says the
+  invoice settles the balance but does not restart the subscription, and
+  points to starting a new subscription or support. This matches the
+  actual state machine instead of contradicting it.
+- **A full refund reopens the debt with a fresh due date.** Reopening was
+  correct accounting, but keeping the original due date meant a refunded
+  invoice was often already overdue: the next cycle marked the
+  subscription `past_due` and the same dunning run could suspend the
+  customer in one tick. The reopened invoice now gets
+  `now + INVOICE_DUE_DAYS`; the original `issued_at` and number are kept.
+
+**Intentional asymmetries kept and documented (not defects)**:
+
+- Quantity changes via `POST /plan-change` are prorated immediately
+  (DECISIONS-051/052), while the staff-only `PATCH /subscriptions/{id}`
+  keeps next-renewal semantics (DECISIONS-016). Two paths, two explicit
+  policies; the plan-change panel is the customer-facing one.
+- A customer may hold live subscriptions on different plans (add-ons);
+  only same-plan duplicates are forbidden.
+- Cross-interval downgrades keep the paid period: unused time is never
+  refunded, and a charge is clamped to one new period up front.
+
+**Measured (2026-11-19)**: the three reproducible conflicts were probed
+against the live API before and after: plan change into a held plan 500 ->
+409; voiding the only overdue invoice left `past_due` -> now `active`;
+paying one of two overdue invoices flipped `active` -> now stays
+`past_due` (and still `past_due` after the next cycle). The refund
+due-date conflict is pinned by a regression test. pytest **287 passed**
+(5 new regression tests plus the dunning notice assertion), coverage
+**94.04%** (gate 92); ruff/mypy clean (83 files).
+
+---
+

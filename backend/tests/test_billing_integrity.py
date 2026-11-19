@@ -154,6 +154,36 @@ def _run_concurrently(fn):
     return results, errors
 
 
+def _make_overdue(invoice_ids: list[str]) -> None:
+    """Push invoices past their due date (the billing cycle reads due_date)."""
+    session = get_session_factory()()
+    try:
+        for invoice_id in invoice_ids:
+            invoice = session.get(Invoice, UUID(invoice_id))
+            assert invoice is not None
+            invoice.due_date = datetime.now(UTC) - timedelta(days=2)
+        session.commit()
+    finally:
+        session.close()
+
+
+def _status(client: TestClient, subscription_id: str) -> str:
+    return client.get(f"/api/v1/subscriptions/{subscription_id}").json()["status"]
+
+
+def _subscribe_and_upgrade(client: TestClient, catalog: dict) -> tuple[dict, list[dict]]:
+    """Two open invoices on one subscription: the first period + a proration."""
+    sub = _subscribe(client, catalog)
+    changed = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/plan-change",
+        json={"plan_id": catalog["max"]["plan_id"]},
+    )
+    assert changed.status_code == 200, changed.text
+    invoices = _invoices(client, sub["id"])
+    assert len(invoices) == 2
+    return sub, invoices
+
+
 # --------------------------------------------------------------------------- #
 # 1. Zero plan overlapping
 # --------------------------------------------------------------------------- #
@@ -367,3 +397,108 @@ def test_concurrent_payments_apply_exactly_once(client: TestClient) -> None:
         assert db_invoice.status.value == "paid"
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------- #
+# 5. Cross-rule consistency (Phase 49)
+# --------------------------------------------------------------------------- #
+
+
+def test_plan_change_into_an_already_held_plan_is_rejected(
+    client: TestClient,
+) -> None:
+    """Changing A -> B while a live B exists must not mint a duplicate B.
+
+    Stacking different plans is legal, so the guard belongs to the plan
+    change path too - without it the database index raised an unhandled
+    500 instead of a clean 409.
+    """
+    catalog = _catalog(client)
+    first = _subscribe(client, catalog)  # Pro
+    _subscribe(client, catalog, "max")  # Max (different plan: stacking is allowed)
+
+    preview = client.post(
+        f"/api/v1/subscriptions/{first['id']}/plan-change/preview",
+        json={"plan_id": catalog["max"]["plan_id"]},
+    )
+    assert preview.status_code == 409, preview.text
+    assert "live subscription" in preview.text
+
+    change = client.post(
+        f"/api/v1/subscriptions/{first['id']}/plan-change",
+        json={"plan_id": catalog["max"]["plan_id"]},
+    )
+    assert change.status_code == 409, change.text
+    assert "live subscription" in change.text
+
+    # Neither the plan nor the invoice count moved.
+    unchanged = client.get(f"/api/v1/subscriptions/{first['id']}").json()
+    assert unchanged["plan_id"] == catalog["monthly"]["plan_id"]
+    assert len(_invoices(client, first["id"])) == 1
+
+
+def test_voiding_the_last_overdue_invoice_restores_active(
+    client: TestClient,
+) -> None:
+    """Waiving the only overdue charge must release a past_due subscription.
+
+    Before Phase 49, voiding it left the subscription past_due forever with
+    nothing to pay and no API that could restore it.
+    """
+    catalog = _catalog(client)
+    sub = _subscribe(client, catalog)
+    invoice = _invoices(client, sub["id"])[0]
+    _make_overdue([invoice["id"]])
+    client.post("/api/v1/admin/billing/run").raise_for_status()
+    assert _status(client, sub["id"]) == "past_due"
+
+    voided = client.post(f"/api/v1/invoices/{invoice['id']}/void")
+    assert voided.status_code == 200, voided.text
+    assert _status(client, sub["id"]) == "active"
+    assert all(inv["status"] == "void" for inv in _invoices(client, sub["id"]))
+
+
+def test_voiding_one_of_two_overdue_invoices_keeps_past_due(
+    client: TestClient,
+) -> None:
+    """past_due is a property of the account, not of a single invoice."""
+    catalog = _catalog(client)
+    sub, invoices = _subscribe_and_upgrade(client, catalog)
+    _make_overdue([inv["id"] for inv in invoices])
+    client.post("/api/v1/admin/billing/run").raise_for_status()
+    assert _status(client, sub["id"]) == "past_due"
+
+    assert client.post(f"/api/v1/invoices/{invoices[0]['id']}/void").status_code == 200
+    assert _status(client, sub["id"]) == "past_due"
+
+    assert client.post(f"/api/v1/invoices/{invoices[1]['id']}/void").status_code == 200
+    assert _status(client, sub["id"]) == "active"
+
+
+def test_paying_one_of_two_overdue_invoices_keeps_past_due(
+    client: TestClient,
+) -> None:
+    """Paying one invoice must not clear past_due while another stays overdue.
+
+    Before Phase 49 the subscription flipped active, re-opened self-service
+    plan changes for one cycle, then flipped back on the next billing run.
+    """
+    catalog = _catalog(client)
+    sub, invoices = _subscribe_and_upgrade(client, catalog)
+    _make_overdue([inv["id"] for inv in invoices])
+    client.post("/api/v1/admin/billing/run").raise_for_status()
+    assert _status(client, sub["id"]) == "past_due"
+
+    first_payment = client.post(
+        f"/api/v1/invoices/{invoices[1]['id']}/payments",
+        json={"amount_minor": invoices[1]["total_minor"], "note": "one of two"},
+    )
+    assert first_payment.status_code == 201, first_payment.text
+    assert _status(client, sub["id"]) == "past_due"
+
+    second_payment = client.post(
+        f"/api/v1/invoices/{invoices[0]['id']}/payments",
+        json={"amount_minor": invoices[0]["total_minor"], "note": "last one"},
+    )
+    assert second_payment.status_code == 201, second_payment.text
+    assert _status(client, sub["id"]) == "active"
