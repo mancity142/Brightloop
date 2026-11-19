@@ -8,6 +8,8 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
+
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.core.periods import add_interval
@@ -29,6 +31,11 @@ from app.services.billing_engine import (
     issue_proration_invoice,
 )
 from app.services.discount_service import DiscountService
+
+_LIVE_SUBSCRIPTION_CONFLICT = (
+    "This customer already has a live subscription on this plan. "
+    "Cancel it or change its plan instead of creating a duplicate."
+)
 
 
 class SubscriptionService:
@@ -73,6 +80,30 @@ class SubscriptionService:
             )
         return customer
 
+    def _assert_no_live_subscription(
+        self, *, customer_id: uuid.UUID, plan_id: uuid.UUID
+    ) -> None:
+        """Reject a second live subscription on the same plan (Phase 48).
+
+        The partial unique index is the race-proof backstop; this check
+        exists so the normal path returns a clean 409 with an actionable
+        message instead of a database error.
+        """
+        existing = self.subscriptions.get_live_for_customer_plan(
+            customer_id=customer_id, plan_id=plan_id
+        )
+        if existing is not None:
+            raise ConflictError(
+                _LIVE_SUBSCRIPTION_CONFLICT,
+                details={"existing_subscription_id": str(existing.id)},
+            )
+
+    def _create_subscription(self, **fields: object) -> Subscription:
+        try:
+            return self.subscriptions.create(**fields)
+        except IntegrityError as exc:  # concurrent duplicate: index backstop
+            raise ConflictError(_LIVE_SUBSCRIPTION_CONFLICT) from exc
+
     def _first_invoice_if_active(
         self, subscription: Subscription, *, period_start: datetime | None
     ) -> None:
@@ -112,6 +143,9 @@ class SubscriptionService:
 
         plan = self.catalog.get_plan(quote.plan_id)
         assert plan is not None  # quote creation guarantees it
+        self._assert_no_live_subscription(
+            customer_id=quote.customer_id, plan_id=quote.plan_id
+        )
 
         discount_service = DiscountService(self._session)
         if quote.discount_id is not None:
@@ -125,7 +159,7 @@ class SubscriptionService:
             trial_ends = now + timedelta(days=plan.trial_days)
         period_start = now
         period_end = add_interval(now, plan.interval_unit, plan.interval_count)
-        subscription = self.subscriptions.create(
+        subscription = self._create_subscription(
             customer_id=quote.customer_id,
             plan_id=quote.plan_id,
             price_id=quote.price_id,
@@ -161,6 +195,7 @@ class SubscriptionService:
         plan, price = self._load_plan_and_price(
             plan_id=plan_id, price_id=price_id, quantity=quantity
         )
+        self._assert_no_live_subscription(customer_id=customer_id, plan_id=plan_id)
         tax_rate = None
         if tax_rate_id is not None:
             tax_rate = self.catalog.get_tax(tax_rate_id)
@@ -175,7 +210,7 @@ class SubscriptionService:
         trial_ends = (
             now + timedelta(days=plan.trial_days) if plan.trial_days > 0 else None
         )
-        subscription = self.subscriptions.create(
+        subscription = self._create_subscription(
             customer_id=customer_id,
             plan_id=plan_id,
             price_id=price_id,
@@ -194,8 +229,14 @@ class SubscriptionService:
 
     # -- Lookup -----------------------------------------------------------
 
-    def get_subscription(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
-        subscription = self.subscriptions.get(subscription_id)
+    def get_subscription(
+        self, subscription_id: uuid.UUID, *, actor: User, for_update: bool = False
+    ) -> Subscription:
+        subscription = (
+            self.subscriptions.get_for_update(subscription_id)
+            if for_update
+            else self.subscriptions.get(subscription_id)
+        )
         if subscription is None:
             raise NotFoundError("Subscription not found.")
         if actor.role == UserRole.customer and subscription.customer_id != actor.id:
@@ -220,19 +261,41 @@ class SubscriptionService:
 
     def cancel(self, subscription_id: uuid.UUID, *, actor: User,
                reason: str | None) -> Subscription:
-        subscription = self.get_subscription(subscription_id, actor=actor)
+        subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
         self._transition(subscription, SubscriptionStatus.canceled)
         subscription.canceled_at = datetime.now(UTC)
         subscription.canceled_reason = reason
         return subscription
 
     def pause(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
-        subscription = self.get_subscription(subscription_id, actor=actor)
+        subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
         return self._transition(subscription, SubscriptionStatus.paused)
 
     def resume(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
-        subscription = self.get_subscription(subscription_id, actor=actor)
-        return self._transition(subscription, SubscriptionStatus.active)
+        """Reactivate a paused subscription.
+
+        If its paid period still has time left, service simply continues. If
+        the period ended while paused, a NEW period starts now and is
+        invoiced now: resuming must never back-bill a window that already
+        elapsed (Phase 48, found by the Billing Ops audit).
+        """
+        subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
+        subscription = self._transition(subscription, SubscriptionStatus.active)
+        now = datetime.now(UTC)
+        stale = (
+            subscription.current_period_start is None
+            or subscription.current_period_end is None
+            or subscription.current_period_end <= now
+        )
+        if stale:
+            plan = self.catalog.get_plan(subscription.plan_id)
+            if plan is not None:
+                subscription.current_period_start = now
+                subscription.current_period_end = add_interval(
+                    now, plan.interval_unit, plan.interval_count
+                )
+                self._first_invoice_if_active(subscription, period_start=now)
+        return subscription
 
     def change_quantity(self, subscription_id: uuid.UUID, *, actor: User,
                         quantity: int) -> Subscription:
@@ -240,7 +303,7 @@ class SubscriptionService:
         this phase - see DECISIONS-016)."""
         if actor.role == UserRole.customer:
             raise PermissionDeniedError("Customers cannot change subscription quantity.")
-        subscription = self.get_subscription(subscription_id, actor=actor)
+        subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
         if subscription.status in (SubscriptionStatus.canceled, SubscriptionStatus.expired):
             raise ValidationError("Ended subscriptions cannot be modified.")
         subscription.quantity = quantity
@@ -344,8 +407,29 @@ class SubscriptionService:
             old_remaining = prorate_minor(
                 old_subtotal, remaining_seconds=remaining, period_seconds=period
             )
+            # Each plan's remaining value is measured against its OWN
+            # interval (Phase 48). Using the old period for the new plan
+            # overcharged cross-interval changes badly: switching a monthly
+            # plan to an equally-priced yearly one charged a whole month's
+            # difference for the remaining days, instead of ~1/12 of the
+            # year. The reference period starts NOW (the moment the change
+            # takes effect) rather than at the old period's start: a full
+            # period of the new plan is what the customer would buy today.
+            # prorate_minor clamps the window to one period, so a change can
+            # never invoice more than one period up front.
+            new_period_start = now
+            new_period_seconds = int(
+                (
+                    add_interval(
+                        new_period_start, plan.interval_unit, plan.interval_count
+                    )
+                    - new_period_start
+                ).total_seconds()
+            )
             new_remaining = prorate_minor(
-                new_subtotal, remaining_seconds=remaining, period_seconds=period
+                new_subtotal,
+                remaining_seconds=remaining,
+                period_seconds=new_period_seconds,
             )
 
         charge_subtotal = max(0, new_remaining - old_remaining)
@@ -443,7 +527,9 @@ class SubscriptionService:
         change any. Customers must be current: past-due accounts must pay
         their open invoices first (DECISIONS-052).
         """
-        subscription = self.get_subscription(subscription_id, actor=actor)
+        subscription = self.get_subscription(
+            subscription_id, actor=actor, for_update=True
+        )
         if actor.role == UserRole.customer:
             if subscription.status == SubscriptionStatus.past_due:
                 raise ValidationError(

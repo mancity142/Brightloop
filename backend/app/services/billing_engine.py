@@ -260,13 +260,21 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     now = now or datetime.now(UTC)
     catalog = CatalogRepository(session)
 
+    # Row locks (Phase 48): SKIP LOCKED makes concurrent cycles safe. The
+    # worker and a manual admin run can overlap; without the lock both
+    # would read the same due period and issue two invoices for it.
+    # Exactly one cycle claims a subscription; the other skips it and
+    # picks it up next tick if it is still due.
+
     # 1) Trial end -> active + first invoice.
     trials = session.scalars(
-        select(Subscription).where(
+        select(Subscription)
+        .where(
             Subscription.status == SubscriptionStatus.trialing,
             Subscription.trial_ends_at.isnot(None),
             Subscription.trial_ends_at <= now,
         )
+        .with_for_update(skip_locked=True)
     ).all()
     for subscription in trials:
         trial_end = subscription.trial_ends_at
@@ -292,11 +300,13 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
 
     # 2) Renewals for active subscriptions whose period has ended.
     due_renewals = session.scalars(
-        select(Subscription).where(
+        select(Subscription)
+        .where(
             Subscription.status == SubscriptionStatus.active,
             Subscription.current_period_end.isnot(None),
             Subscription.current_period_end <= now,
         )
+        .with_for_update(skip_locked=True)
     ).all()
     for subscription in due_renewals:
         previous_end = subscription.current_period_end
@@ -319,10 +329,12 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
 
     # 3) Past-due: open invoices past their due date on billable subscriptions.
     overdue = session.scalars(
-        select(Invoice).where(
+        select(Invoice)
+        .where(
             Invoice.status == InvoiceStatus.open,
             Invoice.due_date < now,
         )
+        .with_for_update(skip_locked=True)
     ).all()
     for db_invoice in overdue:
         overdue_subscription = session.get(Subscription, db_invoice.subscription_id)

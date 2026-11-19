@@ -241,6 +241,46 @@ ORDER BY created_at LIMIT 20;
   outlive delivery; terminal rows are purged after
   `RETENTION_OUTBOX_DAYS` (default 30).
 
+### Subscription integrity and billing concurrency (Phase 48)
+
+**One live subscription per customer and plan.** `trialing`, `active`,
+`past_due` and `paused` all count as live. The service returns a 409 with
+the existing subscription id; the partial unique index
+`uq_subscriptions_customer_plan_live` is the race-proof backstop. Migration
+`0014` refuses to run while duplicates exist, because deciding which
+duplicate to keep is a business call, not a schema change. Check it:
+
+```sql
+-- Must return no rows.
+SELECT customer_id, plan_id, count(*)
+FROM subscriptions
+WHERE status IN ('trialing', 'active', 'past_due', 'paused')
+GROUP BY customer_id, plan_id
+HAVING count(*) > 1;
+```
+
+Cancelled and expired subscriptions are excluded, so a customer can
+re-subscribe to a plan later.
+
+**Plan-change proration is per plan.** The old plan's unused value is
+priced over its current period; the new plan's value for the same window
+is priced over a full period of the **new** plan measured from the moment
+of the change. Only a positive difference is invoiced (DECISIONS-051).
+Cross-interval changes therefore charge the honest slice, not the old
+period's fraction. A change never invoices more than one new period up
+front (`prorate_minor` clamps the window).
+
+**Resume never back-bills.** Resuming a paused subscription whose paid
+period has already ended starts a fresh period at `now` and invoices it
+immediately. The elapsed paused window is never billed.
+
+**Concurrent runs cannot double-charge.** The billing cycle claims due
+subscriptions with `FOR UPDATE SKIP LOCKED`; a second overlapping cycle
+skips a claimed row and exits without an invoice. Invoice mutations
+(payments, refunds, webhook settlement) lock the invoice row, and plan
+changes lock the subscription row. Overlapping triggers to `/admin/billing/run`
+and the worker are therefore safe; the loser simply does nothing.
+
 ## Data protection tooling (Stage D Phase 28)
 
 Data-subject rights (GDPR/DPDP) ship as API endpoints; there is no admin

@@ -11,7 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.models.quotes import Quote, QuoteStatus
-from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.models.subscriptions import LIVE_STATUSES, Subscription, SubscriptionStatus
 
 
 class QuoteRepository:
@@ -49,6 +49,28 @@ class SubscriptionRepository:
 
     def get(self, subscription_id: uuid.UUID) -> Subscription | None:
         return self._session.get(Subscription, subscription_id)
+
+    def get_for_update(self, subscription_id: uuid.UUID) -> Subscription | None:
+        """Row-locked read for lifecycle mutations (serialized writes)."""
+        return self._session.scalar(
+            select(Subscription)
+            .where(Subscription.id == subscription_id)
+            .with_for_update()
+        )
+
+    def get_live_for_customer_plan(
+        self, *, customer_id: uuid.UUID, plan_id: uuid.UUID
+    ) -> Subscription | None:
+        """The live subscription this customer already holds on this plan."""
+        return self._session.scalar(
+            select(Subscription)
+            .where(
+                Subscription.customer_id == customer_id,
+                Subscription.plan_id == plan_id,
+                Subscription.status.in_(LIVE_STATUSES),
+            )
+            .limit(1)
+        )
 
     def get_by_quote(self, quote_id: uuid.UUID) -> Subscription | None:
         return self._session.scalar(

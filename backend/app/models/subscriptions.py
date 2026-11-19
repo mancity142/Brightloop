@@ -31,6 +31,16 @@ class SubscriptionStatus(enum.StrEnum):
     expired = "expired"
 
 
+# Statuses that mean "this customer currently holds this plan". One customer
+# may never hold two live subscriptions on the same plan (Phase 48 guard).
+LIVE_STATUSES = (
+    SubscriptionStatus.trialing,
+    SubscriptionStatus.active,
+    SubscriptionStatus.past_due,
+    SubscriptionStatus.paused,
+)
+
+
 class Subscription(Base):
     __tablename__ = "subscriptions"
     __table_args__ = (
@@ -39,6 +49,20 @@ class Subscription(Base):
             "ix_subscriptions_active_period_end",
             "current_period_end",
             postgresql_where=text("status = 'active'"),
+        ),
+        # Zero plan overlapping: a customer cannot hold two live
+        # subscriptions on the same plan, whether created by staff, quote
+        # acceptance or a self-service flow. Cancel/expire the first one
+        # (or change its plan) before starting another. The service layer
+        # returns a clean 409; this index is the race-proof backstop.
+        Index(
+            "uq_subscriptions_customer_plan_live",
+            "customer_id",
+            "plan_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('trialing', 'active', 'past_due', 'paused')"
+            ),
         ),
     )
 

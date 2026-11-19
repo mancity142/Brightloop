@@ -1597,3 +1597,59 @@ received the message).
 
 ---
 
+## DECISIONS-055 - Phase 48: billing integrity is enforced by the database, and money mutations serialize
+
+**Decision**: four invariants found missing by the Billing Ops audit are
+now enforced in code and, where possible, by the database:
+
+- **One live subscription per customer and plan.** `trialing`, `active`,
+  `past_due` and `paused` are "live". A second create is rejected with
+  409 (including the existing subscription id, so the caller can act on
+  it) and the partial unique index
+  `uq_subscriptions_customer_plan_live` closes the race. Cancelled and
+  expired rows are excluded, so re-subscribing later stays legal.
+  Rejected alternative: silently reusing/cancelling the existing
+  subscription. Creating a subscription is an explicit request; mutating
+  the customer's current one without telling them hides a billing change.
+- **Migration `0014` refuses to run if duplicates already exist.** It
+  prints the offending customer/plan pairs and aborts. Automatically
+  cancelling one of two live subscriptions would be a business decision
+  (which one? refund? notice?) disguised as a schema migration.
+- **Proration prices each plan over its own interval, from the moment of
+  the change.** The old plan's unused value uses the current period; the
+  new plan's value uses a full period of the new plan starting `now`.
+  Previously both used the old period, so a monthly -> annual change of
+  equal annual cost was charged a month's worth of difference for a few
+  days of service. `prorate_minor` still clamps the window to one period,
+  so a change cannot invoice more than one new period up front.
+- **Resume after the paid period has elapsed starts a fresh period now and
+  invoices it.** Keeping the stale dates meant the next cycle issued an
+  invoice for a window that had already passed while paused - a
+  back-bill for service nobody received.
+- **Money mutations take row locks.** Billing-cycle due rows use
+  `FOR UPDATE SKIP LOCKED`, so overlapping worker/manual cycles cannot
+  both invoice the same period; the loser skips the row. Subscription
+  lifecycle mutations, invoice loads for payments/refunds and webhook
+  gateway-payment lookups use `FOR UPDATE`, so two payments cannot both
+  pass the remaining-due check and two plan changes cannot both apply.
+
+**Why the database backstop matters**: the service check gives a clean
+error in the normal path, but two concurrent requests can both read
+"no live subscription" before either inserts. Only a unique index makes
+that state impossible. The service still pre-checks so the common case
+gets an actionable 409 rather than a database exception.
+
+**Measured (2026-11-19)**: the same 16-check Billing Ops audit was run
+against an isolated database before and after the fixes. Before: 10 PASS,
+4 FINDING (duplicate live subscription accepted; monthly -> annual
+charged 11,000 minor where the fair slice was ~0; resume back-billed an
+elapsed 30-day period; two concurrent cycles issued two invoices for one
+period). After, on a fresh database migrated through `0014`: **16/16
+PASS** - duplicate rejected with 409 and one live row; cross-interval
+charge equal to the fair value (delta 0); resume issued one fresh invoice
+(period start age 0 s) and the next cycle added none; two simultaneous
+cycles produced exactly one renewal invoice. pytest **282 passed** (6 new
+integrity tests), coverage **94.07%**; ruff/mypy clean (83 files).
+
+---
+

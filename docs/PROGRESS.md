@@ -2101,3 +2101,63 @@ then real gateway checkout/webhooks once test keys are in `infra/.env`.
 - Operational gotcha: the worker has its own image. When a new migration
   lands, rebuild **both** `backend` and `worker` or the worker crash-loops
   on `Can't locate revision` (observed during this phase).
+---
+
+## Phase 48 - Billing Ops audit fixes: overlap guard, honest proration, resume, concurrency (2026-11-19)
+
+**Status**: Done.
+
+**Done**
+- Independent Billing Ops / RevOps audit of the live API against an
+  isolated `brightloop_audit` database: 16 checks covering the workflow
+  (catalog -> subscription -> invoice -> payment -> renewal -> plan change
+  -> cancel), provisioning, proration and overlap. First run: 10 PASS,
+  4 FINDING; each finding was then reproduced with a regression test.
+- **Zero plan overlap**: a customer could hold two live subscriptions on
+  the same plan. Added `LIVE_STATUSES`, a partial unique index
+  `uq_subscriptions_customer_plan_live`, a service-level 409 with the
+  existing subscription id, and `IntegrityError` -> 409 for races.
+  Migration `0014_subscription_overlap_guard` refuses to apply if
+  duplicates already exist.
+- **Cross-interval proration**: the new plan's remaining value was priced
+  over the OLD period. It is now priced over a full period of the new plan
+  measured from the moment of the change, so switching a monthly plan to
+  an equally-priced annual one charges the honest slice (and never more
+  than one new period up front).
+- **Resume after an elapsed period**: resume used to keep the old dates,
+  so the next cycle back-billed a window that had already passed while
+  paused. Resume now starts a fresh period at `now` and invoices it; the
+  next cycle does not add a second invoice.
+- **Concurrency**: trial/renewal/overdue selects use
+  `FOR UPDATE SKIP LOCKED`; subscription mutations use `FOR UPDATE`;
+  invoice loads for payments/refunds/webhooks and gateway payment rows
+  are row-locked. Two simultaneous cycles now produce exactly one renewal
+  invoice (the other skips the claimed row).
+- 6 regression tests in `tests/test_billing_integrity.py` pin all four
+  defects; operations runbook documents the overlap invariant, proration
+  and resume semantics and the concurrency contract.
+
+**Verification (measured)**
+- Re-ran the same audit on a fresh `brightloop_audit` database with
+  migrations through `0014`: **16/16 PASS**. Highlights measured on the
+  running API: duplicate subscription -> HTTP 409 and one live row;
+  cross-interval monthly -> yearly charge 0 minor against a fair 0
+  (remaining 719 h); resume -> one fresh invoice starting now (age 0 s,
+  118,000 minor) and the next cycle added 0 invoices; two simultaneous
+  cycles -> exactly 1 renewal invoice; DB snapshot -> 0 duplicate
+  customer+plan pairs.
+- pytest **282 passed**, coverage **94.07%** (gate 92); ruff/mypy clean
+  (83 files).
+
+**Next**: apply migration `0014` to staging (rebuild backend and worker);
+weekend Oracle Cloud deployment; real gateway checkout/webhooks.
+
+**Known issues / notes**
+- The guard is per customer **and plan**: a customer may still hold two
+  live subscriptions on *different* plans (e.g. a suite plus an add-on).
+  That is deliberate; plan stacking is a product decision, not an overlap.
+- Plan and product names are still not unique; the guard is id-based.
+- There is no separate entitlement/provisioning subsystem: subscription
+  status remains the source of truth for access.
+- Email delivery stays at-least-once (DECISIONS-054); billing mutations
+  are exactly-once per invoice via the row locks above.

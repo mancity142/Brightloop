@@ -106,7 +106,12 @@ class PaymentService:
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
 
     def _load_invoice(self, invoice_id: uuid.UUID) -> Invoice:
-        invoice = self._session.get(Invoice, invoice_id)
+        # Row lock (Phase 48): payments/refunds/webhooks mutate the invoice's
+        # amount_paid, so concurrent writers must serialize or two payments
+        # could both pass the remaining-due check.
+        invoice = self._session.scalar(
+            select(Invoice).where(Invoice.id == invoice_id).with_for_update()
+        )
         if invoice is None:
             raise NotFoundError("Invoice not found.")
         return invoice
@@ -230,10 +235,12 @@ class PaymentService:
         get_gateway(gateway_name)  # unknown gateway -> ValidationError
 
         payment = self._session.scalar(
-            select(Payment).where(
+            select(Payment)
+            .where(
                 Payment.gateway == gateway_name,
                 Payment.gateway_payment_id == gateway_payment_id,
             )
+            .with_for_update()
         )
         if payment is None:
             # Payment not created through checkout: we cannot know which
