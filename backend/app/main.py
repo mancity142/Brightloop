@@ -19,6 +19,7 @@ from app.api import (
     catalog,
     consents,
     discounts,
+    entitlements,
     gdpr,
     health,
     invoices,
@@ -27,6 +28,7 @@ from app.api import (
     reconciliation,
     subscriptions,
     taxes,
+    webhook_endpoints,
     webhooks,
 )
 from app.api.middleware import (
@@ -34,6 +36,7 @@ from app.api.middleware import (
     MetricsMiddleware,
     RequestContextMiddleware,
 )
+from app.core.clock import SystemClock
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_engine
 from app.core.errors import register_error_handlers
@@ -79,12 +82,17 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
 
     app.state.email_sender = build_email_sender(settings)
+    # Business time is injectable (Phase 56). Tests and demo scripts replace
+    # this clock; routes/services call ``app.core.clock.utcnow`` so the
+    # middleware, handlers and worker all observe one consistent "now".
+    app.state.clock = SystemClock()
 
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(admin.router, prefix="/api/v1")
     app.include_router(analytics.router, prefix="/api/v1")
     app.include_router(catalog.router, prefix="/api/v1")
+    app.include_router(entitlements.router, prefix="/api/v1")
     app.include_router(taxes.router, prefix="/api/v1")
     app.include_router(quotes.router, prefix="/api/v1")
     app.include_router(subscriptions.router, prefix="/api/v1")
@@ -94,7 +102,9 @@ def create_app() -> FastAPI:
     app.include_router(consents.router, prefix="/api/v1")
     app.include_router(payments.router, prefix="/api/v1")
     app.include_router(reconciliation.router, prefix="/api/v1")
-    # Webhooks are gateway-facing: no /api/v1 prefix, no session auth.
+    app.include_router(webhook_endpoints.router, prefix="/api/v1")
+    # Inbound gateway webhooks are gateway-facing: no /api/v1 prefix, no
+    # session auth (the signature is the authenticator).
     app.include_router(webhooks.router)
 
     return app

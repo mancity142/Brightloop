@@ -30,6 +30,10 @@ class PaymentStatus(enum.StrEnum):
     succeeded = "succeeded"
     failed = "failed"
     refunded = "refunded"
+    # The gateway captured money for a Payment Link whose invoice was already
+    # settled or voided. The capture is recorded (it is real money) but it is
+    # deliberately NOT credited, so the ledger never double-counts it.
+    unapplied = "unapplied"
 
 
 class Payment(Base):

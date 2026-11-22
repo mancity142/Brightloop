@@ -24,12 +24,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.errors import (
     ConflictError,
@@ -44,8 +45,13 @@ from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
-from app.services.billing_engine import has_other_overdue_invoice
+from app.services.billing_engine import (
+    emit_subscription_status,
+    has_other_overdue_invoice,
+    invoice_event_data,
+)
 from app.services.gateways import MANUAL_GATEWAY, get_gateway
+from app.services.webhooks import emit_event
 
 logger = structlog.get_logger(__name__)
 
@@ -163,7 +169,7 @@ class PaymentService:
             status=PaymentStatus.succeeded,
             note=note,
             created_by_id=actor.id,
-            succeeded_at=datetime.now(UTC),
+            succeeded_at=utcnow(),
         )
         self._session.add(payment)
         self._session.flush()
@@ -176,7 +182,24 @@ class PaymentService:
     def start_checkout(
         self, invoice_id: uuid.UUID, *, actor: User, gateway_name: str
     ) -> Payment:
-        """Create a pending gateway payment for an open invoice."""
+        """Create a pending gateway payment for an open invoice.
+
+        A per-invoice advisory lock makes two simultaneous checkout clicks
+        cheap: the loser is told a checkout is already in progress instead of
+        blocking on the invoice row lock and then creating a second Payment
+        Link for the same balance (Phase 56).
+        """
+        acquired = self._session.scalar(
+            select(
+                func.pg_try_advisory_xact_lock(
+                    func.hashtextextended(str(invoice_id), 0)
+                )
+            )
+        )
+        if not acquired:
+            raise ConflictError(
+                "A checkout for this invoice is already being created. Retry."
+            )
         invoice = self._load_invoice(invoice_id)
         self._authorize_invoice_access(invoice, actor=actor)
         if invoice.status != InvoiceStatus.open:
@@ -271,23 +294,68 @@ class PaymentService:
             )
             increment_counter("bl_webhooks_total", gateway=gateway_name, result="replay")
             return payment  # refunded is terminal; never resurrect a refund
-        if payment.status == PaymentStatus.failed:
-            raise ConflictError("This payment attempt already failed.")
+        if payment.status == PaymentStatus.unapplied:
+            logger.info(
+                "webhook_replay_ignored_unapplied",
+                gateway=gateway_name,
+                gateway_payment_id=gateway_payment_id,
+            )
+            increment_counter("bl_webhooks_total", gateway=gateway_name, result="replay")
+            return payment  # the capture was recorded; never credit it later
 
         if status != "succeeded":
+            if payment.status == PaymentStatus.failed:
+                increment_counter(
+                    "bl_webhooks_total", gateway=gateway_name, result="replay"
+                )
+                return payment  # duplicate failure notification
             payment.status = PaymentStatus.failed
             increment_counter("bl_webhooks_total", gateway=gateway_name, result="failed")
             increment_counter("bl_payments_total", gateway=gateway_name, result="failed")
             return payment
 
+        # Success. ``failed -> succeeded`` is allowed: gateways legitimately
+        # report a declined first attempt and a later successful retry for
+        # the same Payment Link (Phase 56 regression).
         payment.status = PaymentStatus.succeeded
-        payment.succeeded_at = datetime.now(UTC)
+        payment.succeeded_at = utcnow()
         invoice = self._load_invoice(payment.invoice_id)
         if invoice.status != InvoiceStatus.open:
-            raise ConflictError(
-                f"Invoice is {invoice.status.value}; payment cannot apply."
+            # The gateway captured real money, but another payment (or a
+            # void) settled this invoice first. Record the capture without
+            # crediting it: crediting would double-count the invoice.
+            payment.status = PaymentStatus.unapplied
+            marker = f"unapplied: invoice was {invoice.status.value} at capture"
+            payment.note = f"{payment.note}; {marker}" if payment.note else marker
+            emit_event(
+                self._session,
+                customer_id=invoice.customer_id,
+                event_type="payment.unapplied",
+                data={
+                    "payment_id": str(payment.id),
+                    "invoice_id": str(invoice.id),
+                    "invoice_number": invoice.number,
+                    "gateway": payment.gateway,
+                    "amount_minor": payment.amount_minor,
+                    "currency": invoice.currency,
+                    "invoice_status": invoice.status.value,
+                },
             )
-        self._apply(payment, invoice)
+            increment_counter(
+                "bl_webhooks_total", gateway=gateway_name, result="unapplied"
+            )
+            increment_counter(
+                "bl_payments_total", gateway=gateway_name, result="unapplied"
+            )
+            logger.warning(
+                "payment_capture_unapplied",
+                payment_id=str(payment.id),
+                invoice_number=invoice.number,
+                invoice_status=invoice.status.value,
+            )
+            return payment
+
+        self._apply(payment, invoice, allow_overpay=True)
         increment_counter(
             "bl_webhooks_total", gateway=gateway_name, result="applied"
         )
@@ -298,17 +366,56 @@ class PaymentService:
 
     # -- Application ----------------------------------------------------------------
 
-    def _apply(self, payment: Payment, invoice: Invoice) -> None:
-        """Advance the invoice and settle the subscription state."""
-        if payment.amount_minor > _remaining_minor(invoice):
-            raise UnprocessableError(
-                "Payment would overpay the invoice.",
-                details={"field": "amount_minor"},
-            )
-        invoice.amount_paid_minor += payment.amount_minor
+    def _apply(
+        self, payment: Payment, invoice: Invoice, *, allow_overpay: bool = False
+    ) -> None:
+        """Advance the invoice and settle the subscription state.
+
+        ``allow_overpay`` is used for gateway captures only: the money is
+        already real, so the invoice is credited up to its total and the
+        excess is recorded on the payment note. Manual payments keep the
+        strict "never overpay" rule (the staff member can correct the input).
+        """
+        remaining = _remaining_minor(invoice)
+        applied = payment.amount_minor
+        if applied > remaining:
+            if not allow_overpay:
+                raise UnprocessableError(
+                    "Payment would overpay the invoice.",
+                    details={"field": "amount_minor"},
+                )
+            applied = max(remaining, 0)
+            overpayment = payment.amount_minor - applied
+            marker = f"overpayment_minor={overpayment}"
+            payment.note = f"{payment.note}; {marker}" if payment.note else marker
+        invoice.amount_paid_minor += applied
         if invoice.amount_paid_minor >= invoice.total_minor:
             invoice.status = InvoiceStatus.paid
-            invoice.paid_at = datetime.now(UTC)
+            invoice.paid_at = utcnow()
+        emit_event(
+            self._session,
+            customer_id=invoice.customer_id,
+            event_type="payment.recorded",
+            data={
+                "payment_id": str(payment.id),
+                "invoice_id": str(invoice.id),
+                "invoice_number": invoice.number,
+                "customer_id": str(invoice.customer_id),
+                "gateway": payment.gateway,
+                "amount_minor": applied,
+                "payment_amount_minor": payment.amount_minor,
+                "currency": invoice.currency,
+                "status": payment.status.value,
+                "invoice_amount_paid_minor": invoice.amount_paid_minor,
+            },
+        )
+        if invoice.status == InvoiceStatus.paid:
+            emit_event(
+                self._session,
+                customer_id=invoice.customer_id,
+                event_type="invoice.paid",
+                data=invoice_event_data(invoice),
+            )
         subscription = self._session.get(Subscription, invoice.subscription_id)
         if (
             invoice.status == InvoiceStatus.paid
@@ -324,10 +431,14 @@ class PaymentService:
             # invoice. Paying one of two overdue invoices leaves the account
             # delinquent; flipping active would briefly re-open self-service
             # plan changes and then flip back on the next cycle (Phase 49).
+            previous_status = subscription.status
             assert_subscription_transition(
                 subscription.status, SubscriptionStatus.active
             )
             subscription.status = SubscriptionStatus.active
+            emit_subscription_status(
+                self._session, subscription, previous=previous_status
+            )
         logger.info(
             "payment_applied",
             payment_id=str(payment.id),
@@ -421,7 +532,7 @@ class PaymentService:
                 },
             )
 
-        now = datetime.now(UTC)
+        now = utcnow()
         refunds: list[Refund] = []
         remaining = amount_minor
         for payment in candidate_payments:
@@ -466,6 +577,21 @@ class PaymentService:
             invoice.amount_paid_minor = 0
             invoice.due_date = now + timedelta(days=get_settings().invoice_due_days)
         self._session.flush()
+        emit_event(
+            self._session,
+            customer_id=invoice.customer_id,
+            event_type="refund.recorded",
+            data={
+                "invoice_id": str(invoice.id),
+                "invoice_number": invoice.number,
+                "customer_id": str(invoice.customer_id),
+                "amount_minor": amount_minor,
+                "currency": invoice.currency,
+                "refund_ids": [str(refund.id) for refund in refunds],
+                "credit_note_numbers": [refund.number for refund in refunds],
+                "invoice_status": invoice.status.value,
+            },
+        )
         logger.info(
             "refund_recorded",
             invoice_number=invoice.number,

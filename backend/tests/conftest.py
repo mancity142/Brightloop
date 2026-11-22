@@ -15,6 +15,10 @@ os.environ.setdefault(
 # Razorpay/Stripe webhook secrets for the webhook integration tests (DECISIONS-027).
 os.environ.setdefault("RAZORPAY_WEBHOOK_SECRET", "test-rzp-wh-secret")
 os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "test-stripe-wh-secret")
+# Outbound webhook tests deliver to a local HTTP sink; the SSRF guard is
+# enabled in every real environment (Phase 52).
+os.environ.setdefault("WEBHOOK_ALLOW_PRIVATE_HOSTS", "true")
+os.environ.setdefault("WEBHOOK_SECRET_ENCRYPTION_KEY", "test-webhook-encryption-key")
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

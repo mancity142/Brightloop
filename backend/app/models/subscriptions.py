@@ -8,6 +8,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -101,6 +102,12 @@ class Subscription(Base):
     )
     canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     canceled_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Scheduled cancellation (Phase 56): the customer keeps service until the
+    # end of the period already paid for. The billing cycle finalizes the
+    # status at ``trial_ends_at``/``current_period_end`` and issues no renewal.
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime
 
 from sqlalchemy import Row, func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.errors import NotFoundError, ValidationError
 from app.models.catalog import Plan, Product
 from app.models.invoices import Invoice, InvoiceStatus
@@ -122,7 +122,7 @@ class Customer360Service:
             .group_by(Invoice.currency)
         ).all()
 
-        now = datetime.now(UTC)
+        now = utcnow()
         overdue = self._session.scalar(
             select(func.count())
             .select_from(Invoice)

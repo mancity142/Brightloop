@@ -9,6 +9,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -108,6 +110,40 @@ class Price(Base):
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PlanFeature(Base):
+    """What a plan grants (Phase 51): a keyed limit, not a boolean guess.
+
+    ``limit_value`` is ``None`` for unlimited, otherwise a non-negative
+    integer quota. Presence of a row means the feature is granted; absence
+    means it is not. The plan is the template; a customer's effective
+    entitlements are resolved from their granting subscriptions at read
+    time (never stored twice).
+    """
+
+    __tablename__ = "plan_features"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "feature_key", name="uq_plan_features_plan_key"),
+        CheckConstraint(
+            "limit_value IS NULL OR limit_value >= 0",
+            name="ck_plan_features_limit_non_negative",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("plans.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    feature_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    limit_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
 

@@ -6,10 +6,11 @@ Every status change goes through :mod:`app.core.state_machine`.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.core.periods import add_interval
@@ -26,11 +27,13 @@ from app.repositories.user_repository import UserRepository
 from app.schemas.billing import MoneyBreakdown, NextInvoicePreview, PlanChangePreviewOut
 from app.services.billing_engine import (
     compute_amounts,
+    emit_subscription_status,
     has_prior_invoice,
     issue_invoice,
     issue_proration_invoice,
 )
 from app.services.discount_service import DiscountService
+from app.services.webhooks import emit_event
 
 _LIVE_SUBSCRIPTION_CONFLICT = (
     "This customer already has a live subscription on this plan. "
@@ -123,7 +126,7 @@ class SubscriptionService:
             subscription,
             period_start=start,
             period_end=end,
-            now=datetime.now(UTC),
+            now=utcnow(),
         )
 
     def create_from_quote(self, *, actor: User, quote_id: uuid.UUID) -> Subscription:
@@ -153,7 +156,7 @@ class SubscriptionService:
             discount_service.redeemable(discount)
             discount_service.record_redemption(discount)
 
-        now = datetime.now(UTC)
+        now = utcnow()
         trial_ends = None
         if plan.trial_days > 0:
             trial_ends = now + timedelta(days=plan.trial_days)
@@ -174,6 +177,7 @@ class SubscriptionService:
             current_period_start=period_start,
             current_period_end=period_end,
         )
+        self._emit_created(subscription)
         self._first_invoice_if_active(subscription, period_start=period_start)
         return subscription
 
@@ -206,7 +210,7 @@ class SubscriptionService:
             discount = discount_service.get(discount_id)
             discount_service.redeemable(discount, currency=price.currency)
             discount_service.record_redemption(discount)
-        now = datetime.now(UTC)
+        now = utcnow()
         trial_ends = (
             now + timedelta(days=plan.trial_days) if plan.trial_days > 0 else None
         )
@@ -224,6 +228,7 @@ class SubscriptionService:
             current_period_start=now,
             current_period_end=add_interval(now, plan.interval_unit, plan.interval_count),
         )
+        self._emit_created(subscription)
         self._first_invoice_if_active(subscription, period_start=now)
         return subscription
 
@@ -256,15 +261,89 @@ class SubscriptionService:
 
     def _transition(self, subscription: Subscription, target: SubscriptionStatus) -> Subscription:
         assert_subscription_transition(subscription.status, target)
+        previous = subscription.status
         subscription.status = target
+        emit_subscription_status(self._session, subscription, previous=previous)
         return subscription
 
+    def _emit_created(self, subscription: Subscription) -> None:
+        emit_event(
+            self._session,
+            customer_id=subscription.customer_id,
+            event_type="subscription.created",
+            data={
+                "subscription_id": str(subscription.id),
+                "customer_id": str(subscription.customer_id),
+                "plan_id": str(subscription.plan_id),
+                "price_id": str(subscription.price_id),
+                "status": subscription.status.value,
+                "currency": subscription.currency,
+                "quantity": subscription.quantity,
+                "unit_amount_minor": subscription.unit_amount_minor,
+                "current_period_start": (
+                    subscription.current_period_start.isoformat()
+                    if subscription.current_period_start
+                    else None
+                ),
+                "current_period_end": (
+                    subscription.current_period_end.isoformat()
+                    if subscription.current_period_end
+                    else None
+                ),
+                "trial_ends_at": (
+                    subscription.trial_ends_at.isoformat()
+                    if subscription.trial_ends_at
+                    else None
+                ),
+            },
+        )
+
     def cancel(self, subscription_id: uuid.UUID, *, actor: User,
-               reason: str | None) -> Subscription:
+               reason: str | None, at_period_end: bool = False) -> Subscription:
+        """Cancel now, or schedule cancellation for the end of the period.
+
+        Scheduled cancellation deliberately keeps the subscription live and
+        does not touch ``canceled_at``: the customer paid through the period
+        end. The billing cycle performs the final transition and issues no
+        renewal invoice (``cancel_at_period_end``).
+        """
         subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
+        if at_period_end:
+            if subscription.status in (
+                SubscriptionStatus.canceled,
+                SubscriptionStatus.expired,
+            ):
+                raise ConflictError("This subscription has already ended.")
+            end = (
+                subscription.trial_ends_at
+                if subscription.status == SubscriptionStatus.trialing
+                else subscription.current_period_end
+            )
+            if end is None:
+                raise ValidationError(
+                    "This subscription has no period end to cancel at; cancel immediately.",
+                    details={"field": "at_period_end"},
+                )
+            if subscription.cancel_at_period_end:
+                return subscription  # idempotent scheduling
+            subscription.cancel_at_period_end = True
+            subscription.canceled_reason = reason
+            emit_event(
+                self._session,
+                customer_id=subscription.customer_id,
+                event_type="subscription.cancel_scheduled",
+                data={
+                    "subscription_id": str(subscription.id),
+                    "customer_id": str(subscription.customer_id),
+                    "cancel_at": end.isoformat(),
+                    "reason": reason,
+                },
+            )
+            return subscription
         self._transition(subscription, SubscriptionStatus.canceled)
-        subscription.canceled_at = datetime.now(UTC)
+        subscription.canceled_at = utcnow()
         subscription.canceled_reason = reason
+        subscription.cancel_at_period_end = False
         return subscription
 
     def pause(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
@@ -281,7 +360,7 @@ class SubscriptionService:
         """
         subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
         subscription = self._transition(subscription, SubscriptionStatus.active)
-        now = datetime.now(UTC)
+        now = utcnow()
         stale = (
             subscription.current_period_start is None
             or subscription.current_period_end is None
@@ -522,7 +601,7 @@ class SubscriptionService:
         )
         return self._build_preview(
             subscription, plan=plan, price=price, quantity=new_quantity,
-            now=datetime.now(UTC),
+            now=utcnow(),
         )
 
     def change_plan(
@@ -560,7 +639,7 @@ class SubscriptionService:
         plan, price, new_quantity = self._resolve_change_target(
             subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
         )
-        now = datetime.now(UTC)
+        now = utcnow()
         preview = self._build_preview(
             subscription, plan=plan, price=price, quantity=new_quantity, now=now
         )
@@ -595,6 +674,22 @@ class SubscriptionService:
                 "This customer already has a live subscription on that plan. "
                 "Change or cancel that subscription first."
             ) from exc
+        emit_event(
+            self._session,
+            customer_id=subscription.customer_id,
+            event_type="subscription.plan_changed",
+            data={
+                "subscription_id": str(subscription.id),
+                "customer_id": str(subscription.customer_id),
+                "from_plan_id": str(old_plan.id) if old_plan is not None else None,
+                "to_plan_id": str(plan.id),
+                "to_price_id": str(price.id),
+                "quantity": new_quantity,
+                "currency": subscription.currency,
+                "proration_invoice_id": str(invoice.id) if invoice is not None else None,
+                "charge_today_minor": preview.charge_today.total_minor,
+            },
+        )
         return subscription, invoice, preview
 
     def activate_trial_end(self, subscription_id: uuid.UUID) -> Subscription:

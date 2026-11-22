@@ -129,7 +129,10 @@ def cancel_subscription(
     actor: Annotated[User, Depends(get_current_user)],
 ) -> Subscription:
     return SubscriptionService(session).cancel(
-        subscription_id, actor=actor, reason=payload.reason
+        subscription_id,
+        actor=actor,
+        reason=payload.reason,
+        at_period_end=payload.at_period_end,
     )
 
 

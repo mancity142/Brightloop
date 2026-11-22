@@ -17,7 +17,6 @@ zero, which is identical for the non-negative values used here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from sqlalchemy import (
     BigInteger,
@@ -30,6 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.models.catalog import IntervalUnit, Plan
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
@@ -98,7 +98,7 @@ class AnalyticsService:
         self._session = session
 
     def snapshot(self) -> dict[str, object]:
-        now = datetime.now(UTC)
+        now = utcnow()
         month_start = now.replace(
             day=1, hour=0, minute=0, second=0, microsecond=0
         )

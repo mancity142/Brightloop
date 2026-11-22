@@ -8,6 +8,8 @@ in development it relays through Mailpit over plain SMTP.
 from __future__ import annotations
 
 import smtplib
+from dataclasses import dataclass
+from email.message import EmailMessage
 from typing import Protocol
 
 import structlog
@@ -18,16 +20,38 @@ from app.core.metrics import increment_counter
 logger = structlog.get_logger(__name__)
 
 
+@dataclass(frozen=True)
+class EmailAttachment:
+    filename: str
+    content_type: str
+    data: bytes
+
+
 class EmailSender(Protocol):
-    def send(self, to: str, subject: str, body: str) -> None: ...
+    def send(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        attachment: EmailAttachment | None = None,
+    ) -> None: ...
 
 
 class InMemoryEmailSender:
     def __init__(self) -> None:
-        self.sent: list[dict[str, str]] = []
+        self.sent: list[dict[str, object]] = []
 
-    def send(self, to: str, subject: str, body: str) -> None:
-        self.sent.append({"to": to, "subject": subject, "body": body})
+    def send(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        attachment: EmailAttachment | None = None,
+    ) -> None:
+        message: dict[str, object] = {"to": to, "subject": subject, "body": body}
+        if attachment is not None:
+            message["attachment"] = attachment
+        self.sent.append(message)
         increment_counter("bl_email_send_total", result="sent")
 
 
@@ -45,11 +69,26 @@ class SmtpEmailSender:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    def send(self, to: str, subject: str, body: str) -> None:
-        message = (
-            f"From: {self._settings.email_from}\r\nTo: {to}\r\n"
-            f"Subject: {subject}\r\n\r\n{body}"
-        )
+    def send(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        attachment: EmailAttachment | None = None,
+    ) -> None:
+        message = EmailMessage()
+        message["From"] = self._settings.email_from
+        message["To"] = to
+        message["Subject"] = subject
+        message.set_content(body)
+        if attachment is not None:
+            maintype, _, subtype = attachment.content_type.partition("/")
+            message.add_attachment(
+                attachment.data,
+                maintype=maintype or "application",
+                subtype=subtype or "octet-stream",
+                filename=attachment.filename,
+            )
         try:
             s: smtplib.SMTP
             if self._settings.smtp_tls == "ssl":
@@ -65,7 +104,9 @@ class SmtpEmailSender:
                     s.starttls()
                 if self._settings.smtp_user and self._settings.smtp_password:
                     s.login(self._settings.smtp_user, self._settings.smtp_password)
-                s.sendmail(self._settings.email_from, [to], message)
+                s.sendmail(
+                    self._settings.email_from, [to], message.as_string()
+                )
         except Exception:
             # Surfaced in logs for operators and re-raised so the outbox
             # records a retryable failure instead of a false "sent".

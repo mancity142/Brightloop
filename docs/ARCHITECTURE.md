@@ -25,6 +25,8 @@ Middleware stack (outermost last)
    ├── MetricsMiddleware          counters + latency into app/core/metrics.py
    ├── RequestContextMiddleware   X-Request-ID, structured access log
    ├── DbTransactionMiddleware    one transaction per request (DECISIONS-021)
+   │     ├── Idempotency-Key claim/replay/record (DECISIONS-060)
+   │     └── business clock bound from app.state.clock (DECISIONS-061)
    └── CORSMiddleware
    │
    ▼
@@ -64,17 +66,28 @@ Rules the layers enforce:
   by staff.
 - **Subscriptions**: status machine `trialing → active → past_due →
   paused/canceled/expired` guarded by `assert_subscription_transition`;
-  carry plan/price snapshots, currency, quantity, optional discount/tax.
+  carry plan/price snapshots, currency, quantity, optional discount/tax,
+  and `cancel_at_period_end` for a scheduled, no-renewal cancellation
+  (DECISIONS-061). Plan features are templates; a customer's entitlements
+  are resolved from live subscription rows, not copied.
 - **Billing engine** (`services/billing_engine.py`): one worker cycle
-  activates trials, issues renewal/first invoices (sequential
-  `INV-######` numbers via the row-locked `document_counters`), and marks
-  overdue invoices' subscriptions `past_due`.
+  activates trials, ends scheduled cancellations without an invoice,
+  issues renewal/first invoices (sequential `INV-######` numbers via the
+  row-locked `document_counters`), and marks overdue invoices'
+  subscriptions `past_due`. The whole cycle takes a
+  `pg_try_advisory_xact_lock`, so an overlapping worker run reports
+  `skipped_locked` instead of double-billing.
 - **Invoices**: `open → paid` or `open → void`; line items snapshot the
-  price at issue time; `amount_paid_minor` advances with payments.
+  price at issue time; `amount_paid_minor` advances with payments. At
+  issuance the invoice also freezes `billing_snapshot` (JSONB), the only
+  input to deterministic PDF rendering (DECISIONS-062).
 - **Payments**: every attempted capture; `(gateway, gateway_payment_id)`
   unique (webhook replay = no double money). Application rules live in
-  `PaymentService`: payments apply only to open invoices, overpayment is
-  rejected, a paid invoice reactivates a `past_due` subscription.
+  `PaymentService`: payments apply only to open invoices, manual
+  overpayment is rejected, gateway overpayment credits only the remaining
+  balance, a late capture on a settled invoice is recorded as
+  `unapplied` (never double-credited), and a paid invoice reactivates a
+  `past_due` subscription.
 - **Refunds** (DECISIONS-028): staff-recorded credit notes against paid
   invoices, FIFO-allocated across succeeded payments (one immutable
   `Refund` row per allocation, sequential `CN-` numbers). Full refund
@@ -91,6 +104,8 @@ Rules the layers enforce:
 `app/services/gateways.py` defines the `PaymentGateway` protocol:
 - `mock` - deterministic dev/test gateway (signed `X-Signature`
   webhooks).
+- `chaos` - sandbox gateway for failure/duplicate/out-of-order/stale
+  sequences (`app/scripts/chaos_gateway.py`); same signed contract.
 - `razorpay` - real Payment Links adapter; per-request Basic auth;
   injectable `httpx.Client` (tests assert the exact request bytes);
   unconfigured keys raise a loud error - nothing pretends to charge.
@@ -117,24 +132,33 @@ the httpOnly session cookie stays a first-party cookie:
 ## Background work
 
 The billing worker (`backend/app/worker.py`) runs the billing cycle on a
-schedule (APScheduler) against the same database. In the demo stack it
-starts only after the backend is healthy, and the cycle result is
-structured output (activated/renewal/first invoices, past-due marked) -
-reported honestly, never estimated.
+schedule (APScheduler) against the same database. Each cycle binds an
+injectable business clock, runs billing/dunning/retention in one
+transaction, then delivers queued email and webhooks after commit. The
+cycle is advisory-locked; completed `Idempotency-Key` rows older than
+seven days are purged there. Cycle results are structured output
+(activated/renewal/first invoices, scheduled cancellations, past-due
+marked, emails/webhooks, purges) - reported honestly, never estimated.
 
 ## Observability & ops
 
 - Structured JSON logs with `X-Request-ID` correlation;
   `request_failed` carries tracebacks (response bodies never do).
 - `/health` (liveness), `/ready` (DB readiness), `/metrics` (Prometheus
-  text, staff RBAC, path-template labels - DECISIONS-030).
+  text, staff RBAC, path-template labels - DECISIONS-030), including
+  `bl_ledger_invariant_violations_total` and per-rule gauges. The
+  read-only CLI `python -m app.scripts.check_invariants` runs the same
+  checks and exits non-zero on any violation.
 - Runbook: `docs/OPERATIONS.md`. Limitations are stated there, not
   hidden (single-process metrics, no automated backups shipped).
 
 ## Testing posture
 
-- Backend: 179 pytest tests against the real app + real Postgres
-  (`brightloop_test`), including webhook signature/replay and RBAC paths.
+- Backend: 333 pytest tests against the real app + real Postgres
+  (`brightloop_test`), including webhook signature/replay, idempotency,
+  scheduled cancellation, late/duplicate Payment Link captures, PDF
+  determinism, ledger invariants and RBAC paths. Coverage gate 92%
+  (measured 93.50% at the Phase 56 close).
 - Frontend: vitest unit tests for API client and formatting; production
   build must be clean (tsc).
 - E2E: Playwright on dedicated ports (DECISIONS-025) covering register →

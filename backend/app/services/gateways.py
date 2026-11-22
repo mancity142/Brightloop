@@ -69,6 +69,26 @@ class MockGateway:
         )
 
 
+class ChaosGateway(MockGateway):
+    """Sandbox gateway for failure-mode exercises (Phase 56).
+
+    It behaves exactly like ``mock`` for checkout creation, but lives under
+    its own name so demo/test traffic cannot be confused with the ordinary
+    mock gateway. Captures arrive as signed ``POST /webhooks/chaos`` calls;
+    ``app.scripts.chaos_gateway`` drives failure/duplicate/stale sequences.
+    """
+
+    name = "chaos"
+
+    def create_intent(self, invoice: Invoice, *, amount_minor: int) -> MockPaymentIntent:
+        from secrets import token_hex
+
+        return MockPaymentIntent(
+            gateway_payment_id=f"chaospay_{token_hex(12)}",
+            checkout_url=f"/mock-checkout/{invoice.number}?gateway=chaos",
+        )
+
+
 class RazorpayGateway:
     """Real Razorpay adapter via Payment Links (hosted checkout page).
 
@@ -234,6 +254,7 @@ class StripeGateway:
 
 _GATEWAYS: dict[str, PaymentGateway] = {
     "mock": MockGateway(),
+    "chaos": ChaosGateway(),
     "razorpay": RazorpayGateway(
         key_id=get_settings().razorpay_key_id,
         key_secret=get_settings().razorpay_key_secret,

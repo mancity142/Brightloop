@@ -10,6 +10,7 @@ import jwt
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.core.clock import Clock, current_clock
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.errors import AuthenticationError, PermissionDeniedError
@@ -20,6 +21,7 @@ from app.repositories.user_repository import UserRepository
 from app.services.email import EmailSender
 
 __all__ = [
+    "get_clock",
     "get_current_user",
     "get_db",
     "get_email_sender",
@@ -90,3 +92,8 @@ def get_metrics_actor(
 
 def get_email_sender(request: Request) -> EmailSender:
     return request.app.state.email_sender
+
+
+def get_clock(request: Request) -> Clock:
+    """The app's injectable business clock (Phase 56)."""
+    return getattr(request.app.state, "clock", None) or current_clock()

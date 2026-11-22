@@ -8,12 +8,13 @@ are kept for tax/accounting (see ``app/services/gdpr.py``).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
 from sqlalchemy import delete, or_, select
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.user import PasswordResetToken
@@ -23,7 +24,7 @@ logger = structlog.get_logger(__name__)
 
 def purge_expired_reset_tokens(session: Any, *, now: datetime | None = None) -> int:
     """Delete used or long-expired password-reset tokens; returns the count."""
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     grace = timedelta(days=get_settings().retention_reset_token_days)
     cutoff = now - grace
     doomed = session.scalars(
@@ -51,7 +52,7 @@ def purge_outbox(session: Any, *, now: datetime | None = None) -> int:
     Bodies are already blanked on reaching a terminal state, so this is
     metadata cleanup rather than a privacy boundary.
     """
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     cutoff = now - timedelta(days=get_settings().retention_outbox_days)
     result = session.execute(
         delete(OutboxEmail).where(

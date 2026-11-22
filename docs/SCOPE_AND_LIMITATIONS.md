@@ -12,14 +12,19 @@ below is real in the code as committed.
 A working subscription management and recurring-billing platform:
 product catalog with immutable prices, quotes, subscriptions with a
 lifecycle state machine, an automated billing engine (trial activation,
-renewal invoices, pro-rated changes, past-due marking), discounts,
-payments (manual records, mock-gateway checkout, Razorpay Payment Links
-adapter, HMAC-authenticated webhooks), staff-recorded refunds as credit
-notes with FIFO allocation, CSV bank-statement reconciliation with
+renewal invoices, pro-rated changes, past-due marking,
+cancel-at-period-end), plan features resolved into customer
+entitlements, discounts, payments (manual records, mock/chaos-gateway
+checkout, Razorpay and Stripe Payment Link adapters,
+HMAC-authenticated webhooks), staff-recorded refunds as credit notes
+with FIFO allocation, CSV bank-statement reconciliation with
 deterministic matching, MRR/revenue/receivables analytics, an admin
 portal and a customer portal (React), a one-command Docker demo stack,
-Prometheus metrics, and an ops runbook. Money is integer minor units
-with ISO 4217 codes everywhere; there are no floats in the money path.
+Prometheus metrics with a read-only ledger invariant check,
+immutable invoice snapshots rendered to deterministic PDFs, an API-wide
+`Idempotency-Key` contract, and an ops runbook. Money is integer minor
+units with ISO 4217 codes everywhere; there are no floats in the money
+path.
 
 ## Explicit non-goals (never claimed, not built)
 
@@ -97,9 +102,12 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   final step. Real automated card retries need gateway-side subscription
   features.
 - **The billing worker is a single APScheduler process** with no leader
-  election; running two workers against one database would double-run
-  billing windows unless the DB-level idempotency holds. The demo runs
-  exactly one.
+  election. The cycle itself is now guarded by
+  `pg_try_advisory_xact_lock` (Phase 56): a second worker or an
+  admin-triggered run finds the lock held and returns
+  `skipped_locked` instead of double-issuing. The advisory lock is
+  process-local to PostgreSQL, so it is real protection, but the
+  deployment still runs exactly one worker and has no autoscaling story.
 - **Backups are scheduled logical dumps; disaster recovery is manual.**
   The `backup` service (compose profile `backups`) runs `pg_dump` on an
   interval into a local volume with retention + sha256 manifests
@@ -149,6 +157,29 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
   coverage gate. Residual honesty note: green CI proves the same
   commands that pass locally also pass on GitHub runners - it does not
   add new coverage beyond what the gates test.
+- **Idempotency has a bounded replay window.** Completed
+  `Idempotency-Key` rows and cached responses are purged after seven
+  days (Phase 56); a retry after that executes again. Auth routes are
+  excluded, and only JSON responses up to 2 MiB are cached (larger
+  replays carry `Idempotency-Body-Omitted` and no body).
+- **Invoice PDFs are deterministic but Latin-1.** The renderer uses the
+  built-in Helvetica family, so non-Latin customer text is replaced on
+  the PDF (the exact original strings remain in the JSONB snapshot). No
+  embedded Unicode font or typographic layout engine ships yet.
+- **Snapshot immutability is application-enforced.** No database
+  trigger prevents a direct `UPDATE invoices SET billing_snapshot = ...`;
+  the guarantee is that application code writes it once at issuance and
+  renders only that value.
+- **A late `unapplied` gateway capture is recorded, not refunded.**
+  Phase 56 prevents ledger double-crediting, but reversing the excess is
+  still a manual gateway/operator action; there is no automated
+  gateway-side refund API call.
+- **Entitlements are descriptive.** Plan features resolve from live
+  subscription state, but no shipped product surface enforces them and
+  there is no usage metering yet.
+- **Concurrency evidence is local.** Row/advisory locks, late Payment
+  Link behaviour and the stale-capture path are covered by integration
+  tests and local probes, not by a multi-replica or sustained load test.
 
 ## Quality gates at Stage B close (measured, 2026-11-15)
 
@@ -158,3 +189,16 @@ with ISO 4217 codes everywhere; there are no floats in the money path.
 - Dependency audit: OSV.dev (43 pinned backend packages) clean;
   `npm audit --omit=dev` clean after the react-router-dom 7.18.5
   upgrade.
+
+## Current backend gates (measured, 2026-11-22)
+
+- Backend: **333 tests passed**, coverage **93.50%** (gate 92), ruff
+  clean, mypy clean (100 source files).
+- Phase 51/52 (entitlements, outbound webhooks) and Phase 56
+  (idempotency, scheduled cancellation, Payment Link hardening,
+  deterministic invoice PDFs, ledger reconciliation) are included.
+- Fresh-database migration chain reaches `0017_app_ledger_depth`; demo
+  seed leaves all nine ledger invariants at zero; a live Uvicorn probe
+  returned `bl_ledger_invariant_violations_total 0`.
+- These are local/CI numbers. Stage E's last recorded E2E run remains
+  19/19 and is not part of CI.

@@ -268,7 +268,9 @@ def test_dunning_email_failure_is_retried_not_lost(
     _set_due_date(invoice["id"], _overdue(1))
 
     class _BrokenSender:
-        def send(self, to: str, subject: str, body: str) -> None:
+        def send(
+            self, to: str, subject: str, body: str, attachment=None
+        ) -> None:
             raise OSError("smtp down")
 
     stats = _run_ladder(_BrokenSender())
@@ -280,7 +282,11 @@ def test_dunning_email_failure_is_retried_not_lost(
     factory = get_session_factory()
     session = factory()
     try:
-        row = session.scalar(select(OutboxEmail))
+        # Issuing the subscription also queued (and delivered) its invoice
+        # email, so select the dunning notice specifically.
+        row = session.scalar(
+            select(OutboxEmail).where(OutboxEmail.subject.contains("Payment reminder"))
+        )
         assert row is not None
         assert row.status == OutboxStatus.pending  # retry scheduled
         assert row.attempts == 1

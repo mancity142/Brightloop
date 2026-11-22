@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
 from app.core.money import round_half_up
@@ -36,10 +37,14 @@ from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import UserRole
 from app.repositories.catalog_repository import CatalogRepository
 from app.services.discount_service import compute_discount_minor
+from app.services.invoice_documents import attach_invoice_document
+from app.services.webhooks import emit_event
 
 logger = structlog.get_logger(__name__)
 
 INVOICE_PREFIX = "INV"
+# Advisory-lock key for "one billing cycle at a time" (Phase 56).
+CYCLE_LOCK_KEY = "brightloop:billing_cycle"
 
 
 @dataclass
@@ -48,6 +53,8 @@ class BillingRunStats:
     renewal_invoices: int = 0
     first_invoices: int = 0
     past_due_marked: int = 0
+    scheduled_cancellations: int = 0
+    skipped_locked: int = 0
     numbers: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
@@ -56,6 +63,8 @@ class BillingRunStats:
             "renewal_invoices": self.renewal_invoices,
             "first_invoices": self.first_invoices,
             "past_due_marked": self.past_due_marked,
+            "scheduled_cancellations": self.scheduled_cancellations,
+            "skipped_locked": self.skipped_locked,
             "invoices": list(self.numbers),
         }
 
@@ -87,7 +96,7 @@ def has_other_overdue_invoice(
     invoice remains (Phase 49). The caller passes the invoice it just
     settled/voided so only the *others* are counted.
     """
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     count = session.scalar(
         select(func.count())
         .select_from(Invoice)
@@ -170,6 +179,47 @@ def compute_amounts(
     )
 
 
+def invoice_event_data(invoice: Invoice) -> dict[str, object]:
+    """The public, customer-safe shape of an invoice for webhook receivers."""
+    return {
+        "invoice_id": str(invoice.id),
+        "number": invoice.number,
+        "subscription_id": str(invoice.subscription_id),
+        "customer_id": str(invoice.customer_id),
+        "currency": invoice.currency,
+        "status": invoice.status.value,
+        "period_start": invoice.period_start.isoformat(),
+        "period_end": invoice.period_end.isoformat(),
+        "subtotal_minor": invoice.subtotal_minor,
+        "discount_minor": invoice.discount_minor,
+        "tax_minor": invoice.tax_minor,
+        "total_minor": invoice.total_minor,
+        "amount_paid_minor": invoice.amount_paid_minor,
+        "issued_at": invoice.issued_at.isoformat(),
+        "due_date": invoice.due_date.isoformat(),
+    }
+
+
+def emit_subscription_status(
+    session: Session,
+    subscription: Subscription,
+    *,
+    previous: SubscriptionStatus,
+) -> None:
+    """Record a webhook for a status change that is already being made."""
+    emit_event(
+        session,
+        customer_id=subscription.customer_id,
+        event_type="subscription.status_changed",
+        data={
+            "subscription_id": str(subscription.id),
+            "from_status": previous.value,
+            "to_status": subscription.status.value,
+            "plan_id": str(subscription.plan_id),
+        },
+    )
+
+
 def write_invoice(
     session: Session,
     subscription: Subscription,
@@ -211,6 +261,14 @@ def write_invoice(
         )
     )
     session.flush()
+    attach_invoice_document(session, invoice, subscription)
+    emit_event(
+        session,
+        customer_id=invoice.customer_id,
+        event_type="invoice.created",
+        data=invoice_event_data(invoice),
+        occurred_at=now,
+    )
     return invoice
 
 
@@ -285,8 +343,68 @@ def _advance_period(
 def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[str, object]:
     """Run all billing duties; returns stats for logging/ops."""
     stats = BillingRunStats()
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     catalog = CatalogRepository(session)
+
+    # One cycle at a time (Phase 56). The worker tick and an admin-triggered
+    # run can otherwise overlap; the advisory transaction lock makes the
+    # second run a fast no-op instead of a pile-up of row locks. It is
+    # released automatically when this transaction commits or rolls back.
+    lock_acquired = session.scalar(
+        select(func.pg_try_advisory_xact_lock(func.hashtextextended(CYCLE_LOCK_KEY, 0)))
+    )
+    if not lock_acquired:
+        stats.skipped_locked = 1
+        logger.info("billing_cycle_skipped_lock_held", ran_at=now.isoformat())
+        return stats.as_dict()
+
+    # 0) Scheduled cancellations (Phase 56). Honour the promise: service
+    # continues to the end of the trial/paid period, then the subscription
+    # ends with NO renewal invoice. Running before trials/renewals means the
+    # later queries never see these rows.
+    scheduled = session.scalars(
+        select(Subscription)
+        .where(
+            Subscription.cancel_at_period_end.is_(True),
+            Subscription.status.in_(
+                (
+                    SubscriptionStatus.trialing,
+                    SubscriptionStatus.active,
+                    SubscriptionStatus.past_due,
+                    SubscriptionStatus.paused,
+                )
+            ),
+            or_(
+                and_(
+                    Subscription.status == SubscriptionStatus.trialing,
+                    Subscription.trial_ends_at.isnot(None),
+                    Subscription.trial_ends_at <= now,
+                ),
+                and_(
+                    Subscription.status != SubscriptionStatus.trialing,
+                    Subscription.current_period_end.isnot(None),
+                    Subscription.current_period_end <= now,
+                ),
+            ),
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    for subscription in scheduled:
+        previous_status = subscription.status
+        assert_subscription_transition(
+            subscription.status, SubscriptionStatus.canceled
+        )
+        subscription.status = SubscriptionStatus.canceled
+        subscription.canceled_at = now
+        emit_subscription_status(
+            session, subscription, previous=previous_status
+        )
+        stats.scheduled_cancellations += 1
+
+    # Sessions run with ``autoflush=False``, so make the cancellations visible
+    # to the trial/renewal SELECTs below before they run. Without this the
+    # same rows would still look due and get renewed.
+    session.flush()
 
     # Row locks (Phase 48): SKIP LOCKED makes concurrent cycles safe. The
     # worker and a manual admin run can overlap; without the lock both
@@ -307,8 +425,12 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     for subscription in trials:
         trial_end = subscription.trial_ends_at
         assert trial_end is not None
+        previous_status = subscription.status
         assert_subscription_transition(subscription.status, SubscriptionStatus.active)
         subscription.status = SubscriptionStatus.active
+        emit_subscription_status(
+            session, subscription, previous=previous_status
+        )
         plan = catalog.get_plan(subscription.plan_id)
         if plan is None:
             continue
@@ -368,8 +490,12 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         overdue_subscription = session.get(Subscription, db_invoice.subscription_id)
         if overdue_subscription is None or overdue_subscription.status != SubscriptionStatus.active:
             continue  # past_due stays past_due; ended subscriptions are untouched
+        previous_status = overdue_subscription.status
         assert_subscription_transition(overdue_subscription.status, SubscriptionStatus.past_due)
         overdue_subscription.status = SubscriptionStatus.past_due
+        emit_subscription_status(
+            session, overdue_subscription, previous=previous_status
+        )
         stats.past_due_marked += 1
 
     logger.info(
@@ -417,7 +543,13 @@ class InvoiceService:
         if invoice.amount_paid_minor != 0:
             raise ConflictError("Invoices with recorded payments cannot be voided.")
         invoice.status = InvoiceStatus.void
-        invoice.voided_at = datetime.now(UTC)
+        invoice.voided_at = utcnow()
+        emit_event(
+            self._session,
+            customer_id=invoice.customer_id,
+            event_type="invoice.voided",
+            data=invoice_event_data(invoice),
+        )
         # Voiding the invoice that caused past_due must clear the flag once
         # no other overdue invoice remains; otherwise a waived charge would
         # leave the subscription permanently past_due with nothing to pay
@@ -432,8 +564,12 @@ class InvoiceService:
                 exclude_invoice_id=invoice.id,
             )
         ):
+            previous_status = subscription.status
             assert_subscription_transition(
                 subscription.status, SubscriptionStatus.active
             )
             subscription.status = SubscriptionStatus.active
+            emit_subscription_status(
+                self._session, subscription, previous=previous_status
+            )
         return invoice

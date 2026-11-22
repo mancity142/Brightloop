@@ -33,7 +33,7 @@ class ManualPaymentCreate(BaseModel):
 
 
 class CheckoutRequest(BaseModel):
-    gateway: Literal["mock", "razorpay", "stripe"] = "mock"
+    gateway: Literal["mock", "chaos", "razorpay", "stripe"] = "mock"
 
 
 class CheckoutResponse(BaseModel):

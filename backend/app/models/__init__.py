@@ -3,6 +3,7 @@
 from app.models.catalog import (  # noqa: F401
     IntervalUnit,
     Plan,
+    PlanFeature,
     PlanStatus,
     Price,
     Product,
@@ -15,6 +16,7 @@ from app.models.discounts import (  # noqa: F401
     DiscountType,
 )
 from app.models.dunning import DunningAttempt, DunningKind  # noqa: F401
+from app.models.idempotency import IdempotencyKey  # noqa: F401
 from app.models.invoices import (  # noqa: F401
     DocumentCounter,
     Invoice,
@@ -34,4 +36,10 @@ from app.models.user import (  # noqa: F401
     PasswordResetToken,
     User,
     UserRole,
+)
+from app.models.webhooks import (  # noqa: F401
+    WebhookDelivery,
+    WebhookDeliveryStatus,
+    WebhookEndpoint,
+    WebhookEvent,
 )

@@ -1775,3 +1775,191 @@ from the old docs.
 
 ---
 
+## DECISIONS-058 - Phase 51: entitlements are resolved, never copied
+
+**Decision**: A plan stores feature *templates* in `plan_features`. A
+customer's effective entitlements are computed from their live
+subscription rows on every read by `EntitlementService`. There is no
+per-customer entitlement table and no provisioning step.
+
+**Why**: The platform already has one authoritative subscription state
+machine. Copying features into a second per-customer record would create
+a second thing to keep in sync, and the failure mode is silent: a
+cancelled customer keeps paid features, or a resumed customer loses them.
+Resolution also makes "why does this customer have this?" answerable: the
+response carries each contributing subscription.
+
+**Rules**:
+- Trialing, active and past-due subscriptions grant features; paused,
+  cancelled and expired do not. Past-due keeps access until the dunning
+  ladder suspends, matching DECISIONS-056.
+- Overlapping grants of the same key take the largest limit; unlimited
+  wins. Every source is reported.
+- Feature writes are a full replace per plan, admin-only, and reject
+  duplicate keys, so a partial edit cannot survive a failed request.
+
+**Alternatives**: (a) materialize entitlements on subscription change -
+rejected for the drift risk above; (b) push limits into a policy engine -
+rejected because the product has no policy surface consuming them yet;
+(c) boolean-only features - rejected because seats/usage limits are the
+obvious next requirement.
+
+---
+
+## DECISIONS-059 - Phase 52: outbound webhooks use event + delivery outbox rows
+
+**Decision**: A business service calls `emit_event` inside its own
+transaction. One `webhook_events` row and one `webhook_deliveries` row per
+subscribed endpoint are committed with the business change. The worker
+delivers after commit with HMAC signatures, exponential backoff, a cap of
+eight attempts and a dead-letter row that remains replayable.
+
+**Why**: The same reason as the email outbox (DECISIONS-054). A customer's
+broken endpoint must never roll back an invoice or a payment, and an event
+must not be lost because the process died between the business commit and
+the HTTP call. Writing deliveries in the transaction makes "the event
+happened" and "the event will be attempted" one atomic fact.
+
+**Rules**:
+- At-least-once delivery; receivers deduplicate on the event id. Exactly
+  once is not promised.
+- Each endpoint has its own encrypted HMAC secret, shown once at creation
+  or rotation. The signature covers the raw body plus a timestamp.
+- URLs are re-validated before every attempt; non-HTTPS and private,
+  loopback and link-local targets are rejected (SSRF).
+- Delivery history is retained only while terminal rows are useful;
+  erasure removes configuration and history with the data subject.
+
+**Alternatives**: (a) send inline from the service - rejected: a slow
+endpoint would hold the invoice transaction; (b) a message broker -
+rejected for one worker and one host (DECISIONS-057); (c) fire-and-forget
+with no delivery rows - rejected because failures would be invisible.
+
+---
+
+## DECISIONS-060 - Phase 56: API idempotency is a PostgreSQL row in the business transaction
+
+**Decision**: `Idempotency-Key` is implemented in middleware with an
+`idempotency_keys` table. The claim is inserted in the request-scoped
+session before the handler runs; the handler's business writes and the
+completed key/response commit together. If the request fails, the whole
+transaction rolls back and the key disappears.
+
+**Contract**:
+- Scope is the verified, revocation-checked JWT user id. An anonymous or
+  logged-out request is rejected before any cached body could be served.
+- Same key, same request bytes: replay the stored JSON response with
+  `Idempotency-Replayed: true`, without executing the handler.
+- Same key, different request bytes: `422 idempotency_key_reused`.
+- Concurrent use while the first request is in flight:
+  `409 idempotency_key_in_progress`.
+- Keys are 1-255 characters; only POST/PUT/PATCH/DELETE under `/api/v1/`
+  participate; `/api/v1/auth/*` is excluded so login/logout are always
+  real operations.
+- Responses are cached only when JSON and at most 2 MiB; larger or binary
+  responses still get key protection but an explicit
+  `Idempotency-Body-Omitted` marker on replay.
+- Completed keys are purged after seven days by the worker. This is a
+  bounded replay window, not an indefinite guarantee.
+
+**Why**: A retry after a network timeout is indistinguishable from a
+duplicate request. Doing the claim in the same transaction as the money
+write is the only way to guarantee "the operation happened exactly once
+or not at all": a separate store could commit a key for a rolled-back
+invoice, or lose a key for a committed invoice.
+
+**Alternatives**: (a) Redis `SETNX` before the handler - rejected: it
+cannot be atomic with the Postgres money transaction and its durability
+differs; (b) hash-only dedupe without response replay - rejected: clients
+need the original response id to continue; (c) indefinite retention -
+rejected because it grows a hot table without improving retry safety.
+
+---
+
+## DECISIONS-061 - Phase 56: cancel at period end, with an injectable business clock
+
+**Decision**: Cancellation has two modes. Immediate (the default)
+transitions to `canceled` now. `at_period_end=true` sets
+`cancel_at_period_end` and leaves the status untouched; the billing cycle
+ends the subscription at `trial_ends_at` or `current_period_end` and
+issues **no renewal invoice**. `canceled_at` is set only at the actual
+end.
+
+**Why**: "Cancel" and "stop billing now" are different customer intents.
+Ending service immediately after a customer has paid through month-end is
+a refund dispute; renewing them after they asked to leave is worse. The
+scheduled state is explicit, visible to the customer, and reversible by
+support before the period ends.
+
+**Clock**: `app/core/clock.py` provides `SystemClock`/`FrozenClock`
+behind a ContextVar and `utcnow()`. FastAPI middleware binds the app
+clock per request; the worker binds a clock per cycle; tests and scripts
+can freeze or advance business time. JWT `iat`/`exp` deliberately use
+real time: authentication is not business time.
+
+**Rules**:
+- Scheduling is idempotent; a second schedule request changes nothing.
+- A past-due subscription can still schedule cancellation; it ends at
+  the period end even if dunning is mid-ladder.
+- Already-ended subscriptions reject scheduling with 409.
+- The cycle flushes scheduled cancellations before the trial/renewal
+  queries (sessions run `autoflush=False`); a test pins both the trial
+  and active-period paths.
+
+**Alternatives**: (a) only immediate cancellation - rejected: it creates
+refund work and bad customer experience; (b) a separate scheduled-jobs
+table - rejected because the subscription already has the dates and a
+second source of truth can drift; (c) monkeypatching `datetime` in tests
+- rejected as brittle and unable to drive the worker coherently.
+
+---
+
+## DECISIONS-062 - Phase 56: issued invoices are immutable snapshots rendered deterministically
+
+**Decision**: At issuance, everything needed to read the invoice is
+frozen into `invoices.billing_snapshot` (JSONB): seller identity, customer
+block, invoice dates/period, subscription/plan context, line items,
+totals, discount and tax. `GET /invoices/{id}/pdf` renders only that
+object, never live tables. Rendering uses reportlab
+`Canvas(invariant=1)`, built-in Helvetica and Latin-1 sanitisation, so
+the same snapshot produces byte-identical bytes.
+
+**Why**: An invoice is a financial document, not a view. If renaming a
+plan or correcting a customer address changed last month's PDF, the
+document would no longer match what the customer received and what the
+ledger recorded. Snapshotting at issuance also makes the PDF reproducible
+years later without reconstructing historical catalog state. Determinism
+makes tests (and future signed archives) meaningful.
+
+**Rules**:
+- The snapshot is written and the customer email (with PDF attachment) is
+  queued in the same transaction as the invoice. A rolled-back invoice
+  produces no email.
+- Void/refund are separate accounting events; they never mutate the
+  issued document. A refund test asserts the snapshot is unchanged.
+- Invoices created before this change have no snapshot and return `409`
+  instead of rendering mutable data.
+- GDPR erasure rewrites the snapshot's customer block, because the
+  retained document still contains personal data.
+- Terminal outbox rows blank attachment bytes along with the body.
+
+**Alternatives**: (a) render live from tables - rejected: mutable history;
+(b) store only the PDF bytes - rejected: the document would no longer be
+queryable or re-renderable, and a renderer bug would be unfixable;
+(c) embed a Unicode font - rejected for now: Helvetica keeps the output
+small and deterministic, and the exact original strings remain in the
+snapshot. The trade-off (non-Latin names replaced on the PDF) is recorded
+as a known limitation.
+
+**Also in this phase**: `PaymentStatus.unapplied` records a gateway
+capture that arrived after the invoice was settled (money is real but is
+not credited twice); gateway overpayment credits `min(capture,
+remaining)` and notes the excess; checkout and billing-cycle entry points
+use `pg_try_advisory_xact_lock` so concurrent workers/users skip instead
+of piling up. Ledger invariants are exposed as Prometheus gauges and a
+read-only CLI, because the service layer and the database should be
+checked by something that is neither.
+
+
+---
+

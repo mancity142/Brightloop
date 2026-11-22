@@ -56,6 +56,11 @@ class Settings(BaseSettings):
 
     # -- Billing -------------------------------------------------------------
     invoice_due_days: int = 7
+    # Seller identity printed on invoice PDFs. Keep the address empty until a
+    # real legal address is configured; the renderer omits blank lines.
+    invoice_seller_name: str = "Brightloop Billing"
+    invoice_seller_address: str = ""
+    invoice_seller_tax_id: str = ""
     # Dunning ladder (Stage D Phase 27): day offsets past the due date.
     # Position kinds: last-1 = final notice, last = suspend; rest reminders.
     dunning_schedule_days: str = "0,3,7,10"
@@ -65,6 +70,16 @@ class Settings(BaseSettings):
     # Outbox history (Phase 47): terminal email rows are purged after this
     # many days; bodies are blanked as soon as a row is terminal.
     retention_outbox_days: int = 30
+
+    # -- Outbound webhooks (Phase 52) ----------------------------------------
+    # Encrypts endpoint signing secrets at rest. Empty falls back to
+    # JWT_SECRET (development only): set an independent key in production.
+    webhook_secret_encryption_key: str = ""
+    # SSRF guard: deliveries must not reach loopback/private/link-local
+    # addresses. Enabled only for the test suite, which uses a local sink.
+    webhook_allow_private_hosts: bool = False
+    # Terminal (succeeded/dead) deliveries are pruned after this window.
+    retention_webhook_days: int = 30
 
     # -- Payments ------------------------------------------------------------
     payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"

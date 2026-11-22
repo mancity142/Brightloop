@@ -1,0 +1,120 @@
+"""Phase 56: ledger invariant reconciliation and metrics gauges."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.db import get_session_factory
+from app.models.invoices import Invoice, InvoiceStatus
+from app.models.payments import Payment, PaymentStatus, Refund
+from app.services.ledger_invariants import INVARIANT_NAMES, check_ledger_invariants
+from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
+    ADMIN,
+    _create_subscription,
+    _login,
+    _seed_billing_users,
+)
+
+pytestmark = pytest.mark.usefixtures("_seed_billing_users")
+
+
+def _counts() -> dict[str, int]:
+    session = get_session_factory()()
+    try:
+        return check_ledger_invariants(session)
+    finally:
+        session.close()
+
+
+def test_healthy_ledger_has_zero_violations(client: TestClient) -> None:
+    _create_subscription(client)  # active + invoice + tax + queued email
+    counts = _counts()
+    assert set(counts) == {*INVARIANT_NAMES, "total"}
+    assert counts["total"] == 0
+    assert all(value == 0 for value in counts.values())
+
+
+def test_total_math_corruption_is_detected(client: TestClient) -> None:
+    _create_subscription(client)
+    session = get_session_factory()()
+    try:
+        invoice = session.query(Invoice).one()
+        invoice.total_minor += 1
+        session.commit()
+    finally:
+        session.close()
+
+    counts = _counts()
+    assert counts["totals_math"] >= 1
+    assert counts["total"] >= 1
+
+
+def test_double_credit_corruption_is_detected(client: TestClient) -> None:
+    sub = _create_subscription(client)
+    invoice_id = uuid.UUID(sub["id"])
+    session = get_session_factory()()
+    try:
+        invoice = session.query(Invoice).filter(
+            Invoice.subscription_id == invoice_id
+        ).one()
+        invoice.amount_paid_minor = invoice.total_minor
+        invoice.status = InvoiceStatus.paid
+        session.commit()
+    finally:
+        session.close()
+
+    counts = _counts()
+    assert counts["amount_paid_matches_payments"] >= 1
+
+
+def test_refund_larger_than_payment_is_detected(client: TestClient) -> None:
+    sub = _create_subscription(client)
+    session = get_session_factory()()
+    try:
+        invoice = session.query(Invoice).filter(
+            Invoice.subscription_id == uuid.UUID(sub["id"])
+        ).one()
+        payment = Payment(
+            invoice_id=invoice.id,
+            customer_id=invoice.customer_id,
+            gateway="manual",
+            amount_minor=invoice.total_minor,
+            currency=invoice.currency,
+            status=PaymentStatus.succeeded,
+        )
+        session.add(payment)
+        session.flush()
+        session.add(
+            Refund(
+                number="CN-TEST-1",
+                invoice_id=invoice.id,
+                payment_id=payment.id,
+                customer_id=invoice.customer_id,
+                gateway="manual",
+                amount_minor=invoice.total_minor + 1,
+                currency=invoice.currency,
+            )
+        )
+        # Keep amount_paid consistent with the payment so only the refund
+        # rule fires.
+        invoice.amount_paid_minor = invoice.total_minor
+        invoice.status = InvoiceStatus.paid
+        session.commit()
+    finally:
+        session.close()
+
+    assert _counts()["refunds_exceed_payment"] >= 1
+
+
+def test_metrics_exposes_ledger_gauges(client: TestClient) -> None:
+    _create_subscription(client)
+    _login(client, ADMIN)
+    response = client.get("/api/v1/metrics")
+    assert response.status_code == 200
+    body = response.text
+    assert "bl_ledger_invariant_violations_total 0" in body
+    for name in INVARIANT_NAMES:
+        assert f'bl_ledger_invariant_violations{{invariant="{name}"}} 0' in body

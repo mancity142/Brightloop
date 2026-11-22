@@ -2285,3 +2285,198 @@ has a domain.
 - Open operator questions: billing jurisdictions (decides tax SaaS), a
   real SSO requirement (decides WorkOS), and the object-storage vendor
   (S3 vs R2 vs B2).
+
+---
+
+## Phase 51 - Plan features and resolved entitlements (2026-11-22)
+
+**Status**: Done. Code and tests written in the same working tree as
+Phases 52 and 56.
+
+**Done**
+- Migration `0015_plan_features`: `plan_features` templates
+  (`feature_key`, unlimited flag or integer limit, description) with one
+  row per key per plan. Feature edits are a single replace per plan, so a
+  failed request cannot leave a half-edited template.
+- `EntitlementService` resolves a customer's effective access from live
+  subscription rows every time: trial, active and past-due grants count;
+  paused, cancelled and expired do not. Overlapping grants take the
+  largest limit and report every source; a source that stops contributing
+  disappears on the next read, so there is no second copy to drift.
+- API: `GET /api/v1/entitlements`, `GET|PUT /api/v1/plans/{id}/features`
+  (admin-only writes), tenant-scoped reads for staff/admin and the owning
+  customer. Unknown feature payloads, duplicate keys and non-customer
+  targets are rejected with the standard error envelope.
+- Customer UI/API consumers can explain *why* access exists: the response
+  carries the per-subscription sources, not just a fused number.
+
+**Verification**
+- `tests/test_entitlements.py`: atomic replace, admin-only management,
+  invalid payloads, status-driven access (trial/active/past-due versus
+  paused/cancelled/expired), overlapping-limit aggregation, tenant
+  scoping. All pass in the full suite run recorded under Phase 56.
+
+**Known issues**
+- Entitlements are descriptive, not enforced by a separate policy engine:
+  no product surface in this repo consumes them yet. Usage metering
+  remains after the host is live (see `INTEGRATIONS.md`).
+
+---
+
+## Phase 52 - Outbound customer webhooks with a delivery outbox (2026-11-22)
+
+**Status**: Done. Code and tests written in the same working tree as
+Phases 51 and 56.
+
+**Done**
+- Migration `0016_webhooks`: `webhook_endpoints` (customer-scoped URL,
+  subscribed events, encrypted HMAC secret, active flag) and
+  `webhook_events` / `webhook_deliveries`. Events and one delivery row
+  per subscribed endpoint are written **inside the business
+  transaction**; delivery happens after commit, like the email outbox
+  (DECISIONS-054).
+- `POST|GET|PATCH|DELETE /api/v1/webhook-endpoints`,
+  `POST .../rotate-secret`, `GET .../deliveries`, and
+  `POST .../deliveries/{id}/replay`. Secrets are shown once at creation
+  or rotation, stored encrypted, and replayed deliveries are tenant
+  scoped.
+- Signed delivery: `X-Brightloop-Signature` is HMAC-SHA256 over the raw
+  body with a timestamp; `X-Brightloop-Event` and `X-Brightloop-Delivery`
+  carry the type and delivery id. Receivers can deduplicate on the event
+  id; delivery is explicitly at-least-once.
+- Retry policy: exponential backoff capped at six hours, eight attempts,
+  claim timeout, then a dead-letter row that keeps the payload for
+  inspection and replay. URL changes are re-validated before every
+  attempt.
+- SSRF guard rejects non-HTTPS and private/loopback/link-local targets
+  (with an explicit test that bypasses DNS is covered where feasible);
+  erasure removes endpoint configuration and delivery history.
+- Event types now include `subscription.cancel_scheduled` and
+  `payment.unapplied` (Phase 56), in addition to invoice, payment,
+  refund, subscription and plan-change events.
+
+**Verification**
+- `tests/test_webhooks.py`: one-time secret display, unique URL,
+  tenant-scoped endpoints and replays, invalid URL/event rejection, SSRF
+  guard, signed delivery, event filtering, payment/refund emission,
+  backoff/dead-letter behaviour, terminal-only retention purge, stale and
+  malformed signature rejection, and erasure cleanup. All pass in the
+  full suite run recorded under Phase 56.
+
+**Known issues**
+- Delivery is at-least-once; there is no exactly-once guarantee and no
+  per-endpoint circuit breaker beyond retry/dead-letter.
+- A customer endpoint that is slow consumes a worker attempt for up to
+  10 seconds; the worker is still single-process (see
+  `SCOPE_AND_LIMITATIONS.md`).
+
+---
+
+## Phase 56 - Application and ledger depth (2026-11-22)
+
+**Status**: Done locally. Phase 2 (Oracle host, backups, observability)
+is not part of this entry.
+
+**Done**
+- **API idempotency on PostgreSQL** (`idempotency_keys`, migration
+  `0017_app_ledger_depth`, request middleware): a validated
+  `Idempotency-Key` on POST/PUT/PATCH/DELETE claims a row in the request's
+  own transaction. The key commits with the business change, so a failed
+  request leaves no key; a completed replay returns the stored JSON
+  response with `Idempotency-Replayed: true` without executing the
+  handler. The scope is the verified, revocation-checked user id, so a
+  replay can never bypass logout or a forged cookie. Same key with
+  different request bytes -> `422 idempotency_key_reused`; concurrent
+  in-flight use -> `409 idempotency_key_in_progress`. Cached bodies are
+  capped at 2 MiB; GETs and `/api/v1/auth/*` are excluded. Completed keys
+  older than seven days are purged by the worker.
+- **Cancel at period end + injectable clock** (`app/core/clock.py`):
+  `SystemClock`/`FrozenClock` behind a ContextVar and `utcnow()`. FastAPI
+  middleware binds `app.state.clock` per request; the worker binds a clock
+  per cycle; JWT timestamps deliberately stay real time. A customer can
+  schedule cancellation at trial end or period end: service continues,
+  `canceled_at` stays empty until the end, and the billing cycle performs
+  the final transition with **no renewal invoice**. Immediate cancellation
+  remains the default.
+- **Payment Link concurrency and staleness** (`payment_service.py`):
+  `failed -> succeeded` is allowed for a declined-then-retried link;
+  duplicate success is a no-op replay; a late capture for an
+  already-paid/void invoice is recorded as `PaymentStatus.unapplied`
+  (real money, deliberately not credited) and emits
+  `payment.unapplied`; gateway overpayment credits
+  `min(capture, remaining)` and notes `overpayment_minor=N`. Checkout
+  creation is guarded by a per-invoice `pg_try_advisory_xact_lock`, and
+  the billing cycle by a single `pg_try_advisory_xact_lock` (a second run
+  reports `skipped_locked`). Scheduled cancellations are flushed before
+  the trial/renewal queries because sessions run with
+  `autoflush=False`.
+- **Immutable invoice documents**: at issuance the invoice freezes
+  seller, customer, line items, totals, discount and tax into
+  `invoices.billing_snapshot` (JSONB). `GET /api/v1/invoices/{id}/pdf`
+  renders only that snapshot with reportlab
+  (`Canvas(invariant=1)`, built-in Helvetica, Latin-1 sanitisation), so
+  two renders are byte-identical and later catalog/customer edits cannot
+  change an issued document. The same transaction queues the customer
+  email with the PDF attached through the outbox; terminal email rows
+  blank the attachment bytes. Invoices created before snapshots return
+  `409` instead of rendering mutable data. GDPR erasure rewrites the
+  snapshot's customer block.
+- **Ledger reconciliation**: `app/services/ledger_invariants.py` checks
+  nine rules (line-item sum, totals math, amount-paid vs succeeded
+  payments, amount-paid bounds, refunds <= payment, non-negative money,
+  invoice status/timestamps, currency consistency, valid periods).
+  `/api/v1/metrics` exposes `bl_ledger_invariant_violations_total` and a
+  per-invariant gauge; `python -m app.scripts.check_invariants` exits
+  non-zero on any violation and never writes.
+- **Chaos gateway and demo seed**: `ChaosGateway` (`gateway="chaos"`)
+  plus `python -m app.scripts.chaos_gateway` drive failure,
+  failure-then-success, duplicate-success, out-of-order and
+  invalid-signature sequences against `/webhooks/chaos`.
+  `python -m app.scripts.demo_seed` creates three narratable accounts
+  (paid, trialing, past-due with a scheduled cancellation) through the
+  real services, checks invariants, and refuses production.
+
+**Verification (measured 2026-11-22)**
+- Backend suite **333 passed**, coverage **93.50%** (gate 92), ruff clean,
+  mypy clean (100 source files). New tests:
+  `test_phase56_idempotency.py` (7), `test_phase56_cancel.py` (5),
+  `test_phase56_payments.py` (5), `test_phase56_invoice_pdf.py` (4),
+  `test_phase56_ledger.py` (5), plus the Phase 51/52 suites.
+- Migration chain applied end-to-end from empty to
+  `0017_app_ledger_depth` on a fresh database
+  (`brightloop_migration_check`), including `0014`'s overlap guard. The
+  long-lived local `brightloop` scratch database remains at
+  `0012_consents` because it contains many duplicate manual-test live
+  subscriptions that `0014` correctly refuses to auto-resolve; it was not
+  mutated.
+- Seeded the fresh database with `demo_seed`: invariants all zero, Ada
+  `INV-000001` paid, Grace trialing, Linus past-due with
+  `cancel_at_period_end=true`.
+- Live probes against Uvicorn on the fresh database: metrics bearer
+  scrape returned `bl_ledger_invariant_violations_total 0` and all nine
+  gauges at 0; a POST with an `Idempotency-Key` returned 201 twice with
+  `Idempotency-Replayed: true` and an identical body; the same key with a
+  different body returned 422 `idempotency_key_reused`; the invoice PDF
+  endpoint returned 200, `application/pdf`, 2 327 bytes, `%PDF` magic;
+  `chaos_gateway --scenario failure_then_success` returned 200/200 and
+  left `INV-000002` paid with `amount_paid_minor == total_minor`.
+- CLI `python -m app.scripts.check_invariants` printed `RESULT: OK`.
+
+**Next**: Phase 2 verification and the blocked items listed in
+`SCOPE_AND_LIMITATIONS.md`: Oracle host, off-site encrypted backups, the
+alert pack, and live gateway test keys.
+
+**Known issues**
+- Idempotency keys live seven days; a replay after that window executes
+  the operation again. This is a deliberate bounded-retention choice, not
+  an indefinite guarantee.
+- Deterministic PDFs use built-in Helvetica and Latin-1; non-Latin
+  customer names are replaced rather than embedded with a Unicode font.
+  The frozen snapshot still holds the exact original strings.
+- Invoice snapshots are immutable by convention and application code,
+  not by a database trigger; a direct SQL edit can still change one.
+- The `unapplied` capture is recorded but there is no automated
+  gateway-side refund for it; an operator must reconcile it manually.
+- All concurrency evidence comes from unit/integration tests and local
+  probes, not a multi-replica load test.
+

@@ -20,6 +20,7 @@ from app.services.auth_service import AuthService
 from app.services.billing_engine import run_billing_cycle
 from app.services.customer360_service import Customer360Service
 from app.services.dunning import run_dunning_ladder
+from app.services.webhooks import deliver_due
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -40,6 +41,15 @@ def run_dunning(
 ) -> dict[str, object]:
     """Advance the dunning ladder now (ops tooling / manual runs)."""
     return run_dunning_ladder(session)
+
+
+@router.post("/webhooks/deliver")
+def deliver_webhooks(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(require_roles(UserRole.admin))],
+) -> dict[str, int]:
+    """Attempt due outbound webhook deliveries now (ops tooling)."""
+    return deliver_due(session)
 
 
 @router.get("/dunning/attempts", response_model=list[DunningAttemptOut])

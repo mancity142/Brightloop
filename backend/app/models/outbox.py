@@ -14,7 +14,16 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Index, Integer, String, Text, func
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -41,6 +50,13 @@ class OutboxEmail(Base):
     # reset bodies carry a live token, so the payload must not outlive its
     # delivery window (DECISIONS-054).
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    # Optional attachment (invoice PDFs). The bytes are blanked on terminal
+    # rows for the same reason as the body: they carry customer data.
+    attachment_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    attachment_content_type: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    attachment_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     status: Mapped[OutboxStatus] = mapped_column(
         Enum(
             OutboxStatus,

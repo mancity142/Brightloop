@@ -37,6 +37,7 @@ from app.models.invoices import Invoice, InvoiceLineItem
 from app.models.payments import Payment, Refund
 from app.models.subscriptions import Subscription
 from app.models.user import PasswordResetToken, User, UserRole
+from app.models.webhooks import WebhookDelivery, WebhookEndpoint, WebhookEvent
 from app.services.consents import consent_history
 
 logger = structlog.get_logger(__name__)
@@ -214,6 +215,24 @@ def erase_customer(
     session.execute(
         delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id)
     )
+    # Webhook configuration and payload history are the customer's data (the
+    # payload carries invoice/payment facts tied to this account). Erasure
+    # removes both; deliveries disappear through the foreign-key cascade.
+    session.execute(
+        delete(WebhookDelivery).where(
+            WebhookDelivery.endpoint_id.in_(
+                select(WebhookEndpoint.id).where(
+                    WebhookEndpoint.customer_id == user.id
+                )
+            )
+        )
+    )
+    session.execute(
+        delete(WebhookEvent).where(WebhookEvent.customer_id == user.id)
+    )
+    session.execute(
+        delete(WebhookEndpoint).where(WebhookEndpoint.customer_id == user.id)
+    )
     # The original email never appears in logs: only its domain is kept.
     previous_email_domain = user.email.rsplit("@", 1)[-1]
     user.email = anonymized_email(user)
@@ -221,6 +240,23 @@ def erase_customer(
     # An unusable verifier: no login can ever succeed against it.
     user.password_hash = f"!erased:{uuid.uuid4()}"
     user.is_active = False
+
+    # Issued invoice PDFs are immutable financial documents, but the customer
+    # block inside the snapshot is personal data. Replace it in place so a
+    # retained invoice no longer carries the erased identity (Phase 56).
+    for invoice in session.scalars(
+        select(Invoice).where(Invoice.customer_id == user.id)
+    ):
+        snapshot = invoice.billing_snapshot
+        if not isinstance(snapshot, dict):
+            continue
+        snapshot = dict(snapshot)
+        snapshot["customer"] = {
+            **(snapshot.get("customer") or {}),
+            "name": "Erased customer",
+            "email": user.email,
+        }
+        invoice.billing_snapshot = snapshot
     session.flush()
     logger.warning(
         "gdpr_customer_erased",

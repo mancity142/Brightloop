@@ -25,13 +25,14 @@ See DECISIONS-039 (ladder) and DECISIONS-054 (outbox).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
 import structlog
 from sqlalchemy import select
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.errors import ValidationError
 from app.core.metrics import increment_counter
@@ -40,6 +41,7 @@ from app.models.dunning import DunningAttempt, DunningKind
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
+from app.services.billing_engine import emit_subscription_status
 from app.services.outbox import enqueue_email
 
 logger = structlog.get_logger(__name__)
@@ -119,7 +121,7 @@ def run_dunning_ladder(
     now: datetime | None = None,
 ) -> dict[str, object]:
     """Advance the ladder for every overdue open invoice; returns stats."""
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     schedule = parse_schedule(get_settings().dunning_schedule_days)
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
                              "suspensions": 0, "emails_queued": 0}
@@ -191,10 +193,14 @@ def run_dunning_ladder(
             elif kind == DunningKind.final_notice:
                 stats["final_notices"] += 1
             else:  # suspend
+                previous_status = subscription.status
                 assert_subscription_transition(
                     subscription.status, SubscriptionStatus.expired
                 )
                 subscription.status = SubscriptionStatus.expired
+                emit_subscription_status(
+                    session, subscription, previous=previous_status
+                )
                 stats["suspensions"] += 1
                 logger.warning(
                     "dunning_subscription_suspended",

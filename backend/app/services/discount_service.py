@@ -7,8 +7,9 @@ implementation (integer math only).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 
+from app.core.clock import utcnow
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.money import round_half_up
 from app.models.discounts import Discount, DiscountDuration, DiscountType
@@ -125,7 +126,7 @@ class DiscountService:
                 "This discount is no longer active.",
                 details={"field": "discount_id"},
             )
-        now = datetime.now(UTC)
+        now = utcnow()
         if discount.expires_at is not None and discount.expires_at <= now:
             raise ValidationError(
                 "This discount has expired.",

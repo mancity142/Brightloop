@@ -71,6 +71,7 @@ class SubscriptionOut(BaseModel):
     current_period_end: datetime | None
     canceled_at: datetime | None
     canceled_reason: str | None
+    cancel_at_period_end: bool
     created_at: datetime
 
 
@@ -155,3 +156,6 @@ class PlanChangeOut(BaseModel):
 
 class CancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
+    # Keep service until the end of the paid period (trial end for a trial).
+    # Immediate cancellation is the default for backwards compatibility.
+    at_period_end: bool = False

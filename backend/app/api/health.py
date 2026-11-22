@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_metrics_actor
+from app.core.clock import utcnow
 from app.core.db import get_db
 from app.core.metrics import render_domain_counters, render_prometheus
 from app.core.version import APP_VERSION
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.services.ledger_invariants import check_ledger_invariants
 
 router = APIRouter(tags=["health"])
 
@@ -38,7 +38,7 @@ def _render_db_gauges(session: Session) -> str:
     signal for billing-state alerts (past-due backlog etc.). On a DB problem
     they are simply omitted (the readiness probe goes red independently).
     """
-    now = datetime.now(UTC)
+    now = utcnow()
     try:
         open_invoices = session.scalar(
             select(func.count())
@@ -59,6 +59,7 @@ def _render_db_gauges(session: Session) -> str:
             .select_from(Subscription)
             .where(Subscription.status == SubscriptionStatus.past_due)
         )
+        ledger = check_ledger_invariants(session)
     except Exception:
         import structlog
 
@@ -74,7 +75,19 @@ def _render_db_gauges(session: Session) -> str:
         "# HELP bl_db_subscriptions_past_due Subscriptions in past_due state.",
         "# TYPE bl_db_subscriptions_past_due gauge",
         f"bl_db_subscriptions_past_due {past_due_subscriptions}",
+        "# HELP bl_ledger_invariant_violations_total Sum of all ledger "
+        "invariant violations (must be 0; page on > 0).",
+        "# TYPE bl_ledger_invariant_violations_total gauge",
+        f"bl_ledger_invariant_violations_total {ledger['total']}",
     ]
+    lines.append(
+        "# HELP bl_ledger_invariant_violations Violations by invariant name."
+    )
+    lines.append("# TYPE bl_ledger_invariant_violations gauge")
+    for name, value in ledger.items():
+        if name == "total":
+            continue
+        lines.append(f'bl_ledger_invariant_violations{{invariant="{name}"}} {value}')
     return "\n".join(lines)
 
 

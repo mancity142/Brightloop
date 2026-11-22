@@ -7,8 +7,9 @@ input can never inject amounts (no floats for money - DECISIONS-003).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
+from app.core.clock import utcnow
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.core.money import round_half_up
 from app.core.state_machine import assert_quote_transition
@@ -113,7 +114,7 @@ class QuoteService:
             tax_minor=tax_minor,
             total_minor=total_minor,
             notes=notes,
-            expires_at=datetime.now(UTC) + timedelta(days=expires_in_days),
+            expires_at=utcnow() + timedelta(days=expires_in_days),
         )
 
     # -- Lookup -----------------------------------------------------------
@@ -145,7 +146,7 @@ class QuoteService:
         assert_quote_transition(quote.status, QuoteStatus.sent)
         quote.status = QuoteStatus.sent
         if quote.expires_at is None:
-            quote.expires_at = datetime.now(UTC) + timedelta(days=30)
+            quote.expires_at = utcnow() + timedelta(days=30)
         return quote
 
     def decline_quote(self, quote_id: uuid.UUID, *, actor: User) -> Quote:
@@ -161,7 +162,7 @@ class QuoteService:
         if quote.status == QuoteStatus.accepted:
             raise ConflictError("This quote has already been accepted.")
         assert_quote_transition(quote.status, QuoteStatus.accepted)
-        now = datetime.now(UTC)
+        now = utcnow()
         if quote.expires_at is not None and quote.expires_at <= now:
             quote.status = QuoteStatus.expired
             raise ValidationError("This quote has expired.")

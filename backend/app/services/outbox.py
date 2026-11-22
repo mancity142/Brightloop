@@ -23,15 +23,16 @@ password reset).
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import structlog
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.metrics import increment_counter
 from app.models.outbox import OutboxEmail, OutboxStatus
-from app.services.email import EmailSender
+from app.services.email import EmailAttachment, EmailSender
 
 logger = structlog.get_logger(__name__)
 
@@ -45,7 +46,12 @@ DRAIN_BATCH = 50
 
 
 def enqueue_email(
-    session: Session, *, to: str, subject: str, body: str
+    session: Session,
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    attachment: EmailAttachment | None = None,
 ) -> OutboxEmail:
     """Queue an email inside the caller's transaction.
 
@@ -53,7 +59,14 @@ def enqueue_email(
     recorded on the session so the request middleware can deliver exactly
     the mail this request created, without scanning the whole queue.
     """
-    row = OutboxEmail(to_email=to, subject=subject, body=body)
+    row = OutboxEmail(
+        to_email=to,
+        subject=subject,
+        body=body,
+        attachment_filename=attachment.filename if attachment else None,
+        attachment_content_type=attachment.content_type if attachment else None,
+        attachment_data=attachment.data if attachment else None,
+    )
     session.add(row)
     session.flush()
     session.info.setdefault("outbox_ids", []).append(row.id)
@@ -91,7 +104,7 @@ def drain_outbox(
     one request). Without it the oldest due rows are processed, which is
     what the worker uses to retry failures.
     """
-    now = now or datetime.now(UTC)
+    now = now or utcnow()
     stats = {"claimed": 0, "sent": 0, "failed": 0, "retried": 0, "dead": 0}
 
     _reclaim_stale(session, now=now)
@@ -126,15 +139,33 @@ def drain_outbox(
         row_id = row.id
         attempts = row.attempts + 1
         try:
-            sender.send(to=row.to_email, subject=row.subject, body=row.body)
+            if row.attachment_data is not None:
+                sender.send(
+                    to=row.to_email,
+                    subject=row.subject,
+                    body=row.body,
+                    attachment=EmailAttachment(
+                        filename=row.attachment_filename or "attachment",
+                        content_type=(
+                            row.attachment_content_type
+                            or "application/octet-stream"
+                        ),
+                        data=row.attachment_data,
+                    ),
+                )
+            else:
+                sender.send(to=row.to_email, subject=row.subject, body=row.body)
         except Exception as exc:  # any sender failure is retryable
-            failed_at = datetime.now(UTC)
+            failed_at = utcnow()
             row.attempts = attempts
             row.last_error = f"{type(exc).__name__}: {exc}"[:2000]
             row.claimed_at = None
             if attempts >= MAX_ATTEMPTS:
                 row.status = OutboxStatus.dead
                 row.body = ""  # never deliverable; drop the payload
+                row.attachment_data = None
+                row.attachment_filename = None
+                row.attachment_content_type = None
                 stats["dead"] += 1
                 result = "dead"
             else:
@@ -156,9 +187,10 @@ def drain_outbox(
         else:
             row.attempts = attempts
             row.status = OutboxStatus.sent
-            row.sent_at = datetime.now(UTC)
+            row.sent_at = utcnow()
             row.claimed_at = None
             row.body = ""  # terminal: no reason to keep a live reset token
+            row.attachment_data = None
             stats["sent"] += 1
             increment_counter("bl_outbox_total", result="sent")
         # Commit per row: a later failure cannot roll back a delivery that
