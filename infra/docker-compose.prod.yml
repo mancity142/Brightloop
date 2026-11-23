@@ -188,7 +188,13 @@ services:
       - ./offsite-backups:/offsite
     command: ["sh", "/scripts/backup.sh"]
     networks:
-      - prodnet
+      prodnet:
+        # Fixed, and outside the range used by the edge/backend/worker/
+        # frontend/db/redis containers. Without this the backup container can
+        # win the dynamic allocation for 172.28.0.5 after a host restart and
+        # make the edge (which has that address statically) impossible to
+        # start: "Address already in use".
+        ipv4_address: 172.28.0.50
 
   # Monitoring (DECISIONS-035, adapted for prod in Phase 40). Opt-in:
   #   docker compose -f docker-compose.prod.yml --profile monitoring up -d
@@ -218,7 +224,11 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     networks:
-      - prodnet
+      prodnet:
+        # Opt-in services get fixed addresses too. A dynamic allocation can
+        # win 172.28.0.5 (the edge) after a host restart and then the edge
+        # cannot start: "Address already in use".
+        ipv4_address: 172.28.0.51
 
   # Alertmanager routes fired alerts to real destinations. The shipped
   # config (infra/monitoring/alertmanager.yml) routes to a no-op receiver
@@ -232,7 +242,8 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
     networks:
-      - prodnet
+      prodnet:
+        ipv4_address: 172.28.0.52
 
   grafana:
     image: grafana/grafana:latest
@@ -251,7 +262,8 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     networks:
-      - prodnet
+      prodnet:
+        ipv4_address: 172.28.0.53
 
   # Local mail catcher for staging (Phase 41). Opt-in:
   #   docker compose -f docker-compose.prod.yml --profile email up -d
@@ -269,7 +281,8 @@ services:
     expose:
       - "1025" # SMTP - backend-only, on prodnet
     networks:
-      - prodnet
+      prodnet:
+        ipv4_address: 172.28.0.54
 
 volumes:
   pgdata:

@@ -118,3 +118,36 @@ def test_metrics_exposes_ledger_gauges(client: TestClient) -> None:
     assert "bl_ledger_invariant_violations_total 0" in body
     for name in INVARIANT_NAMES:
         assert f'bl_ledger_invariant_violations{{invariant="{name}"}} 0' in body
+
+
+def test_metrics_exposes_delivery_gauges(client: TestClient) -> None:
+    from app.models.outbox import OutboxEmail, OutboxStatus
+
+    _create_subscription(client)  # its invoice email is delivered by now
+    session = get_session_factory()()
+    try:
+        session.add(
+            OutboxEmail(
+                to_email="dead@example.com",
+                subject="Never delivered",
+                body="",
+                status=OutboxStatus.dead,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    _login(client, ADMIN)
+    body = client.get("/api/v1/metrics").text
+    for name in (
+        "bl_db_outbox_pending",
+        "bl_db_outbox_overdue",
+        "bl_db_outbox_oldest_due_age_seconds",
+        "bl_db_webhook_deliveries_pending",
+        "bl_db_webhook_deliveries_overdue",
+        "bl_db_webhook_oldest_due_age_seconds",
+        "bl_db_webhook_dead_letters",
+    ):
+        assert f"{name} 0" in body, name
+    assert "bl_db_outbox_dead 1" in body

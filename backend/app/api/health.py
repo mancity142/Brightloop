@@ -12,7 +12,9 @@ from app.core.db import get_db
 from app.core.metrics import render_domain_counters, render_prometheus
 from app.core.version import APP_VERSION
 from app.models.invoices import Invoice, InvoiceStatus
+from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.models.webhooks import WebhookDelivery, WebhookDeliveryStatus
 from app.services.ledger_invariants import check_ledger_invariants
 
 router = APIRouter(tags=["health"])
@@ -59,12 +61,75 @@ def _render_db_gauges(session: Session) -> str:
             .select_from(Subscription)
             .where(Subscription.status == SubscriptionStatus.past_due)
         )
+        outbox_active = (OutboxStatus.pending, OutboxStatus.sending)
+        outbox_pending = session.scalar(
+            select(func.count())
+            .select_from(OutboxEmail)
+            .where(OutboxEmail.status.in_(outbox_active))
+        )
+        outbox_dead = session.scalar(
+            select(func.count())
+            .select_from(OutboxEmail)
+            .where(OutboxEmail.status == OutboxStatus.dead)
+        )
+        outbox_overdue = session.scalar(
+            select(func.count())
+            .select_from(OutboxEmail)
+            .where(
+                OutboxEmail.status.in_(outbox_active),
+                OutboxEmail.available_at <= now,
+            )
+        )
+        outbox_oldest_due = session.scalar(
+            select(func.min(OutboxEmail.available_at)).where(
+                OutboxEmail.status.in_(outbox_active),
+                OutboxEmail.available_at <= now,
+            )
+        )
+        delivery_active = (
+            WebhookDeliveryStatus.pending,
+            WebhookDeliveryStatus.sending,
+        )
+        webhook_pending = session.scalar(
+            select(func.count())
+            .select_from(WebhookDelivery)
+            .where(WebhookDelivery.status.in_(delivery_active))
+        )
+        webhook_dead = session.scalar(
+            select(func.count())
+            .select_from(WebhookDelivery)
+            .where(WebhookDelivery.status == WebhookDeliveryStatus.dead)
+        )
+        webhook_overdue = session.scalar(
+            select(func.count())
+            .select_from(WebhookDelivery)
+            .where(
+                WebhookDelivery.status.in_(delivery_active),
+                WebhookDelivery.available_at <= now,
+            )
+        )
+        webhook_oldest_due = session.scalar(
+            select(func.min(WebhookDelivery.available_at)).where(
+                WebhookDelivery.status.in_(delivery_active),
+                WebhookDelivery.available_at <= now,
+            )
+        )
         ledger = check_ledger_invariants(session)
     except Exception:
         import structlog
 
         structlog.get_logger(__name__).warning("metrics_db_gauges_unavailable")
         return ""
+    outbox_age = (
+        max(0.0, (now - outbox_oldest_due).total_seconds())
+        if outbox_oldest_due is not None
+        else 0.0
+    )
+    webhook_age = (
+        max(0.0, (now - webhook_oldest_due).total_seconds())
+        if webhook_oldest_due is not None
+        else 0.0
+    )
     lines = [
         "# HELP bl_db_invoices_open Open invoices in the database.",
         "# TYPE bl_db_invoices_open gauge",
@@ -75,6 +140,36 @@ def _render_db_gauges(session: Session) -> str:
         "# HELP bl_db_subscriptions_past_due Subscriptions in past_due state.",
         "# TYPE bl_db_subscriptions_past_due gauge",
         f"bl_db_subscriptions_past_due {past_due_subscriptions}",
+        "# HELP bl_db_outbox_pending Queued/claimed emails not yet terminal.",
+        "# TYPE bl_db_outbox_pending gauge",
+        f"bl_db_outbox_pending {outbox_pending}",
+        "# HELP bl_db_outbox_overdue Deliverable emails whose available_at has "
+        "passed (a stuck sender).",
+        "# TYPE bl_db_outbox_overdue gauge",
+        f"bl_db_outbox_overdue {outbox_overdue}",
+        "# HELP bl_db_outbox_oldest_due_age_seconds Age of the oldest "
+        "deliverable email (0 when none is due).",
+        "# TYPE bl_db_outbox_oldest_due_age_seconds gauge",
+        f"bl_db_outbox_oldest_due_age_seconds {outbox_age:.1f}",
+        "# HELP bl_db_outbox_dead Emails that exhausted retries.",
+        "# TYPE bl_db_outbox_dead gauge",
+        f"bl_db_outbox_dead {outbox_dead}",
+        "# HELP bl_db_webhook_deliveries_pending Queued/claimed webhook "
+        "deliveries not yet terminal.",
+        "# TYPE bl_db_webhook_deliveries_pending gauge",
+        f"bl_db_webhook_deliveries_pending {webhook_pending}",
+        "# HELP bl_db_webhook_deliveries_overdue Deliverable webhook "
+        "deliveries whose available_at has passed.",
+        "# TYPE bl_db_webhook_deliveries_overdue gauge",
+        f"bl_db_webhook_deliveries_overdue {webhook_overdue}",
+        "# HELP bl_db_webhook_oldest_due_age_seconds Age of the oldest "
+        "deliverable webhook (0 when none is due).",
+        "# TYPE bl_db_webhook_oldest_due_age_seconds gauge",
+        f"bl_db_webhook_oldest_due_age_seconds {webhook_age:.1f}",
+        "# HELP bl_db_webhook_dead_letters Webhook deliveries that exhausted "
+        "retries (replayable, but require an operator).",
+        "# TYPE bl_db_webhook_dead_letters gauge",
+        f"bl_db_webhook_dead_letters {webhook_dead}",
         "# HELP bl_ledger_invariant_violations_total Sum of all ledger "
         "invariant violations (must be 0; page on > 0).",
         "# TYPE bl_ledger_invariant_violations_total gauge",

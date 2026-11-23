@@ -884,6 +884,29 @@ client IP keyed). Bootstrap admin created and logged in successfully.
 deployment"; this closes that gap with a deployment path that is actually
 verified, not just described.
 
+**Update (2026-11-22, Phase 56 deployment verification)**: two routing
+defects found and fixed while rebuilding the stack.
+
+1. The `backup` service had no static address, so after a host/Docker
+   restart it could be allocated `172.28.0.5` before the edge started;
+   the edge then failed with "Address already in use". The backup
+   container is now pinned to `172.28.0.50`, outside every other
+   assignment. (2026-11-23 follow-up: Alertmanager did exactly the same
+   thing, so all opt-in services are now pinned too - Prometheus `.51`,
+   Alertmanager `.52`, Grafana `.53`, Mailpit `.54`.)
+2. The edge proxied *everything* to the frontend, which intentionally
+   returns 404 for `/webhooks/` and overwrote `X-Forwarded-For` with the
+   edge's address. The edge now proxies `/api/` and `/webhooks/` straight
+   to the backend and only the SPA to the frontend. This makes gateway
+   callbacks reachable and preserves the real client IP that the backend
+   trusts from the edge's static address.
+
+Verified after the fix: `https://localhost/` **200**, `/api/v1/health`
+**200**, `/api/v1/ready` **200**, TLS 1.2 and TLS 1.3 both **200**,
+unsigned `POST /webhooks/chaos` reaches the backend and is rejected as
+**400** (signature, not 404), and Prometheus scrapes
+`bl_ledger_invariant_violations_total 0`.
+
 ---
 
 ## DECISIONS-037 - Stage C Phase 24: fixed a latent compose-command bug (amends DECISIONS-031)

@@ -124,8 +124,11 @@ signature is the authenticator, verified over the raw body bytes.
 React 18 + Vite SPA (`frontend/`), served same-origin behind the API so
 the httpOnly session cookie stays a first-party cookie:
 - dev: Vite server proxying `/api` to the backend;
-- prod: nginx static build with the same `/api` proxy
-  (`Dockerfile.prod`, DECISIONS-026);
+- prod: the TLS edge proxies `/api/` and `/webhooks/` directly to the
+  backend and everything else to the static nginx image
+  (`Dockerfile.prod`, DECISIONS-026/036). The frontend keeps its own
+  `/api` proxy for non-edge setups, but deliberately refuses
+  `/webhooks/`;
 - routing with role-gated `/admin/*` and `/app/*` areas;
 - typed API wrappers (`src/api/endpoints.ts`) mirror the backend routes.
 

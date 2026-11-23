@@ -39,6 +39,15 @@ groups:
 
   - name: brightloop-revenue
     rules:
+      - alert: BrightloopLedgerInvariantViolations
+        expr: bl_ledger_invariant_violations_total > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: Ledger invariant violation detected
+          description: "At least one accounting rule is broken (per-invariant gauges name it). Stop billing changes and run `python -m app.scripts.check_invariants`; see the money-incident checklist in docs/OPERATIONS.md."
+
       - alert: BrightloopPaymentFailures
         expr: increase(bl_payments_total{result="failed"}[1h]) > 0
         for: 0m
@@ -76,10 +85,48 @@ groups:
           description: "Demo default threshold. Sustained backlog is either a dunning gap (no retries shipped yet - Stage D Phase 27) or a collection problem."
 
       - alert: BrightloopPastDueGrowth
-        expr: increase(bl_db_invoices_past_due[24h]) > 0
+        expr: delta(bl_db_invoices_past_due[24h]) > 0
         for: 0m
         labels:
           severity: info
         annotations:
           summary: Past-due invoices grew in the last 24h
           description: "Billing ran and marked invoices past due; verify the dunning path when it ships."
+
+  - name: brightloop-delivery
+    rules:
+      - alert: BrightloopOutboxStalled
+        expr: bl_db_outbox_oldest_due_age_seconds > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Email outbox has not drained for 15+ minutes
+          description: "A deliverable email has been due for over 15 minutes. Check the worker, SMTP credentials/provider, and `outbox_send_failed` logs."
+
+      - alert: BrightloopOutboxDead
+        expr: bl_db_outbox_dead > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Email(s) exhausted all delivery retries
+          description: "Inspect `outbox_emails` rows with status=dead; the payload is blanked deliberately, but the failure reason is retained."
+
+      - alert: BrightloopWebhookStalled
+        expr: bl_db_webhook_oldest_due_age_seconds > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Webhook deliveries have not drained for 15+ minutes
+          description: "A deliverable webhook has been due for over 15 minutes. Check the worker and customer endpoint latency."
+
+      - alert: BrightloopWebhookDeadLetters
+        expr: bl_db_webhook_dead_letters > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Webhook delivery(ies) exhausted all retries
+          description: "A customer endpoint is failing. Inspect the delivery row and replay it after the endpoint recovers."

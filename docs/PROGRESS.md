@@ -2480,3 +2480,81 @@ alert pack, and live gateway test keys.
 - All concurrency evidence comes from unit/integration tests and local
   probes, not a multi-replica load test.
 
+### Deployment verification (2026-11-22, same day)
+
+- Built new backend/worker images, recreated both services, and the
+  startup `alembic upgrade head` advanced the production database from
+  `0014_subscription_overlap` to `0017_app_ledger_depth`. The prod
+  database was empty, so `0014`'s overlap guard had nothing to block.
+- Found and fixed two edge/network defects:
+  - the opt-in `backup` container had no static IP and could claim
+    `172.28.0.5` after a Docker restart, preventing the edge from
+    starting ("Address already in use"); it is now pinned to
+    `172.28.0.50`;
+  - the edge sent everything to the frontend, which 404s `/webhooks/`
+    and replaced `X-Forwarded-For` with the edge address. The edge now
+    proxies `/api/` and `/webhooks/` directly to the backend and only the
+    SPA to the frontend.
+- Live checks after the fix: `https://localhost/` **200**, API health
+  **200**, ready **200**, TLS 1.2 **200**, TLS 1.3 **200**, unsigned
+  `POST /webhooks/chaos` **400** (backend reached; bad signature), and
+  Prometheus target `brightloop-backend` `up` with
+  `bl_ledger_invariant_violations_total 0`.
+- The edge had exited with 255 when Docker Desktop restarted (its old
+  container was removed and recreated). This is a host restart detail,
+  not an application failure, but it is another argument for a real
+  host/uptime check.
+
+### Delivery alert pack and edge re-verification (2026-11-23)
+
+**Done**
+
+- `/api/v1/metrics` now reports DB-derived delivery gauges next to the
+  revenue gauges: `bl_db_outbox_pending`, `bl_db_outbox_overdue`,
+  `bl_db_outbox_oldest_due_age_seconds`, `bl_db_outbox_dead`,
+  `bl_db_webhook_deliveries_pending`,
+  `bl_db_webhook_deliveries_overdue`,
+  `bl_db_webhook_oldest_due_age_seconds`,
+  `bl_db_webhook_dead_letters`. "Overdue" only counts rows whose
+  `available_at <= now`; the age gauge is `0` when nothing is due, so a
+  normal retry backoff does not look like a stuck sender.
+- Alert pack: critical `BrightloopLedgerInvariantViolations` (any
+  non-zero invariant pages), a `brightloop-delivery` group (outbox
+  stalled >15m, outbox dead, webhook stalled >15m, webhook dead
+  letters), and `BrightloopPastDueGrowth` corrected from invalid
+  `increase()` on a gauge to `delta(...[24h])`.
+- Pinned every opt-in prod service to a fixed address. On the Docker
+  restart, Alertmanager had dynamically taken `172.28.0.5` - the edge's
+  static address - so the edge again failed with "Address already in
+  use". Prometheus/Alertmanager/Grafana/Mailpit are now `.51`-`.54`
+  (backup stays `.50`), all outside the core services' range.
+
+**Verification**
+
+- 334 tests pass (`--junitxml` counted, 0 failures/errors/skips),
+  coverage **93.52%**, ruff clean, mypy clean (100 source files).
+- `promtool check rules infra/monitoring/alerts.yml`:
+  `SUCCESS: 13 rules found`; Prometheus `/api/v1/rules` loads
+  `brightloop-availability` 3, `brightloop-delivery` 4,
+  `brightloop-revenue` 6.
+- Rebuilt and recreated prod backend/worker; Prometheus scrapes the new
+  metrics. Live values: outbox pending/overdue/dead `0`/`0`/`0`, both
+  oldest-due age gauges `0`, webhook pending/overdue/dead `0`/`0`/`0`,
+  `bl_ledger_invariant_violations_total 0`.
+- Edge re-verified after recreation: `https://localhost/` **200**,
+  `/api/v1/health` **200**, `/api/v1/ready` **200**, TLS 1.2 **200**,
+  TLS 1.3 **200**, unsigned `POST /webhooks/chaos` **400**. Alertmanager
+  `/-/healthy` **200**, Grafana `/api/health` **200**.
+
+**Next**
+
+- Backup drill: dump, SHA-256 manifest, verify-copy-reverify off-site,
+  row-count check.
+
+**Known issues**
+
+- Alertmanager still routes to the shipped no-op receiver; alerts are
+  visible in Prometheus/Grafana only until a real receiver URL exists.
+- The edge is not `restart`-protected across a Docker Desktop host
+  restart on this machine; a real host uptime check is still missing.
+

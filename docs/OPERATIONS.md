@@ -83,12 +83,24 @@ Domain counters ride along in the same exposition (all per-process):
 - DB-derived gauges, computed at scrape time (the billing worker is a
   separate process with no HTTP listener, so billing-state signals come
   from the database, not worker memory): `bl_db_invoices_open`,
-  `bl_db_invoices_past_due`, `bl_db_subscriptions_past_due`.
+  `bl_db_invoices_past_due`, `bl_db_subscriptions_past_due`,
+  `bl_db_outbox_pending` / `_overdue` / `_oldest_due_age_seconds` /
+  `_dead`, `bl_db_webhook_deliveries_pending` / `_overdue` /
+  `_oldest_due_age_seconds` / `_dead_letters`.
+  "Overdue" counts only rows whose `available_at <= now`, so a normal
+  retry backoff never looks stuck; the age gauges read `0` when nothing
+  is due.
+- `bl_ledger_invariant_violations_total` - the sum of all ledger checks.
+  **Any non-zero value is a money incident**; the alert fires critical
+  immediately. Name the broken rule via the per-invariant gauges or
+  `python -m app.scripts.check_invariants`.
 
 Alert rules live in `infra/monitoring/alerts.yml` (loaded by the
 Prometheus service): backend down, sustained 5xx, p95 latency, payment
 failures, webhook-rejection bursts, email failures, past-due backlog and
-past-due growth. View them at http://localhost:9090/alerts or the
+past-due growth, ledger invariant violations, and the delivery group
+(outbox stalled >15m, outbox dead, webhook deliveries stalled >15m,
+webhook dead letters). View them at http://localhost:9090/alerts or the
 Grafana "Active alerts" panel. **Thresholds marked "demo default" are
 starting points, not tuned values.**
 
