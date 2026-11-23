@@ -140,6 +140,19 @@ limiter returned **429** on the 6th attempt with a spoofed `X-Forwarded-For`
 header present (proving the header was ignored and the real IP keyed the
 limit).
 
+Re-verified on 2026-11-23 after the edge and monitoring changes: SPA,
+health, ready all **200** through the edge (TLS 1.2 and 1.3), unsigned
+`POST /webhooks/chaos` **400** (reaches the backend), and direct
+`:8000` / `:5432` **refused**; `docker port` shows no host mapping for
+backend or db.
+
+All prod services now have fixed addresses on `172.28.0.0/24` (`edge`
+`.5`, backend `.10`, worker `.11`, frontend `.20`, db `.30`, redis
+`.40`, backup `.50`, Prometheus `.51`, Alertmanager `.52`, Grafana `.53`,
+Mailpit `.54`). Only the edge's `.5` is trusted for `X-Forwarded-For`.
+Fixing the opt-in services matters: a dynamically allocated container
+can otherwise win `.5` after a host restart and block the edge.
+
 ## Updates
 
 ```sh
