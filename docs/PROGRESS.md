@@ -2545,6 +2545,15 @@ alert pack, and live gateway test keys.
   `/api/v1/health` **200**, `/api/v1/ready` **200**, TLS 1.2 **200**,
   TLS 1.3 **200**, unsigned `POST /webhooks/chaos` **400**. Alertmanager
   `/-/healthy` **200**, Grafana `/api/health` **200**.
+- Alert-delivery drill: planted one synthetic `dead` outbox row in the
+  (empty) prod DB. The gauge went to `bl_db_outbox_dead 1`,
+  `BrightloopOutboxDead` went `pending` then `firing` after its 5-minute
+  `for`, with the expected summary/description, and Alertmanager's
+  `/api/v2/alerts` showed it `active` on `null-receiver` (the deliberate
+  no-op). Deleting the row returned the gauge to `0` and the alert
+  resolved. This proves the rule, the `for` clause and the
+  Prometheus-to-Alertmanager path; only the final human delivery is
+  absent.
 
 **Backup drill (2026-11-23, dev stack with seeded data)**
 
