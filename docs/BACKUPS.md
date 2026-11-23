@@ -74,6 +74,17 @@ Measured on 2026-11-15 (seeded demo database, ~94k rows):
 Run the drill after major changes and before trusting a restore path for
 the first time on any new deployment.
 
+**Re-run on 2026-11-23 (dev stack, after the Phase 56 migrations were
+applied only in tests/prod):** one-shot dump **7.4 MB** + manifest,
+`OFFSITE_OK`, `sha256sum -c` **OK**, restore clean, row counts matched
+exactly on all seven core tables (users 2158, products 105, plans 115,
+prices 124, subscriptions 2193, invoices 29534, payments 23027), throwaway
+database dropped, drill **PASSED**. The host-side SHA-256 of the off-site
+copy was computed independently and matched the manifest byte-for-byte.
+The corrupt-dump guard was re-exercised: a planted dump with a wrong
+manifest was refused (`checksum mismatch; refusing to restore`) and no
+target database was created or touched.
+
 ## Known limitations (see also docs/SCOPE_AND_LIMITATIONS.md)
 
 - **Logical dumps only** — no WAL archiving, no point-in-time recovery;

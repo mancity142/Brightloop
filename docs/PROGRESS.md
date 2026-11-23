@@ -2546,10 +2546,25 @@ alert pack, and live gateway test keys.
   TLS 1.3 **200**, unsigned `POST /webhooks/chaos` **400**. Alertmanager
   `/-/healthy` **200**, Grafana `/api/health` **200**.
 
+**Backup drill (2026-11-23, dev stack with seeded data)**
+
+- `drill.sh` one-shot: **7.4 MB** custom-format dump + SHA-256 manifest,
+  `OFFSITE_OK brightloop_20261123T125832Z.dump`, `sha256sum -c` **OK**,
+  `pg_restore` clean, row counts matched on users 2158, products 105,
+  plans 115, prices 124, subscriptions 2193, invoices 29534, payments
+  23027; throwaway database dropped; `[drill] PASSED`.
+- The off-site copy's SHA-256 was recomputed independently on the host
+  and matched the manifest byte-for-byte.
+- Corrupt-dump guard re-exercised: a planted dump with a wrong manifest
+  was refused with `checksum mismatch; refusing to restore`; nothing was
+  created or overwritten.
+- The drill runs against the dev database because the prod database is
+  still empty; the mechanics are identical, but a post-launch drill on
+  real prod data is still required before trusting restore.
+
 **Next**
 
-- Backup drill: dump, SHA-256 manifest, verify-copy-reverify off-site,
-  row-count check.
+- Post-launch: re-run the drill on real prod data once billing is live.
 
 **Known issues**
 
