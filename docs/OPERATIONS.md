@@ -332,10 +332,15 @@ account is still delinquent.
 
 **Concurrent runs cannot double-charge.** The billing cycle claims due
 subscriptions with `FOR UPDATE SKIP LOCKED`; a second overlapping cycle
-skips a claimed row and exits without an invoice. Invoice mutations
-(payments, refunds, webhook settlement) lock the invoice row, and plan
-changes lock the subscription row. Overlapping triggers to `/admin/billing/run`
-and the worker are therefore safe; the loser simply does nothing.
+skips a claimed row and exits without an invoice. The dunning ladder takes
+its own transaction-scoped advisory lock and claims invoices/subscriptions
+with `FOR UPDATE SKIP LOCKED`, so a manual run and the worker cannot race
+into the per-step unique constraint (DECISIONS-066). Invoice mutations
+(payments, refunds, void, webhook settlement) lock the invoice row, then
+the subscription row when a lifecycle change is involved; `past_due`
+marking and plan changes lock the subscription row. Overlapping triggers
+to `/admin/billing/run`, `/admin/dunning/run` and the worker are therefore
+safe; the loser reports `skipped_locked` and does nothing.
 
 ## Data protection tooling (Stage D Phase 28)
 

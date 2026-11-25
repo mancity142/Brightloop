@@ -487,7 +487,16 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         .with_for_update(skip_locked=True)
     ).all()
     for db_invoice in overdue:
-        overdue_subscription = session.get(Subscription, db_invoice.subscription_id)
+        # Lock the subscription before deciding its status (Phase 58). The
+        # invoice lock alone does not serialize with cancel/pause, so a
+        # cancel that commits first could otherwise be overwritten back to
+        # past_due. SKIP LOCKED leaves a busy subscription for the next tick.
+        overdue_subscription = session.scalar(
+            select(Subscription)
+            .where(Subscription.id == db_invoice.subscription_id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
         if overdue_subscription is None or overdue_subscription.status != SubscriptionStatus.active:
             continue  # past_due stays past_due; ended subscriptions are untouched
         previous_status = overdue_subscription.status
@@ -533,7 +542,15 @@ class InvoiceService:
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
 
     def void(self, invoice_id: uuid.UUID) -> Invoice:
-        invoice = self._session.get(Invoice, invoice_id)
+        # Row lock: a concurrent payment may be crediting this invoice right
+        # now. Without the lock this method could read ``open``/``amount_paid
+        # == 0``, then commit ``void`` after the payment commits, leaving a
+        # void invoice with money recorded against it (an invariant breach).
+        # Payment paths lock the same row (Phase 48/56), so this serializes
+        # with them and the checks below see the post-payment state.
+        invoice = self._session.scalar(
+            select(Invoice).where(Invoice.id == invoice_id).with_for_update()
+        )
         if invoice is None:
             raise NotFoundError("Invoice not found.")
         if invoice.status != InvoiceStatus.open:
@@ -554,7 +571,12 @@ class InvoiceService:
         # no other overdue invoice remains; otherwise a waived charge would
         # leave the subscription permanently past_due with nothing to pay
         # (Phase 49, found by the consistency review).
-        subscription = self._session.get(Subscription, invoice.subscription_id)
+        subscription = self._session.scalar(
+            select(Subscription)
+            .where(Subscription.id == invoice.subscription_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if (
             subscription is not None
             and subscription.status == SubscriptionStatus.past_due

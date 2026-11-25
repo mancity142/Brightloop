@@ -74,12 +74,16 @@ Rules the layers enforce:
   activates trials, ends scheduled cancellations without an invoice,
   issues renewal/first invoices (sequential `INV-######` numbers via the
   row-locked `document_counters`), and marks overdue invoices'
-  subscriptions `past_due`. The whole cycle takes a
-  `pg_try_advisory_xact_lock`, so an overlapping worker run reports
-  `skipped_locked` instead of double-billing.
+  subscriptions `past_due` (locking the subscription row first). The whole
+  cycle takes a `pg_try_advisory_xact_lock`, so an overlapping worker run
+  reports `skipped_locked` instead of double-billing. The dunning ladder
+  takes its own advisory lock and claims invoices/subscriptions with
+  `FOR UPDATE SKIP LOCKED` (DECISIONS-066), so a manual run and the worker
+  cannot race into the per-step unique constraint.
 - **Invoices**: `open → paid` or `open → void`; line items snapshot the
-  price at issue time; `amount_paid_minor` advances with payments. At
-  issuance the invoice also freezes `billing_snapshot` (JSONB), the only
+  price at issue time; `amount_paid_minor` advances with payments. Void
+  takes the invoice row lock before checking, so it cannot race a payment.
+  At issuance the invoice also freezes `billing_snapshot` (JSONB), the only
   input to deterministic PDF rendering (DECISIONS-062).
 - **Payments**: every attempted capture; `(gateway, gateway_payment_id)`
   unique (webhook replay = no double money). Application rules live in
@@ -138,7 +142,8 @@ The billing worker (`backend/app/worker.py`) runs the billing cycle on a
 schedule (APScheduler) against the same database. Each cycle binds an
 injectable business clock, runs billing/dunning/retention in one
 transaction, then delivers queued email and webhooks after commit. The
-cycle is advisory-locked; completed `Idempotency-Key` rows older than
+cycle is advisory-locked and the dunning ladder has its own advisory lock
+(DECISIONS-066); completed `Idempotency-Key` rows older than
 seven days are purged there. Cycle results are structured output
 (activated/renewal/first invoices, scheduled cancellations, past-due
 marked, emails/webhooks, purges) - reported honestly, never estimated.

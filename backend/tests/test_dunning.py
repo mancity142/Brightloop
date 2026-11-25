@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
-from app.services.dunning import parse_schedule, run_dunning_ladder
+from app.services.dunning import DUNNING_LOCK_KEY, parse_schedule, run_dunning_ladder
 
 ADMIN = "admin@example.com"
 CUSTOMER = "customer@example.com"
@@ -168,6 +168,7 @@ def test_full_ladder_through_suspension(
         "final_notices": 1,
         "suspensions": 1,
         "emails_queued": 4,
+        "skipped_locked": 0,
     }
     assert _subscription_status(client, sub["id"]) == "expired"
 
@@ -305,3 +306,64 @@ def test_dunning_run_and_list_via_api(client: TestClient) -> None:
     assert resp.status_code == 200
     # No overdue invoices in this test: nothing fired yet.
     assert resp.json() == []
+
+
+def test_dunning_skips_when_another_run_holds_the_lock(
+    client: TestClient, email_sender
+) -> None:
+    """A concurrent run is a fast no-op, not a unique-constraint crash.
+
+    The lock is transaction-scoped; a second session holding it makes this
+    run return without touching the ladder. Releasing it lets the next run
+    do the work.
+    """
+    from sqlalchemy import func, select
+
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(1))
+
+    holder = get_session_factory()()
+    try:
+        acquired = holder.scalar(
+            select(
+                func.pg_try_advisory_xact_lock(
+                    func.hashtextextended(DUNNING_LOCK_KEY, 0)
+                )
+            )
+        )
+        assert acquired
+
+        session = get_session_factory()()
+        try:
+            stats = run_dunning_ladder(session)
+            assert stats["skipped_locked"] == 1
+            assert stats["reminders_sent"] == 0
+            session.commit()
+        finally:
+            session.close()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    # The lock is released: the next run performs the due step.
+    stats = _run_ladder(email_sender)
+    assert stats["skipped_locked"] == 0
+    assert stats["reminders_sent"] == 1
+    assert len(_attempts(client, invoice["id"])) == 1
+
+
+def test_dunning_email_formats_minor_units_without_floats(
+    client: TestClient, email_sender
+) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(1))
+
+    _run_ladder(email_sender)
+    reminder = next(
+        message
+        for message in email_sender.sent
+        if "Payment reminder" in message["subject"]
+    )
+    assert "499.00 USD" in reminder["body"]

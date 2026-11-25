@@ -6,6 +6,7 @@ stored response, and a reused key with different bytes must be rejected.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 
 import pytest
@@ -15,6 +16,7 @@ from sqlalchemy import func, select
 from app.core.clock import FrozenClock
 from app.core.db import get_session_factory
 from app.models.idempotency import IdempotencyKey
+from app.models.user import User
 from tests.test_payments import (  # noqa: F401  (fixture registration)
     ADMIN,
     _login,
@@ -137,6 +139,34 @@ def test_completed_at_uses_the_injected_clock(client: TestClient) -> None:
         assert row.completed_at == instant.instant
     finally:
         session.close()
+
+
+def test_in_flight_key_returns_409(client: TestClient) -> None:
+    """A key claimed by a still-running request must not be replayed."""
+    _login(client, ADMIN)
+    session = get_session_factory()()
+    try:
+        admin_id = session.scalar(select(User.id).where(User.email == ADMIN))
+        assert admin_id is not None
+        path = "/api/v1/admin/billing/run"
+        digest = hashlib.sha256(("POST\n" + path + "?\n").encode()).hexdigest()
+        session.add(
+            IdempotencyKey(
+                scope=str(admin_id),
+                key="in-flight-1",
+                method="POST",
+                path=path,
+                request_hash=digest,
+                status="in_progress",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    resp = client.post(path, headers={"Idempotency-Key": "in-flight-1"})
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "idempotency_key_in_progress"
 
 
 def test_retention_purges_only_old_completed_keys() -> None:

@@ -2138,3 +2138,57 @@ Renovate instead of Dependabot - viable, but Dependabot is native and needs
 no extra app installation for this repository.
 
 ---
+
+## DECISIONS-066 - Phase 58: every money/state writer takes the same lock, and periodic jobs are advisory-guarded
+
+**Context**: Phase 56 added the billing-cycle advisory lock and row locks
+for payments/refunds. An audit of the remaining state-changing paths found
+three places where the rule was not applied: invoice void read the row
+without `FOR UPDATE`, the billing cycle's `past_due` step changed a
+subscription without locking it, and the dunning ladder had no job guard at
+all.
+
+**Decision**:
+- `InvoiceService.void` reads the invoice with `FOR UPDATE`, exactly like
+  `PaymentService._load_invoice`, so the "open and unpaid" checks are
+  evaluated against the post-payment row version.
+- The billing cycle's `past_due` step, `PaymentService._apply` and
+  `InvoiceService.void` lock the subscription row before changing its
+  status. Money writers take invoice -> subscription in that order, so a
+  cancel/pause cannot be overwritten by a stale status write.
+- `run_dunning_ladder` takes a transaction-scoped
+  `pg_try_advisory_xact_lock('brightloop:dunning_ladder')` and claims
+  invoices/subscriptions with `FOR UPDATE SKIP LOCKED`. A concurrent run
+  returns `skipped_locked: 1` instead of racing the unique constraint.
+- Dunning email amounts use the integer `format_minor` helper; no float
+  ever formats money.
+
+**Why**: A lock is only a guarantee if every writer takes it. The void
+race could produce a void invoice with a positive `amount_paid_minor`,
+which the ledger invariants correctly flag but cannot repair. The
+unlocked `past_due` write could resurrect a subscription that a concurrent
+cancel had just ended. The dunning race could raise `IntegrityError` and
+roll back the whole worker transaction (including the billing cycle) just
+because an operator triggered a run at the same time as the scheduler.
+
+**Rules**:
+- Any new mutation of `invoices.amount_paid_minor`/`status` takes the
+  invoice row lock.
+- Any new periodic job that writes money or lifecycle state takes its own
+  advisory lock and returns `skipped_locked` when held.
+- `SKIP LOCKED` is used for queues/rows another transaction is already
+  handling; the next tick retries them.
+
+**Verification (2026-11-26, measured)**: 342 backend tests, 0 failures;
+ruff/mypy clean; E2E 20 passed, exit 0. The new regression tests assert
+the `FOR UPDATE` statement, the `skipped_locked` result while a second
+session holds the advisory lock, the `past_due` step's subscription lock,
+and the late-link/out-of-order paths.
+
+**Alternatives**: (a) rely on the DB unique constraint for dunning -
+rejected: it turns a harmless overlap into a failed transaction; (b) lock
+the whole table - rejected: blocks payments and cancellations; (c) leave
+void unlocked and rely on the invariant check - rejected: detection is
+not prevention.
+
+---

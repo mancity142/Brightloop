@@ -30,7 +30,7 @@ from itertools import pairwise
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.clock import utcnow
 from app.core.config import get_settings
@@ -42,9 +42,16 @@ from app.models.invoices import Invoice, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
 from app.services.billing_engine import emit_subscription_status
+from app.services.invoice_pdf import format_minor
 from app.services.outbox import enqueue_email
 
 logger = structlog.get_logger(__name__)
+
+# Advisory-lock key for "one dunning run at a time" (Phase 58). The worker
+# tick and POST /admin/dunning/run can overlap; without this guard both could
+# pass the "attempt already exists" check and race into the unique constraint,
+# aborting the whole worker transaction (billing included).
+DUNNING_LOCK_KEY = "brightloop:dunning_ladder"
 
 STEP_KIND_BY_OFFSET_FROM_END = {-1: DunningKind.suspend, -2: DunningKind.final_notice}
 
@@ -83,7 +90,8 @@ def _kind_for_step(index: int, total: int) -> DunningKind:
 
 
 def _email_body(*, kind: DunningKind, invoice: Invoice, days_overdue: int) -> str:
-    amount = f"{invoice.total_minor / 100:.2f} {invoice.currency}"
+    # Integer minor units, formatted without ever using a float.
+    amount = format_minor(invoice.total_minor, invoice.currency)
     common = (
         f"Invoice {invoice.number} for {amount} has been unpaid for "
         f"{days_overdue} day(s) past its due date."
@@ -124,10 +132,33 @@ def run_dunning_ladder(
     now = now or utcnow()
     schedule = parse_schedule(get_settings().dunning_schedule_days)
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
-                             "suspensions": 0, "emails_queued": 0}
+                             "suspensions": 0, "emails_queued": 0,
+                             "skipped_locked": 0}
 
+    # One dunning run at a time (Phase 58). A second concurrent run returns
+    # immediately instead of racing the first into the per-step unique
+    # constraint (which would abort the caller's whole transaction).
+    lock_acquired = session.scalar(
+        select(
+            func.pg_try_advisory_xact_lock(
+                func.hashtextextended(DUNNING_LOCK_KEY, 0)
+            )
+        )
+    )
+    if not lock_acquired:
+        stats["skipped_locked"] = 1
+        logger.info("dunning_ladder_skipped_lock_held", ran_at=now.isoformat())
+        return dict(stats)
+
+    # Row locks (Phase 58): SKIP LOCKED keeps a payment that is crediting an
+    # invoice from blocking the ladder. A skipped invoice is picked up on the
+    # next tick, by which time the payment has committed and the invoice may
+    # no longer be open.
     invoices = session.scalars(
-        select(Invoice).where(Invoice.status == InvoiceStatus.open)
+        select(Invoice)
+        .where(Invoice.status == InvoiceStatus.open)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
     ).all()
     for invoice in invoices:
         if invoice.due_date is None:
@@ -135,7 +166,15 @@ def run_dunning_ladder(
         days_overdue = (now - invoice.due_date).days
         if days_overdue < 0:
             continue
-        subscription = session.get(Subscription, invoice.subscription_id)
+        # Lock the subscription too: a concurrent cancel/pause/resume must not
+        # interleave with a suspension transition. SKIP LOCKED means a busy
+        # subscription is retried next tick rather than blocking the run.
+        subscription = session.scalar(
+            select(Subscription)
+            .where(Subscription.id == invoice.subscription_id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
         if subscription is None or subscription.status not in (
             SubscriptionStatus.active,
             SubscriptionStatus.past_due,

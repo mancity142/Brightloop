@@ -97,6 +97,13 @@ _CHECKS: tuple[tuple[str, str], ...] = (
         """,
     ),
     (
+        "canceled_without_timestamp",
+        """
+        SELECT count(*) FROM subscriptions
+        WHERE status = 'canceled' AND canceled_at IS NULL
+        """,
+    ),
+    (
         "currency_consistency",
         """
         SELECT (

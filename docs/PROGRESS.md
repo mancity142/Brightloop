@@ -2733,3 +2733,77 @@ dedicated pass.
   (critical), esbuild, @vitest/mocker and vite-node (moderate). They are
   all devDependencies and are fixed only by the Vite 8 / Vitest 5
   majors. Production dependencies audit clean.
+
+## Phase 58 - Concurrency and Payment-Link Hardening (2026-11-26)
+
+**Status**: Done. Audited the five "Phase 1" areas against the existing
+code; four were already shipped in Phase 56 and were verified rather than
+rebuilt. Closed the two real concurrency gaps and the one money-formatting
+defect the audit found.
+
+**Done**
+
+- **Audit result (no rebuild)**:
+  - API idempotency already exists: Postgres `idempotency_keys`, SHA-256
+    over method/path/query/body, 409 while in flight, 422 on key reuse
+    with different bytes, replay of the stored response, key committed
+    with the business transaction (DECISIONS-060).
+  - `cancel_at_period_end` already ends service at the paid-through date
+    with no renewal invoice, and business time already comes from the
+    injectable clock (DECISIONS-061).
+  - Invoice PDFs are already rendered deterministically from the frozen
+    JSONB `billing_snapshot` and attached through the transactional
+    outbox (DECISIONS-062).
+  - The chaos gateway, duplicate/out-of-order webhook handling,
+    `unapplied` late captures, forged-signature rejection and the
+    read-only `app.scripts.check_invariants` ledger script already exist.
+- **Fixed - invoice void race**: `InvoiceService.void` now takes the same
+  `FOR UPDATE` row lock as payments/refunds. Before, it could read an open
+  unpaid invoice, lose the race to a payment, and commit `void` with money
+  credited (breaking `invoice_status_consistency`).
+- **Fixed - lifecycle lock order**: the billing cycle's `past_due` step,
+  payment application and invoice void now lock the subscription row
+  before changing its status. Previously a concurrent cancel/pause could
+  commit first and then be overwritten back to `past_due` (or the reverse)
+  by a writer that had only locked the invoice. Every money writer now
+  takes invoice -> subscription in that order.
+- **Fixed - dunning job guard**: `run_dunning_ladder` now takes its own
+  transaction-scoped `pg_try_advisory_xact_lock` and claims open invoices
+  / subscriptions with `FOR UPDATE SKIP LOCKED`. Two overlapping runs
+  (worker tick + `POST /admin/dunning/run`) can no longer both pass the
+  per-step check and abort the worker transaction on the unique
+  constraint; the loser returns `skipped_locked: 1`.
+- **Fixed - dunning money formatting**: reminder text now uses the
+  integer `format_minor` helper instead of float division, keeping the
+  no-floats rule true in email as well as in the ledger.
+- **Ledger invariant added**: `canceled_without_timestamp` catches a
+  canceled subscription with no `canceled_at`, the one state-machine
+  transition whose timestamp is not otherwise enforced.
+
+**Verification (measured)**
+
+- Backend: **342 tests**, 0 failures, exit 0 (was 334; eight new
+  regression tests); `ruff` clean; `mypy` clean (100 source files).
+- New tests cover: void issues `FOR UPDATE`, a late link after void is
+  `unapplied`, a stale failure after success is ignored, an in-flight
+  idempotency key returns 409, dunning returns `skipped_locked` while the
+  advisory lock is held, dunning email formatting, the new ledger
+  invariant, and the `past_due` step's subscription lock.
+- E2E: **20 passed**, exit 0 (26.0s) against `brightloop_e2e`
+  (`0017_app_ledger_depth`).
+
+**Next**
+
+- Audit log for money/state changes (the previously chosen feature) is
+  still queued: append-only table + trigger, admin-only read API, writes
+  joined to the business transaction.
+
+**Known issues**
+
+- The void race is covered by a SQL-lock regression test plus the
+  existing paid/voided checks; a true two-connection timing test is not
+  part of the suite (it would be slow and flaky). The row lock is the
+  mechanism that makes the check safe.
+- Dunning still records attempts per invoice; if an operator changes
+  `DUNNING_SCHEDULE_DAYS` to a shorter ladder, existing attempt numbers
+  are not renumbered (unchanged behaviour).

@@ -416,7 +416,16 @@ class PaymentService:
                 event_type="invoice.paid",
                 data=invoice_event_data(invoice),
             )
-        subscription = self._session.get(Subscription, invoice.subscription_id)
+        # Lock the subscription before reading its status (Phase 58): a
+        # concurrent cancel/pause or billing cycle must not be overwritten
+        # by this transition. The invoice is already locked above, so every
+        # money writer uses the same invoice -> subscription order.
+        subscription = self._session.scalar(
+            select(Subscription)
+            .where(Subscription.id == invoice.subscription_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if (
             invoice.status == InvoiceStatus.paid
             and subscription is not None

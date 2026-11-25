@@ -203,3 +203,103 @@ def test_chaos_gateway_failure_then_success(client: TestClient) -> None:
         forged=True,
     )
     assert forged.status_code == 400
+
+
+def test_late_link_success_after_invoice_void_is_unapplied(
+    client: TestClient,
+) -> None:
+    """A link captured after staff voided the invoice is real money, but it
+    must never be credited to a void document."""
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    checkout = _checkout(client, invoice["id"])
+    ref = checkout["payment"]["gateway_payment_id"]
+
+    _login(client, ADMIN)
+    voided = client.post(f"/api/v1/invoices/{invoice['id']}/void")
+    assert voided.status_code == 200, voided.text
+    assert voided.json()["status"] == "void"
+
+    late = _send_webhook(
+        client,
+        {
+            "gateway_payment_id": ref,
+            "amount_minor": invoice["total_minor"],
+            "status": "succeeded",
+        },
+    )
+    assert late.status_code == 200, late.text
+    assert late.json()["status"] == "unapplied"
+
+    current = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert current["status"] == "void"
+    assert current["amount_paid_minor"] == 0
+
+
+def test_out_of_order_stale_failure_after_success_is_ignored(
+    client: TestClient,
+) -> None:
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    checkout = _checkout(client, invoice["id"])
+    ref = checkout["payment"]["gateway_payment_id"]
+
+    success = _send_webhook(
+        client,
+        {
+            "gateway_payment_id": ref,
+            "amount_minor": invoice["total_minor"],
+            "status": "succeeded",
+        },
+    )
+    assert success.status_code == 200
+    assert success.json()["status"] == "succeeded"
+
+    # At-least-once delivery may replay an older failure after the success.
+    stale = _send_webhook(
+        client,
+        {
+            "gateway_payment_id": ref,
+            "amount_minor": invoice["total_minor"],
+            "status": "failed",
+        },
+    )
+    assert stale.status_code == 200
+    assert stale.json()["status"] == "succeeded"
+
+    current = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert current["status"] == "paid"
+    assert current["amount_paid_minor"] == invoice["total_minor"]
+
+
+def test_void_takes_a_row_lock_on_the_invoice(client: TestClient) -> None:
+    """Regression: void must serialize with a concurrent payment.
+
+    Without ``FOR UPDATE`` this method could read an open, unpaid invoice,
+    lose the race to a payment, and then commit ``void`` with money credited.
+    """
+    from sqlalchemy import event
+
+    from app.core.db import get_engine
+
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _login(client, ADMIN)
+
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        resp = client.post(f"/api/v1/invoices/{invoice['id']}/void")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert resp.status_code == 200, resp.text
+    assert any(
+        "for update" in statement.lower() and "invoices" in statement.lower()
+        for statement in statements
+    )

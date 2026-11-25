@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.core.clock import FrozenClock, use_clock
 from app.core.db import get_session_factory
@@ -189,4 +190,50 @@ def test_injected_clock_drives_issuance_and_renewal(
         assert period_end + timedelta(seconds=1) in issued
     finally:
         session.close()
+
+
+def test_past_due_step_takes_a_subscription_lock(client: TestClient) -> None:
+    """Regression: past_due must not overwrite a concurrent cancel.
+
+    The invoice row lock alone does not serialize with cancel/pause, so the
+    cycle must lock the subscription before deciding its status.
+    """
+    from sqlalchemy import event
+
+    from app.core.db import get_engine
+
+    sub = _create_subscription(client)
+    created_at = datetime.fromisoformat(sub["created_at"])
+    session = get_session_factory()()
+    try:
+        invoice = session.scalar(
+            select(Invoice).where(
+                Invoice.subscription_id == uuid.UUID(sub["id"])
+            )
+        )
+        assert invoice is not None
+        invoice.due_date = created_at - timedelta(days=1)
+        session.commit()
+    finally:
+        session.close()
+
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        stats = _run_at(created_at)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert stats["past_due_marked"] == 1
+    assert any(
+        "for update" in statement.lower()
+        and "skip locked" in statement.lower()
+        and "subscriptions" in statement.lower()
+        for statement in statements
+    )
 

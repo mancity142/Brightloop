@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
+from app.models.subscriptions import Subscription
 from app.services.ledger_invariants import INVARIANT_NAMES, check_ledger_invariants
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
     ADMIN,
@@ -107,6 +108,31 @@ def test_refund_larger_than_payment_is_detected(client: TestClient) -> None:
         session.close()
 
     assert _counts()["refunds_exceed_payment"] >= 1
+
+
+def test_canceled_subscription_without_timestamp_is_detected(
+    client: TestClient,
+) -> None:
+    sub = _create_subscription(client)
+    _login(client, ADMIN)
+    resp = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/cancel",
+        json={"reason": "hardening test"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    session = get_session_factory()()
+    try:
+        row = session.get(Subscription, uuid.UUID(sub["id"]))
+        assert row is not None
+        row.canceled_at = None
+        session.commit()
+    finally:
+        session.close()
+
+    counts = _counts()
+    assert counts["canceled_without_timestamp"] >= 1
+    assert counts["total"] >= 1
 
 
 def test_metrics_exposes_ledger_gauges(client: TestClient) -> None:
