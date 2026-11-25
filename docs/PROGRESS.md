@@ -2680,4 +2680,56 @@ external.
   provider.
 - The CI `e2e` job's artifact upload and green status have not yet been
   observed on Actions.
-- Dependabot is configured, not yet exercised by a real update PR.
+- Dependabot opened 10 update PRs on 2026-11-25; the low-risk ones were
+  absorbed in the 2026-11-26 dependency-refresh entry below, and the
+  majors remain open.
+
+## Dependency refresh - Dependabot triage (2026-11-26)
+
+**Status**: Done. Low-risk updates absorbed and proven; majors held for a
+dedicated pass.
+
+**Done**
+
+- Dependabot's first scan (config landed in Phase 57) opened **10 update
+  branches/PRs**: grouped patch/minor for backend and frontend, a grouped
+  `github-actions` bump, and individual majors (TypeScript 7, Vite 8,
+  Vitest 5, plugin-react 6, Node 26, nginx 1.29, Postgres 18 in the
+  backup image).
+- Absorbed the three low-risk updates onto `main`:
+  - **backend** (`uv.lock`): fastapi 0.162.4 -> 0.165.0,
+    pydantic-settings 2.16.2 -> 2.16.3, pytest-asyncio 1.4.1.post1 ->
+    1.5.0, python-multipart 0.0.33 -> 0.0.34, ruff 0.17.4 -> 0.17.6,
+    sqlalchemy 2.1.8 -> 2.1.9.
+  - **frontend**: lucide-react 1.74 -> 1.77, react-router-dom 7.18.5 ->
+    7.18.6, @playwright/test 1.65.0 -> 1.65.1.
+  - **nginx** 1.27-alpine -> 1.29-alpine in the production frontend image.
+- Held deliberately: the `github-actions` major group (checkout,
+  setup-uv, setup-node, upload-artifact -> v7), TypeScript 7, Vite 8,
+  Vitest 5, plugin-react 6, Node 26, and the Postgres 18 backup image.
+  Major action bumps cannot be validated locally; a red `main` is worse
+  than an open PR. The Postgres client must move in lockstep with the DB
+  server (still 16) and be re-drilled.
+
+**Verification (measured)**
+
+- Backend: 334 tests, 0 failures, exit 0; ruff clean; mypy clean
+  (100 source files).
+- Frontend: vitest **14/14**; `tsc -b && vite build` clean.
+- E2E: **20 passed** against `brightloop_e2e` (`0017_app_ledger_depth`).
+- `npm audit --omit=dev`: **0 vulnerabilities**.
+- Playwright 1.65.1 required Chromium build 1255; installed locally
+  (`npx playwright install chromium`). CI installs its own browser.
+
+**Next**
+
+- Dedicated major pass: Vite 8 + Vitest 5 + plugin-react 6 together, then
+  TypeScript 7, then Node 26; Postgres 18 only when the DB server image
+  moves, followed by `drill.sh`.
+
+**Known issues**
+
+- Dev-only advisories remain: vite (high), vitest and tinypool
+  (critical), esbuild, @vitest/mocker and vite-node (moderate). They are
+  all devDependencies and are fixed only by the Vite 8 / Vitest 5
+  majors. Production dependencies audit clean.

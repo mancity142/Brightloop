@@ -161,7 +161,13 @@ path.
   2026-11-15). Phase 57 adds `.github/dependabot.yml`: weekly `uv`,
   `npm`, `github-actions` and Dockerfile updates, grouped for
   patch/minor. Security alerts remain a repository-settings concern;
-  Dependabot PRs still need review and a green CI run before merge.
+  Dependabot PRs still need review and a green CI run before merge. The
+  first scan (2026-11-25) opened 10 PRs; the grouped patch/minor updates
+  were absorbed on 2026-11-26, while the majors (TypeScript 7, Vite 8,
+  Vitest 5, plugin-react 6, Node 26, Postgres 18 backup image) remain
+  open. **Dev-only advisories** remain in vite/vitest/esbuild
+  (high/critical/moderate); production dependencies audit clean, and the
+  advisories are fixed only by the Vite 8 / Vitest 5 majors.
 - **CI executed and observed green (closed 2026-11-16).** The remote
   repository was created during Stage C; at Stage B close this section
   read "never executed". As of the operator's observation of the
