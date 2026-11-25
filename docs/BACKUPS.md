@@ -125,3 +125,73 @@ sha256, computed independently on the host, matched the manifest
 byte-for-byte. The corrupt-dump guard was also exercised: a planted
 fake dump was refused (`OFFSITE_FAILED checksum_local`, exit 1, nothing
 copied to the off-site directory).
+
+## Encrypted S3-compatible off-site copies (Phase 57)
+
+The filesystem copy above is a second location on the same host. The
+genuinely remote rail is `infra/backup/offsite_s3.sh`, run by `backup.sh`
+whenever `BACKUP_S3_BUCKET` is set. It uploads **ciphertext only**: the
+dump is encrypted client-side with OpenSSL AES-256-CBC + PBKDF2 (200,000
+iterations) before it leaves the container. The bucket never sees a
+plaintext `PGDMP` stream.
+
+Configuration (all from `infra/.env`; see `.env.example`):
+
+| Variable | Purpose |
+| --- | --- |
+| `BACKUP_S3_BUCKET` | Bucket name. Blank disables the rail. |
+| `BACKUP_S3_PREFIX` | Key prefix, default `brightloop/`. |
+| `BACKUP_S3_ENDPOINT_URL` | S3-compatible endpoint (MinIO, s3mock, B2). Empty = AWS S3. |
+| `BACKUP_S3_REGION` | Default `us-east-1`. |
+| `BACKUP_S3_ACCESS_KEY_ID` / `BACKUP_S3_SECRET_ACCESS_KEY` | Scoped credentials. |
+| `BACKUP_S3_RETENTION_COUNT` | Remote copies kept, default 14. |
+| `BACKUP_ENCRYPTION_PASSPHRASE` | **Required** when a bucket is set; never written by the script. |
+
+The contract, in order:
+
+1. verify the newest local dump against its `.sha256` manifest;
+2. encrypt it and hash the ciphertext;
+3. upload `<name>.dump.enc` + `<name>.dump.enc.sha256`;
+4. download the object back, verify the ciphertext checksum, decrypt it,
+   and verify the plaintext checksum against the local manifest - an
+   upload that cannot be proven round-trip is a failure;
+5. prune remote objects beyond the retention count (never the copy just
+   uploaded);
+6. write `offsite_s3.status` (`OFFSITE_S3_OK <key> <cipher-sha> <utc>` /
+   `OFFSITE_S3_FAILED <reason> <utc>`) and exit non-zero on any failure.
+
+A bucket configured without a passphrase fails hard with
+`OFFSITE_S3_FAILED no_passphrase`; the script never uploads plaintext.
+
+### Restore drill for the remote copy
+
+`infra/backup/drill_s3.sh` proves the remote copy is usable, not merely
+present:
+
+```bash
+docker compose --profile backups run --rm \
+  -e BACKUP_S3_BUCKET=... -e BACKUP_S3_ENDPOINT_URL=... \
+  -e BACKUP_S3_ACCESS_KEY_ID=... -e BACKUP_S3_SECRET_ACCESS_KEY=... \
+  -e BACKUP_ENCRYPTION_PASSPHRASE=... \
+  backup sh /scripts/drill_s3.sh
+```
+
+It downloads the newest `.dump.enc`, verifies the ciphertext checksum,
+decrypts it, restores into a throwaway database (`brightloop_s3_drill` by
+default), compares core-table row counts against the live database, drops
+the throwaway database and exits 0 only if every step passed.
+
+**Drill (2026-11-23, measured, against `adobe/s3mock`)**: a 7.4 MB dump
+was uploaded as `brightloop_20261123T134047Z.dump.enc`; the stored
+object's header was `Salted__`, not `PGDMP`; the ciphertext checksum
+matched; decryption reproduced the exact local plaintext SHA-256
+(`810b83bc...dd7742f`); and the restored database matched live row counts
+(users 2158, products 105, plans 115, prices 124, subscriptions 2193,
+invoices 29534, payments 23027). `drill_s3.sh` printed `PASSED`. With
+`BACKUP_S3_RETENTION_COUNT=1`, a second upload pruned the older object
+and left exactly one ciphertext + manifest.
+
+**Custody warning**: losing `BACKUP_ENCRYPTION_PASSPHRASE` loses every
+remote backup. Store it in the deployment's secret manager, with a
+documented recovery copy separate from the storage credentials. The
+bucket credentials alone cannot decrypt anything.

@@ -1986,3 +1986,152 @@ checked by something that is neither.
 
 ---
 
+
+## DECISIONS-063 - Phase 57: alert delivery is env-gated, and a missing receiver stays visible
+
+**Decision**: Alertmanager selects its configuration at container start
+(`infra/monitoring/alertmanager-entrypoint.sh`). When `ALERT_EMAIL_TO` and
+`ALERT_SMTP_SMARTHOST` are both set, it renders
+`alertmanager-email.tmpl.yml` (email receiver, `send_resolved: true`,
+subject `[Brightloop] FIRING|RESOLVED <alertname>`) to a writable path and
+starts with it. Otherwise it copies the shipped `alertmanager.yml`, whose
+receiver is a deliberate no-op.
+
+**Why**: A monitoring stack that fires alerts into a void is worse than one
+that says so. The staging stack now proves the full Prometheus ->
+Alertmanager -> SMTP path against Mailpit, while the default remains honest:
+no destination configured, no delivery claimed. Rendering the config from
+environment (rather than editing a tracked file) keeps credentials and
+addresses out of the repository and keeps one template for staging and
+production.
+
+**Rules**:
+- The email receiver is enabled only by both env values; either alone keeps
+  the no-op receiver, so a half-configured deployment cannot silently drop
+  alerts.
+- `ALERT_EMAIL_FROM` defaults to `alerts@brightloop.invalid`; the SMTP
+  smarthost is trusted as configured (`require_tls: false` for Mailpit). A
+  real provider must be rendered with STARTTLS and `require_tls: true`.
+- Grouping is per `alertname`+`severity`, `group_wait 30s`,
+  `group_interval 5m`, `repeat_interval 4h`; a resolved notification is
+  therefore observed no sooner than the next group interval.
+- Delivery evidence must be an observed message (Mailpit API or provider
+  log), not a "receiver configured" assertion.
+
+**Verification**: A synthetic `BrightloopDeliveryDrill` alert posted to
+`/api/v2/alerts` produced a real message in Mailpit:
+`[Brightloop] FIRING BrightloopDeliveryDrill` to `ops@brightloop.invalid`.
+The RESOLVED message is enabled but was not yet observed at the time of
+writing because of `group_interval: 5m`; this is recorded as an open
+verification item, not claimed as proven.
+
+**Alternatives**: (a) edit the tracked config per deployment - rejected:
+secrets and environment-specific addresses in git; (b) always enable an
+email receiver - rejected: an unconfigured deployment would fail or silently
+drop mail; (c) webhook-only - deferred: email is the transport we can prove
+locally without another service.
+
+## DECISIONS-064 - Phase 57: off-site backups are client-side encrypted and proven by round trip
+
+**Decision**: `infra/backup/offsite_s3.sh` copies the newest verified dump
+to any S3-compatible bucket (AWS S3, MinIO, Backblaze B2, etc.) only after
+encrypting it client-side with OpenSSL AES-256-CBC + PBKDF2 (200,000
+iterations). The bucket therefore never receives a plaintext `PGDMP`
+stream. The passphrase comes from `BACKUP_ENCRYPTION_PASSPHRASE` and is
+never written to disk by the script.
+
+The contract is the same evidence standard as the filesystem rail:
+1. verify the newest local dump against its `.sha256` manifest;
+2. encrypt to `<name>.dump.enc` and hash the ciphertext;
+3. upload ciphertext + ciphertext manifest;
+4. download the object back, verify its ciphertext checksum, decrypt it,
+   and verify the plaintext checksum against the original manifest;
+5. prune remote objects beyond `BACKUP_S3_RETENTION_COUNT` (never the
+   copy just uploaded);
+6. write `offsite_s3.status` and exit non-zero on any failure.
+
+A bucket configured without a passphrase is a hard failure
+(`OFFSITE_S3_FAILED no_passphrase`), not a plaintext upload.
+
+**Why**: The Phase 50 adoption policy (DECISIONS-057) permits renting
+transport, never the ledger. A dump contains the whole ledger and all
+personal data, so the provider must hold ciphertext only. Uploading and
+reporting success without downloading and decrypting would prove nothing
+about readability after a provider-side error; the round trip is the
+smallest honest proof. Client-side encryption also keeps the key under our
+control when the storage account is compromised.
+
+**Rules**:
+- Encryption is mandatory whenever `BACKUP_S3_BUCKET` is set; there is no
+  opt-out.
+- Custom endpoints use path-style addressing; real AWS S3 keeps the
+  default virtual-hosted style.
+- Remote pruning is count-based and lexicographic by the ISO-8601 dump
+  name; the just-uploaded object is excluded defensively.
+- `drill_s3.sh` is the restore proof: download newest remote object,
+  verify ciphertext, decrypt, restore into a throwaway database, compare
+  core-table row counts to live, drop the database. It exits 0 only if
+  every step passed.
+- Key custody is an operational responsibility: losing the passphrase
+  loses the backups, so it must be stored in the deployment's secret store,
+  not only in `.env`.
+
+**Verification (2026-11-23, measured)**: against `adobe/s3mock` on the dev
+network, a 7.4 MB dump uploaded as `brightloop_20261123T134047Z.dump.enc`;
+the object header was `Salted__` (not `PGDMP`), the ciphertext checksum
+matched, decryption reproduced the exact plaintext SHA-256, and the
+restored throwaway database matched live row counts (users 2158, products
+105, plans 115, prices 124, subscriptions 2193, invoices 29534, payments
+23027). `drill_s3.sh` printed `PASSED` against the remote object. With
+`BACKUP_S3_RETENTION_COUNT=1`, a second upload pruned the older object and
+left exactly the newest ciphertext + manifest. The no-passphrase path
+failed with exit 1 and wrote `OFFSITE_S3_FAILED no_passphrase`.
+
+**Alternatives**: (a) server-side encryption only - rejected: the provider
+holds the key and plaintext transits the API; (b) age/GPG instead of
+OpenSSL - viable, but OpenSSL is already in the image and its PBKDF2
+parameters are explicit; (c) upload without the download step - rejected:
+presence is not readability; (d) rely on the bind-mounted directory -
+rejected as "off-site": same host.
+
+## DECISIONS-065 - Phase 57: E2E runs in CI and dependency updates are continuous
+
+**Decision**: The Playwright suite that runs locally (DECISIONS-025) now
+runs in GitHub Actions as its own `e2e` job: a `postgres:16-alpine`
+service, `alembic upgrade head`, a small deterministic seed
+(`--rows 3000 --yes`), Chromium, then `npm run e2e`. `.github/dependabot.yml`
+adds weekly version updates for `uv` (backend), `npm` (frontend),
+`github-actions`, and the Dockerfiles under `backend`, `frontend` and
+`infra/backup`, grouping patch/minor updates.
+
+**Why**: A test that only a developer remembers to run rots. The suite is
+the only place the browser, the API, the worker-driven states and the
+database meet; running it on every push is the difference between "we have
+E2E tests" and "E2E tests pass". The earlier decision to keep E2E out of CI
+was based on a missing seeded database and browser download, both of which
+are now cheap in Actions. Dependency updates were a point-in-time audit;
+Dependabot turns that into a recurring, reviewable process rather than a
+claim that ages.
+
+**Rules**:
+- CI uses a dedicated `brightloop_e2e` database, never the test or dev
+  database, and seeds deterministically.
+- The suite keeps its dedicated ports (5174/8010) so local runs never
+  collide with dev servers or the demo stack.
+- Playwright artifacts (traces) are uploaded on failure; a red E2E job is
+  never ignored or marked flaky to go green.
+- Dependabot opens grouped patch/minor PRs; major updates arrive
+  individually and must pass the full CI matrix before merge.
+
+**Verification (2026-11-23, measured)**: local full suite **20 passed**
+against a freshly migrated and seeded `brightloop_e2e`; the workflow and
+`dependabot.yml` parse as YAML; `uv` is a documented Dependabot ecosystem
+(`uv v0.11`). The Actions run itself is observed on the repository's
+Actions tab; it is not claimed from a local assertion.
+
+**Alternatives**: (a) leave E2E manual - rejected: unrun tests decay; (b)
+run E2E only on a schedule - rejected: regressions would land first; (c)
+Renovate instead of Dependabot - viable, but Dependabot is native and needs
+no extra app installation for this repository.
+
+---

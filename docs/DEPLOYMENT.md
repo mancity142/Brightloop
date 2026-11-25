@@ -72,6 +72,51 @@ docker compose -f docker-compose.prod.yml exec backend \
 `docs/BACKUPS.md` and the `backups` profile apply to this stack too; run
 the restore drill on any new deployment before it holds real data.
 
+### Alert delivery (Phase 57)
+
+Alertmanager chooses its receiver at container start. Delivery is live
+only when **both** variables below are set; otherwise the shipped
+no-op receiver stays in place (alerts fire in Prometheus/Grafana and go
+nowhere, which is deliberate and visible):
+
+```sh
+# infra/.env
+ALERT_EMAIL_TO=ops@example.com
+ALERT_EMAIL_FROM=alerts@example.com
+ALERT_SMTP_SMARTHOST=smtp.example.com:587
+```
+
+The shipped email template (`infra/monitoring/alertmanager-email.tmpl.yml`)
+uses `require_tls: false` because staging targets Mailpit's plain SMTP.
+For a real provider, render with STARTTLS and `require_tls: true` (and
+SMTP auth) before relying on it. FIRING and RESOLVED notifications are
+sent; `group_interval: 5m` means a RESOLVED can lag a FIRING by up to
+that interval. Verify by delivering an alert and observing the actual
+message in the provider/Mailpit - not by asserting the receiver exists.
+
+### Encrypted off-site backups (Phase 57)
+
+Set these in `infra/.env` to enable the S3-compatible encrypted rail
+(`offsite_s3.sh`, run by `backup.sh`):
+
+```sh
+BACKUP_S3_BUCKET=my-brightloop-backups
+BACKUP_S3_PREFIX=brightloop/
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_ENDPOINT_URL=          # blank = AWS S3; set for MinIO/B2/s3mock
+BACKUP_S3_ACCESS_KEY_ID=...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+BACKUP_ENCRYPTION_PASSPHRASE=... # REQUIRED when the bucket is set
+```
+
+A bucket without `BACKUP_ENCRYPTION_PASSPHRASE` fails hard
+(`OFFSITE_S3_FAILED no_passphrase`); the script never uploads plaintext.
+The passphrase is key material: losing it loses every remote backup, so
+store it in the deployment's secret store, separate from the bucket
+credentials. Prove the rail with `drill_s3.sh` (download -> verify ->
+decrypt -> restore -> row-count compare) before trusting it - see
+`docs/BACKUPS.md`.
+
 ## Local browser trust for a self-signed cert (staging convenience)
 
 A self-signed cert always shows a browser warning. For a **local**
@@ -174,6 +219,14 @@ billing tables.
 - **File-based TLS edge**, no ACME automation — mount a real cert and
   rotate it manually (or point a cloud LB with managed TLS at :443).
 - **Secrets are files on the host** (`infra/.env`), not a secrets manager.
+  That includes `BACKUP_ENCRYPTION_PASSPHRASE`; losing it loses the remote
+  backups.
+- **Alert email is the only delivery rail.** No webhook/PagerDuty receiver
+  ships, and the shipped SMTP template is plain (no STARTTLS/auth) for
+  Mailpit - adapt it for a real provider.
+- **Off-site rail was proven against an ephemeral S3 mock**, not a live
+  provider bucket; supply real credentials and run `drill_s3.sh` on the
+  target account before relying on it.
 - The frontend proxies `/api` to the backend inside the network, so the
   cookie stays same-origin; CORS only matters for other origins you list.
 - No CDN/WAF, no autoscaling, no multi-node metrics aggregation (per-process

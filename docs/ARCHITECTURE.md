@@ -152,23 +152,36 @@ marked, emails/webhooks, purges) - reported honestly, never estimated.
   `bl_ledger_invariant_violations_total` and per-rule gauges. The
   read-only CLI `python -m app.scripts.check_invariants` runs the same
   checks and exits non-zero on any violation.
+- Monitoring profile: Prometheus scrapes the API, an Alertmanager
+  delivers email FIRING/RESOLVED when `ALERT_EMAIL_TO` +
+  `ALERT_SMTP_SMARTHOST` are set (otherwise a deliberate no-op receiver;
+  DECISIONS-063), and Grafana serves provisioned dashboards.
+- Backups: interval `pg_dump` with sha256 manifests + retention, a
+  checksum-verified filesystem copy, and an optional client-side
+  encrypted S3-compatible rail (AES-256-CBC, mandatory passphrase,
+  download-and-decrypt round trip; DECISIONS-064). `drill_s3.sh` proves
+  the remote copy restores.
 - Runbook: `docs/OPERATIONS.md`. Limitations are stated there, not
-  hidden (single-process metrics, no automated backups shipped).
+  hidden (single-process metrics, single host, no PITR).
 
 ## Testing posture
 
-- Backend: 333 pytest tests against the real app + real Postgres
+- Backend: 334 pytest tests against the real app + real Postgres
   (`brightloop_test`), including webhook signature/replay, idempotency,
   scheduled cancellation, late/duplicate Payment Link captures, PDF
   determinism, ledger invariants and RBAC paths. Coverage gate 92%
-  (measured 93.50% at the Phase 56 close).
+  (measured 93.52% at the Phase 57 close).
 - Frontend: vitest unit tests for API client and formatting; production
   build must be clean (tsc).
 - E2E: Playwright on dedicated ports (DECISIONS-025) covering register →
   login, catalog, quotes, checkout + webhook payment, pause/resume,
   manual payment, refunds, and bank-statement import through the real UI.
+  Since Phase 57 the same suite is a CI job against a migrated, seeded
+  `brightloop_e2e` Postgres service (DECISIONS-065).
 - Gates run per phase: `pytest`, `ruff`, `mypy`, `vitest`, `vite build`,
-  `playwright`. CI mirrors the backend and frontend unit/build gates.
+  `playwright`. CI runs secrets-check, backend (ruff/mypy/pytest with
+  coverage gate), frontend (vitest/build) and e2e; Dependabot keeps
+  dependencies current.
 
 ## Deliberate non-goals
 

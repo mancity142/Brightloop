@@ -92,9 +92,12 @@ path.
   replicas. A Prometheus server + provisioned Grafana dashboard ship with
   the `monitoring` compose profile (Phase 23), scraping via the
   `METRICS_SCRAPE_TOKEN` bearer token. Alert rules ship with Phase 26
-  (`infra/monitoring/alerts.yml` + an Alertmanager whose receiver is a
-  no-op until configured), but no actual alert-delivery pipeline is
-  bundled, and the per-process caveat stands.
+  (`infra/monitoring/alerts.yml`); Phase 57 made delivery real and
+  env-gated: with `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` set,
+  Alertmanager emails FIRING/RESOLVED through a rendered template
+  (proven against Mailpit). Without them the receiver is a deliberate
+  no-op. No webhook/PagerDuty receiver ships, and the per-process caveat
+  stands.
 - **The dunning ladder is reminder-based, not gateway-retry-based.**
   Failed gateway charges are not re-attempted automatically (no stored
   payment methods to charge); the ladder notifies the customer
@@ -114,12 +117,16 @@ path.
   (DECISIONS-034); `docs/BACKUPS.md` holds the restore runbook and the
   drill (restoration verified end to end against the seeded demo
   database). No WAL archiving / point-in-time recovery, no automated
-  failover, no blue/green or rollback story. An automated checksum-
-  verified off-site copy-out exists (Stage D Phase 29,
-  `infra/backup/offsite.sh`), but its shipped destination is a second
-  location on the same Docker host; a genuinely remote target is a
-  deployment decision (NFS/SMB mount or rclone/S3 push) and remains
-  open until exercised.
+  failover, no blue/green or rollback story. Two copy-out rails exist: a
+  checksum-verified filesystem copy (Stage D Phase 29,
+  `infra/backup/offsite.sh`) whose shipped destination is a second
+  location on the same Docker host, and a **client-side encrypted
+  S3-compatible rail** (Phase 57, `offsite_s3.sh`): AES-256-CBC + PBKDF2
+  before upload, mandatory passphrase, and an OK that requires
+  download -> checksum -> decrypt -> checksum proof. The S3 rail was
+  proven against an ephemeral `adobe/s3mock`, **not** a live provider
+  bucket; real credentials/bucket and key custody are deployment work.
+  `drill_s3.sh` is the remote restore proof.
 - **Demo topology, demo secrets.** The *demo* container stack runs with
   `APP_ENV=development`, known seed credentials
   (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and
@@ -138,17 +145,23 @@ path.
 - **The seed is synthetic.** ~94k rows are deterministically generated
   for performance work. Any number shown on a dashboard in the demo
   stack comes from that synthetic data, not real business activity.
-- **E2E is not in CI.** Playwright runs locally against the seeded dev
-  database on dedicated ports (DECISIONS-025); the GitHub workflow
-  covers backend (ruff, mypy, pytest) and frontend (vitest, build) only.
+- **E2E runs in CI.** Playwright runs locally against the seeded dev
+  database on dedicated ports (DECISIONS-025), and since Phase 57 also as
+  its own `e2e` CI job against a migrated, deterministically seeded
+  `brightloop_e2e` Postgres service, with trace artifacts uploaded on
+  failure (DECISIONS-065). The suite still does not cover a real gateway
+  sandbox, real SMTP delivery, or multi-replica behaviour.
 - **Observability gaps.** No tracing (no OpenTelemetry SDK wiring
   beyond the vendored API package), no log aggregation, no uptime
   monitoring. Structured JSON logs with request IDs are the whole
   story.
-- **The dependency audit was point-in-time** (OSV.dev batch query for
-  43 locked Python packages and `npm audit` for frontend production
-  deps, both clean at Stage B close, 2026-11-15) - it is not a
-  continuous process; no Renovate/Dependabot is configured.
+- **Dependency updates are now continuous.** The earlier audit was
+  point-in-time (OSV.dev batch query for 43 locked Python packages and
+  `npm audit` for frontend production deps, clean at Stage B close,
+  2026-11-15). Phase 57 adds `.github/dependabot.yml`: weekly `uv`,
+  `npm`, `github-actions` and Dockerfile updates, grouped for
+  patch/minor. Security alerts remain a repository-settings concern;
+  Dependabot PRs still need review and a green CI run before merge.
 - **CI executed and observed green (closed 2026-11-16).** The remote
   repository was created during Stage C; at Stage B close this section
   read "never executed". As of the operator's observation of the
@@ -190,15 +203,23 @@ path.
   `npm audit --omit=dev` clean after the react-router-dom 7.18.5
   upgrade.
 
-## Current backend gates (measured, 2026-11-22)
+## Current gates (measured, 2026-11-24)
 
-- Backend: **333 tests passed**, coverage **93.50%** (gate 92), ruff
+- Backend: **334 tests passed**, coverage **93.52%** (gate 92), ruff
   clean, mypy clean (100 source files).
+- Frontend: vitest clean, `tsc -b && vite build` clean.
+- E2E: Playwright **20/20** against a freshly migrated and seeded
+  `brightloop_e2e` database; the same suite is a CI job (Phase 57).
 - Phase 51/52 (entitlements, outbound webhooks) and Phase 56
   (idempotency, scheduled cancellation, Payment Link hardening,
-  deterministic invoice PDFs, ledger reconciliation) are included.
+  deterministic invoice PDFs, ledger reconciliation) plus Phase 57
+  (alert delivery, encrypted S3 backups, E2E-in-CI, Dependabot) are
+  included.
 - Fresh-database migration chain reaches `0017_app_ledger_depth`; demo
   seed leaves all nine ledger invariants at zero; a live Uvicorn probe
   returned `bl_ledger_invariant_violations_total 0`.
-- These are local/CI numbers. Stage E's last recorded E2E run remains
-  19/19 and is not part of CI.
+- Phase 57 infra evidence: a synthetic alert produced a real Mailpit
+  email; an encrypted S3 round trip + `drill_s3.sh` passed against
+  `adobe/s3mock`. Neither proves a live provider account.
+- The Actions tab is the authority for CI; a green local run is not
+  claimed as a green workflow run.

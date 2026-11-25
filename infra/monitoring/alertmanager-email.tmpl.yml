@@ -1,0 +1,25 @@
+# Alertmanager routing template: email delivery (staging/receivable setups).
+#
+# Rendered by entrypoint.sh only when ALERT_EMAIL_TO and
+# ALERT_SMTP_SMARTHOST are set. The shipped default stays the no-op
+# alertmanager.yml so a deployment never pretends to deliver alerts
+# somewhere it cannot. See docs/OPERATIONS.md ("Alerting").
+route:
+  receiver: email-ops
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: email-ops
+    email_configs:
+      - to: "__ALERT_EMAIL_TO__"
+        from: "__ALERT_EMAIL_FROM__"
+        smarthost: "__ALERT_SMTP_SMARTHOST__"
+        # Mailpit speaks plain SMTP; a real provider should use STARTTLS and
+        # set require_tls: true in its own rendered config.
+        require_tls: false
+        send_resolved: true
+        headers:
+          subject: "[Brightloop] {{ .Status | toUpper }} {{ .CommonLabels.alertname }}"

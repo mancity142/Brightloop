@@ -104,16 +104,39 @@ webhook dead letters). View them at http://localhost:9090/alerts or the
 Grafana "Active alerts" panel. **Thresholds marked "demo default" are
 starting points, not tuned values.**
 
-Routing: the monitoring profile ships an Alertmanager
-(`infra/monitoring/alertmanager.yml`) whose default receiver is a
-deliberate no-op - alerts fire in Prometheus/Grafana but are delivered
-nowhere until you fill in a real webhook/email receiver in that file and
-restart `alertmanager`. This is stated as a gap, not hidden: rules and
-delivery are separate problems and only the rules ship here.
+Routing: the monitoring profile ships an Alertmanager whose receiver is
+selected from environment at container start
+(`infra/monitoring/alertmanager-entrypoint.sh`). With both
+`ALERT_EMAIL_TO` and `ALERT_SMTP_SMARTHOST` set it renders
+`infra/monitoring/alertmanager-email.tmpl.yml` and delivers email
+(FIRING and RESOLVED, subject `[Brightloop] <STATUS> <alertname>`).
+Without them it copies the shipped `infra/monitoring/alertmanager.yml`,
+whose receiver is a deliberate no-op - alerts fire in
+Prometheus/Grafana but are delivered nowhere. A half-configured
+deployment (one variable only) also keeps the no-op receiver, so missing
+delivery stays visible instead of silently dropping mail.
 
 ```bash
+# infra/.env
+ALERT_EMAIL_TO=ops@example.com
+ALERT_EMAIL_FROM=alerts@example.com
+ALERT_SMTP_SMARTHOST=smtp.example.com:587
+
 docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus alertmanager grafana
 ```
+
+The shipped template sets `require_tls: false` because the staging target
+is Mailpit's plain SMTP. For a real provider, render with STARTTLS and
+`require_tls: true` (and SMTP auth) before relying on delivery. Grouping
+is per `alertname`+`severity`; `group_interval: 5m` means a RESOLVED
+notification can lag the firing one by up to that interval.
+
+**Measured (2026-11-23, staging)**: a synthetic `BrightloopDeliveryDrill`
+POSTed to `/api/v2/alerts` produced a real Mailpit message,
+`[Brightloop] FIRING BrightloopDeliveryDrill` to
+`ops@brightloop.invalid`. The RESOLVED email is enabled (`send_resolved:
+true`) but was not yet observed when this was written; it is tracked as
+an open verification item, not claimed as proven.
 
 ### Known observability caveats (honest)
 
@@ -383,8 +406,13 @@ state - not a fake "integrated with Vault".
 ## Known operational limits (honest)
 
 - Single-process metrics (no aggregation across replicas).
-- Scheduled backups exist (Phase 22); alert rules exist (Phase 26) with
-  an Alertmanager service whose receiver is a deliberate no-op until a
-  real destination is configured - **no actual delivery pipeline ships**.
+- Scheduled backups exist (Phase 22), with a checksum-verified
+  filesystem copy-out (Phase 29) and an encrypted S3-compatible rail
+  (Phase 57). The S3 rail was proven against an ephemeral S3 mock, not a
+  live provider bucket.
+- Alert rules exist (Phase 26) and delivery is real when
+  `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` are set (Phase 57). Without
+  them the receiver is a deliberate no-op, and no webhook/PagerDuty
+  receiver ships.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.

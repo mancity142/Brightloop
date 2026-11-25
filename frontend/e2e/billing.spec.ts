@@ -27,12 +27,17 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   tag = runId();
   customerEmail = `e2e-billing-${tag}@example.com`;
   await apiLogin(request, ADMIN_EMAIL);
-  const catalog = await ensureCatalog(request, tag);
+  // Phase 56 added a one-live-subscription-per-customer-per-plan guard, so
+  // each subscription in this spec needs its own plan (distinct catalogs).
+  const catalogA = await ensureCatalog(request, `${tag}-a`);
+  const catalogB = await ensureCatalog(request, `${tag}-b`);
+  const catalogC = await ensureCatalog(request, `${tag}-c`);
+  const catalogD = await ensureCatalog(request, `${tag}-d`);
   const customerId = await createCustomer(request, customerEmail);
-  const first = await createSubscription(request, customerId, catalog);
-  const second = await createSubscription(request, customerId, catalog);
-  const third = await createSubscription(request, customerId, catalog);
-  const fourth = await createSubscription(request, customerId, catalog);
+  const first = await createSubscription(request, customerId, catalogA);
+  const second = await createSubscription(request, customerId, catalogB);
+  const third = await createSubscription(request, customerId, catalogC);
+  const fourth = await createSubscription(request, customerId, catalogD);
   subscriptionId = first.subscription_id;
   invoiceNumber = first.invoice_number;
   invoiceTotal = first.invoice_total;

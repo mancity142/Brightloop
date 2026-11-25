@@ -41,6 +41,16 @@ dump_once() {
             echo "[backup] FAILED: off-site copy (see offsite.status)"
         fi
     fi
+    # Encrypted S3-compatible copy (Phase 57): opt-in via BACKUP_S3_BUCKET.
+    # This is the genuinely remote rail; the filesystem copy above remains a
+    # second local location when both are configured.
+    if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
+        if sh /scripts/offsite_s3.sh; then
+            echo "[backup] encrypted S3 copy done"
+        else
+            echo "[backup] FAILED: encrypted S3 copy (see offsite_s3.status)"
+        fi
+    fi
 }
 
 if [ "${ONESHOT}" = "1" ]; then

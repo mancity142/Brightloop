@@ -2582,3 +2582,97 @@ alert pack, and live gateway test keys.
 - The edge is not `restart`-protected across a Docker Desktop host
   restart on this machine; a real host uptime check is still missing.
 
+
+## Phase 57 - Delivery, encrypted off-site backups, E2E in CI (2026-11-24)
+
+**Status**: Done locally. The Oracle host/DNS deployment is explicitly out
+of scope for this phase; real gateway keys and a live S3 bucket remain
+external.
+
+**Done**
+
+- **Real alert delivery, env-gated.** `infra/monitoring/alertmanager-entrypoint.sh`
+  renders `alertmanager-email.tmpl.yml` at container start when both
+  `ALERT_EMAIL_TO` and `ALERT_SMTP_SMARTHOST` are set; otherwise it keeps
+  the shipped no-op receiver. FIRING and RESOLVED are sent
+  (`send_resolved: true`), subject `[Brightloop] <STATUS> <alertname>`.
+  A half-configured deployment stays on the no-op receiver on purpose, so
+  missing delivery is visible rather than silent (DECISIONS-063).
+- **Encrypted S3-compatible off-site backups.**
+  `infra/backup/offsite_s3.sh` (run by `backup.sh` when
+  `BACKUP_S3_BUCKET` is set) encrypts the newest verified dump
+  client-side (OpenSSL AES-256-CBC + PBKDF2, 200,000 iterations), uploads
+  ciphertext + manifest, downloads it back, verifies the ciphertext
+  checksum, decrypts, verifies the plaintext checksum against the local
+  manifest, prunes beyond retention, and writes `offsite_s3.status`. A
+  bucket without `BACKUP_ENCRYPTION_PASSPHRASE` fails hard
+  (`OFFSITE_S3_FAILED no_passphrase`). `drill_s3.sh` is the remote restore
+  proof (download -> verify -> decrypt -> restore -> row-count compare ->
+  drop) (DECISIONS-064).
+- **E2E in CI.** `.github/workflows/ci.yml` gains an `e2e` job: a
+  `postgres:16-alpine` service with a dedicated `brightloop_e2e`
+  database, `alembic upgrade head`, a small deterministic seed
+  (`--rows 3000 --yes`), Chromium, then `npm run e2e`; trace/screenshot
+  artifacts upload on failure. `.github/dependabot.yml` adds weekly `uv`,
+  `npm`, `github-actions` and Dockerfile updates, grouped for
+  patch/minor (DECISIONS-065).
+- **E2E specs fixed for the Phase 56 overlap guard.** `billing.spec.ts`
+  uses distinct catalogs per subscription; `admin-portal.spec.ts` uses
+  separate quote/plan-change catalogs and a pagination-agnostic footer
+  assertion.
+- **Docs**: `DECISIONS-063/064/065`; `docs/BACKUPS.md` encrypted-S3
+  section + drill; `docs/OPERATIONS.md` routing and known limits;
+  `docs/DEPLOYMENT.md` alert + S3 env; `docs/E2E.md` CI section;
+  `docs/SCOPE_AND_LIMITATIONS.md`; `.env.example` and
+  `infra/prod.env.example` gained the new variables.
+
+**Verification (measured)**
+
+- Backend: **334 passed**, coverage **93.52%**, ruff clean, mypy clean
+  (100 source files).
+- E2E: full Playwright suite **20 passed** against a freshly migrated and
+  seeded `brightloop_e2e` (`0017_app_ledger_depth`, `--rows 3000 --yes`).
+- `docker compose config --quiet` exit 0 for dev, prod (with
+  `--env-file .env`), and the dev backups profile.
+- `sh -n` exit 0 for `backup.sh`, `offsite.sh`, `offsite_s3.sh`,
+  `drill_s3.sh`, `alertmanager-entrypoint.sh`.
+- `ci.yml` and `dependabot.yml` parse as YAML; GitHub documents `uv` as a
+  Dependabot ecosystem (`uv v0.11`).
+- **Alert delivery**: a synthetic `BrightloopDeliveryDrill` POSTed to
+  `/api/v2/alerts` produced a real Mailpit message,
+  `[Brightloop] FIRING BrightloopDeliveryDrill` to
+  `ops@brightloop.invalid` - the full Prometheus -> Alertmanager -> SMTP
+  path, observed, not asserted.
+- **Encrypted S3 drill (2026-11-23, against `adobe/s3mock`)**: a 7.4 MB
+  dump uploaded as `brightloop_20261123T134047Z.dump.enc`; stored object
+  header `Salted__` (not `PGDMP`); ciphertext checksum matched;
+  decryption reproduced the exact plaintext SHA-256
+  (`810b83bc...dd7742f`); restored throwaway DB matched live row counts
+  (users 2158, products 105, plans 115, prices 124, subscriptions 2193,
+  invoices 29534, payments 23027). `drill_s3.sh` printed `PASSED`. With
+  `BACKUP_S3_RETENTION_COUNT=1` a second upload pruned the older object;
+  the no-passphrase path failed with exit 1.
+
+**Next**
+
+- Watch the first `e2e` job on the repository's Actions tab; a green
+  local run is not a green workflow run.
+- Observe the RESOLVED alert email (enabled; `group_interval: 5m` delays
+  it) and, on a real provider, switch the template to STARTTLS + auth.
+- Supply a real S3 bucket/credentials and run `drill_s3.sh` against it;
+  store `BACKUP_ENCRYPTION_PASSPHRASE` in a secret manager with a
+  separate recovery copy.
+- Oracle ARM host + DNS, real gateway keys, independent security audit
+  remain open.
+
+**Known issues**
+
+- The S3 rail was proven against an ephemeral S3 mock, not a live
+  provider account; endpoint/permission differences are untested.
+- Only an email receiver ships; no webhook/PagerDuty rail. The shipped
+  SMTP template is plain (Mailpit) and must be adapted for a real
+  provider.
+- RESOLVED email not yet observed; FIRING is proven.
+- The CI `e2e` job's artifact upload and green status have not yet been
+  observed on Actions.
+- Dependabot is configured, not yet exercised by a real update PR.

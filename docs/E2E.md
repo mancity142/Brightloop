@@ -39,6 +39,25 @@ The rate-limit spec (`e2e/rate-limit.spec.ts`, Stage E Phase 33) is written
 to be limit-agnostic: it exhausts a bucket with a unique email until the
 429 appears, so it passes under either the E2E or the real limits.
 
+## Running in CI (Phase 57)
+
+The same suite runs on every push and pull request as the `e2e` job in
+`.github/workflows/ci.yml`:
+
+- a `postgres:16-alpine` service creates a **dedicated** `brightloop_e2e`
+  database (never the test or dev database);
+- `uv run alembic upgrade head`, then a small deterministic seed
+  (`uv run python -m app.scripts.seed --rows 3000 --yes`);
+- Chromium installed with `npx playwright install --with-deps chromium`;
+- `npm run e2e` (the config starts the backend and Vite servers itself on
+  the dedicated ports);
+- on failure, `frontend/test-results/` and `frontend/playwright-report/`
+  (trace + screenshots) are uploaded as the `playwright-artifacts`
+  artifact for 7 days.
+
+`retries: 1` applies only when `CI` is set. A red E2E job is never
+ignored or marked flaky to go green; fix the spec or the product.
+
 ## Accounts and data expectations
 
 - Admin: `seed-admin@example.com` / `Str0ng!Pass` (created by the seed;
@@ -49,7 +68,9 @@ to be limit-agnostic: it exhausts a bucket with a unique email until the
 - The suite runs against the **dev database** and leaves rows behind
   (invoices, payments, customers). That is intentional: it is the same
   environment `npm run dev` uses, and cleanup jobs are not part of the
-  product. Invoices created by E2E runs start after `INV-029xxx`.
+  product. In CI it runs against the throwaway `brightloop_e2e` database
+  instead, so nothing persists between runs. Invoices created by local
+  E2E runs start after `INV-029xxx`.
 - The mock gateway webhook in `helpers.ts` signs
   `POST /webhooks/mock` with the dev webhook secret
   (`dev-only-webhook-secret-0123456789abcdef`, see

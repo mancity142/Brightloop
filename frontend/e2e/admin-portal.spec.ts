@@ -25,8 +25,9 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   customerEmail = `e2e-admin-cust-${tag}@example.com`;
   await apiLogin(request, ADMIN_EMAIL);
   catalog = await ensureCatalog(request, tag);
+  const quoteCatalog = await ensureCatalog(request, `${tag}-quote`);
   const customerId = await createCustomer(request, customerEmail);
-  quote = await createQuote(request, customerId, catalog);
+  quote = await createQuote(request, customerId, quoteCatalog);
   const recSub = await createSubscription(request, customerId, catalog);
   recInvoiceNumber = recSub.invoice_number;
   recInvoiceTotal = recSub.invoice_total;
@@ -53,7 +54,10 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
     data: { currency: "INR", unit_amount_minor: 149_900 },
   });
   targetPlanId = targetPlan.id;
-  changeSub = await createSubscription(request, customerId, catalog);
+  // Phase 56 guard: a customer cannot hold two live subscriptions on the
+  // same plan, so the plan-change subject starts on its own plan.
+  const changeCatalog = await ensureCatalog(request, `${tag}-change`);
+  changeSub = await createSubscription(request, customerId, changeCatalog);
 });
 
 test("admin sees the finance dashboard", async ({ page }) => {
@@ -77,8 +81,10 @@ test("admin catalog lists the products created this run", async ({ page }) => {
 
   // The list is paginated newest-first (the demo DB keeps every E2E run's
   // products), so this run's product is always on the first page.
-  await expect(page.getByText(`E2E Suite ${tag}`)).toBeVisible();
-  await expect(page.getByText("Showing products 1–50")).toBeVisible();
+  await expect(page.getByText(`E2E Suite ${tag}`, { exact: true })).toBeVisible();
+  // Pagination footer: the range depends on how many products this database
+  // holds, so assert its shape rather than a fixed demo-scale count.
+  await expect(page.getByText(/Showing products 1[–-]\d+/)).toBeVisible();
 });
 
 test("admin sends and accepts a quote from the quotes page", async ({ page }) => {

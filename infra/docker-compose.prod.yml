@@ -166,7 +166,8 @@ services:
   #   ... run --rm -e BACKUP_ONESHOT=1 backup
   # See docs/BACKUPS.md for the restore runbook and drill.
   backup:
-    image: postgres:16-alpine
+    build:
+      context: ./backup
     profiles: ["backups"]
     restart: unless-stopped
     depends_on:
@@ -182,6 +183,17 @@ services:
       BACKUP_RETENTION_COUNT: "14"
       OFFSITE_DIR: "/offsite"
       OFFSITE_RETENTION_COUNT: "14"
+      # Encrypted S3-compatible rail (Phase 57). Blank bucket = disabled;
+      # when set, the passphrase is mandatory and the upload is downloaded
+      # back, decrypted and checksum-verified before OK is reported.
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-brightloop/}
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      BACKUP_S3_RETENTION_COUNT: ${BACKUP_S3_RETENTION_COUNT:-14}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${BACKUP_ENCRYPTION_PASSPHRASE:-}
     volumes:
       - ./backup:/scripts:ro
       - pgbackups:/backups
@@ -230,15 +242,25 @@ services:
         # cannot start: "Address already in use".
         ipv4_address: 172.28.0.51
 
-  # Alertmanager routes fired alerts to real destinations. The shipped
-  # config (infra/monitoring/alertmanager.yml) routes to a no-op receiver
-  # on purpose - fill in your webhook/email there and restart the service.
+  # Alertmanager routes fired alerts to real destinations. With
+  # ALERT_EMAIL_TO + ALERT_SMTP_SMARTHOST set it renders the email
+  # template (staging points at Mailpit; a real deployment points at its
+  # provider); otherwise it keeps the shipped no-op receiver, so missing
+  # delivery stays visible instead of silently failing.
   alertmanager:
     image: prom/alertmanager:latest
     profiles: ["monitoring"]
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/alertmanager/alertmanager-entrypoint.sh"]
+    environment:
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-alerts@brightloop.invalid}
+      ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/alertmanager-email.tmpl.yml:/etc/alertmanager/alertmanager-email.tmpl.yml:ro
+      - ./monitoring/alertmanager-entrypoint.sh:/etc/alertmanager/alertmanager-entrypoint.sh:ro
+      - alertmanagerdata:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"
     networks:
@@ -287,6 +309,7 @@ services:
 volumes:
   pgdata:
   pgbackups:
+  alertmanagerdata:
 
 networks:
   prodnet:

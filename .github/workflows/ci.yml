@@ -77,6 +77,67 @@ jobs:
       - name: Build (tsc + vite)
         run: npm run build
 
-  # E2E is intentionally not wired into CI: it needs a seeded database and a
-  # browser channel download; the local run (`npm run e2e`, DECISIONS-025) is
-  # the verified path. Revisit when a deploy target exists.
+  # End-to-end suite (Phase 57): the same Playwright specs that run locally
+  # (docs/E2E.md) against a migrated, seeded Postgres service. The backend
+  # and Vite dev servers are started by playwright.config.ts on dedicated
+  # ports, so this needs no containers beyond Postgres.
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: brightloop
+          POSTGRES_PASSWORD: brightloop
+          POSTGRES_DB: brightloop_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U brightloop"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend
+        working-directory: backend
+        run: uv sync
+      - name: Migrate the E2E database
+        working-directory: backend
+        run: uv run alembic upgrade head
+      - name: Seed a small deterministic dataset (~3k rows)
+        working-directory: backend
+        run: uv run python -m app.scripts.seed --rows 3000 --yes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        working-directory: frontend
+        run: npm run e2e
+      # Trace + screenshot artifacts for a failed run (trace:
+      # retain-on-failure). Kept short: E2E artifacts are debug aids, not
+      # a reporting product.
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            frontend/test-results/
+            frontend/playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
