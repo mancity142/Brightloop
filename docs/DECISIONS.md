@@ -2021,9 +2021,12 @@ production.
 **Verification**: A synthetic `BrightloopDeliveryDrill` alert posted to
 `/api/v2/alerts` produced a real message in Mailpit:
 `[Brightloop] FIRING BrightloopDeliveryDrill` to `ops@brightloop.invalid`.
-The RESOLVED message is enabled but was not yet observed at the time of
-writing because of `group_interval: 5m`; this is recorded as an open
-verification item, not claimed as proven.
+The RESOLVED half was then proven with a second drill: a synthetic
+`BrightloopResolvedDrill` with `endsAt = start + 90s` produced
+`[Brightloop] FIRING BrightloopResolvedDrill` at 14:17:26Z (30s after the
+POST, i.e. `group_wait`) and
+`[Brightloop] RESOLVED BrightloopResolvedDrill` at 14:22:26Z (exactly one
+`group_interval` later), both to `ops@brightloop.invalid` (2026-11-25).
 
 **Alternatives**: (a) edit the tracked config per deployment - rejected:
 secrets and environment-specific addresses in git; (b) always enable an

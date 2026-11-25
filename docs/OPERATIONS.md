@@ -134,9 +134,12 @@ notification can lag the firing one by up to that interval.
 **Measured (2026-11-23, staging)**: a synthetic `BrightloopDeliveryDrill`
 POSTed to `/api/v2/alerts` produced a real Mailpit message,
 `[Brightloop] FIRING BrightloopDeliveryDrill` to
-`ops@brightloop.invalid`. The RESOLVED email is enabled (`send_resolved:
-true`) but was not yet observed when this was written; it is tracked as
-an open verification item, not claimed as proven.
+`ops@brightloop.invalid`. **Measured (2026-11-25, staging)**: a
+`BrightloopResolvedDrill` with a 90s `endsAt` produced
+`[Brightloop] FIRING BrightloopResolvedDrill` at 14:17:26Z (30s after the
+POST) and `[Brightloop] RESOLVED BrightloopResolvedDrill` at 14:22:26Z
+(exactly one `group_interval` later), both delivered. FIRING and RESOLVED
+are therefore both proven end to end, not merely configured.
 
 ### Known observability caveats (honest)
 

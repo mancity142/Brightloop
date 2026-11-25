@@ -218,8 +218,9 @@ path.
 - Fresh-database migration chain reaches `0017_app_ledger_depth`; demo
   seed leaves all nine ledger invariants at zero; a live Uvicorn probe
   returned `bl_ledger_invariant_violations_total 0`.
-- Phase 57 infra evidence: a synthetic alert produced a real Mailpit
-  email; an encrypted S3 round trip + `drill_s3.sh` passed against
-  `adobe/s3mock`. Neither proves a live provider account.
+- Phase 57 infra evidence: a synthetic alert produced real Mailpit
+  FIRING **and** RESOLVED emails; an encrypted S3 round trip +
+  `drill_s3.sh` passed against `adobe/s3mock`. Neither proves a live
+  provider account.
 - The Actions tab is the authority for CI; a green local run is not
   claimed as a green workflow run.

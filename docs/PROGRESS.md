@@ -2643,6 +2643,12 @@ external.
   `[Brightloop] FIRING BrightloopDeliveryDrill` to
   `ops@brightloop.invalid` - the full Prometheus -> Alertmanager -> SMTP
   path, observed, not asserted.
+- **RESOLVED delivery (2026-11-25)**: a `BrightloopResolvedDrill` with a
+  90s `endsAt` produced `[Brightloop] FIRING BrightloopResolvedDrill` at
+  14:17:26Z (30s after the POST, `group_wait`) and
+  `[Brightloop] RESOLVED BrightloopResolvedDrill` at 14:22:26Z (exactly
+  one `group_interval` later), both in Mailpit. FIRING and RESOLVED are
+  now both proven end to end.
 - **Encrypted S3 drill (2026-11-23, against `adobe/s3mock`)**: a 7.4 MB
   dump uploaded as `brightloop_20261123T134047Z.dump.enc`; stored object
   header `Salted__` (not `PGDMP`); ciphertext checksum matched;
@@ -2657,8 +2663,8 @@ external.
 
 - Watch the first `e2e` job on the repository's Actions tab; a green
   local run is not a green workflow run.
-- Observe the RESOLVED alert email (enabled; `group_interval: 5m` delays
-  it) and, on a real provider, switch the template to STARTTLS + auth.
+- On a real provider, switch the email template to STARTTLS + auth and
+  re-run the FIRING/RESOLVED drill against it.
 - Supply a real S3 bucket/credentials and run `drill_s3.sh` against it;
   store `BACKUP_ENCRYPTION_PASSPHRASE` in a secret manager with a
   separate recovery copy.
@@ -2672,7 +2678,6 @@ external.
 - Only an email receiver ships; no webhook/PagerDuty rail. The shipped
   SMTP template is plain (Mailpit) and must be adapted for a real
   provider.
-- RESOLVED email not yet observed; FIRING is proven.
 - The CI `e2e` job's artifact upload and green status have not yet been
   observed on Actions.
 - Dependabot is configured, not yet exercised by a real update PR.
