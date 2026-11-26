@@ -199,6 +199,17 @@ path.
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
+- **The audit log is append-only forever.** No retention/archival job
+  ships yet; `audit_logs` grows with every money/state change. The table
+  is database-enforced immutable (UPDATE/DELETE/TRUNCATE rejected), and
+  `actor_id` is deliberately not a FK so erasure cannot cascade it. A
+  future archival policy must preserve those guarantees.
+- **The audit trigger list is explicit.** A new money/state table must be
+  added to `AUDITED_TABLES` (and the next migration's pinned list);
+  tables outside that list are not audited. Delivery/outbox churn is
+  intentionally excluded so the money changes stay visible.
+- **Audit reads are admin-only and backend-only.** No admin-portal page
+  ships in Phase 59; `GET /api/v1/admin/audit-logs` is the contract.
 
 ## Quality gates at Stage B close (measured, 2026-11-15)
 
@@ -209,21 +220,26 @@ path.
   `npm audit --omit=dev` clean after the react-router-dom 7.18.5
   upgrade.
 
-## Current gates (measured, 2026-11-24)
+## Current gates (measured, 2026-11-26)
 
-- Backend: **334 tests passed**, coverage **93.52%** (gate 92), ruff
-  clean, mypy clean (100 source files).
+- Backend: **354 tests passed**, ruff clean, mypy clean (107 source
+  files). Coverage gate 92%; the last recorded measurement is 93.52% at
+  the Phase 57 close (not re-measured in Phase 59 - CI enforces the gate).
 - Frontend: vitest clean, `tsc -b && vite build` clean.
 - E2E: Playwright **20/20** against a freshly migrated and seeded
   `brightloop_e2e` database; the same suite is a CI job (Phase 57).
-- Phase 51/52 (entitlements, outbound webhooks) and Phase 56
-  (idempotency, scheduled cancellation, Payment Link hardening,
-  deterministic invoice PDFs, ledger reconciliation) plus Phase 57
-  (alert delivery, encrypted S3 backups, E2E-in-CI, Dependabot) are
-  included.
-- Fresh-database migration chain reaches `0017_app_ledger_depth`; demo
-  seed leaves all nine ledger invariants at zero; a live Uvicorn probe
+- Phase 51/52 (entitlements, outbound webhooks), Phase 56 (idempotency,
+  scheduled cancellation, Payment Link hardening, deterministic invoice
+  PDFs, ledger reconciliation), Phase 57 (alert delivery, encrypted S3
+  backups, E2E-in-CI, Dependabot) and Phase 59 (trigger-enforced
+  append-only audit log) are included.
+- Fresh-database migration chain reaches `0018_audit_log`; demo seed
+  leaves all nine ledger invariants at zero; a live Uvicorn probe
   returned `bl_ledger_invariant_violations_total 0`.
+- Phase 59 audit evidence: the migration was applied to
+  `brightloop_e2e`; `pg_trigger` shows 17 audit triggers; direct
+  `UPDATE`/`DELETE`/`TRUNCATE` probes each raised
+  `audit_logs is append-only: ... is forbidden` and left no probe row.
 - Phase 57 infra evidence: a synthetic alert produced real Mailpit
   FIRING **and** RESOLVED emails; an encrypted S3 round trip +
   `drill_s3.sh` passed against `adobe/s3mock`. Neither proves a live

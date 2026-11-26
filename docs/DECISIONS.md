@@ -2192,3 +2192,92 @@ void unlocked and rely on the invariant check - rejected: detection is
 not prevention.
 
 ---
+
+## DECISIONS-067 - Phase 59: money/state changes are audited by database triggers, not application code
+
+**Context**: The ledger, invoices, payments and subscription state are
+already protected by row/advisory locks and invariant checks, but there was
+no durable record of *who* changed a row or *what* it looked like before.
+An application-level audit call is easy to forget on a new writer and easy
+to bypass with a direct SQL fix, so the trail would be incomplete exactly
+when it matters most.
+
+**Decision**:
+- `audit_logs` stores one immutable row per change: a monotonic
+  `BIGINT IDENTITY` cursor, `occurred_at`, actor (`actor_id`,
+  `actor_role`), `source`, `correlation_id`, `request_id`, `action`,
+  `entity_type`, `entity_id`, and JSONB `before_state`/`after_state`.
+- Row-level `AFTER INSERT OR UPDATE OR DELETE` triggers on the money/state
+  tables (`products`, `plans`, `prices`, `plan_features`, `tax_rates`,
+  `discounts`, `quotes`, `subscriptions`, `invoices`,
+  `invoice_line_items`, `payments`, `refunds`, `dunning_attempts`,
+  `bank_statements`, `bank_statement_rows`) copy `to_jsonb(OLD/NEW)` into
+  the log. The trigger runs inside the business transaction, so a
+  committed change always has an audit row and a rollback leaves none.
+- Who/where comes from transaction-local PostgreSQL settings set with
+  `set_config(name, value, true)` (the parameter-safe `SET LOCAL`):
+  `app.actor` is a JSON object `{"id","role","source"}`, plus
+  `app.correlation_id` and `app.request_id`. The FastAPI dependency sets
+  the authenticated actor; the middleware sets the request id and
+  `source=api`/`webhook`; the worker sets `source=worker` and a per-cycle
+  correlation id. Because the settings are transaction-local, a pooled
+  connection cannot leak an actor into the next request.
+- `actor_id` is a plain UUID with **no foreign key** to `users`. Deleting
+  or anonymizing a user must not cascade away the audit trail;
+  `actor_role` and `source` keep the row meaningful after erasure. No
+  email or IP is stored (data minimisation).
+- `audit_logs` is append-only in the database: a row trigger raises on
+  `UPDATE`/`DELETE` and a statement trigger raises on `TRUNCATE`. There is
+  no application path that mutates the log.
+- The read API is `GET /api/v1/admin/audit-logs`, admin-only, newest-first
+  and keyset-paginated on `audit_logs.id` (opaque base64 cursor). It
+  filters by `entity_type`, `entity_id`, `actor` (UUID **or** role), plus
+  `action` and `source`; `GET /admin/audit-logs/{id}` returns one row.
+- The `0018_audit_log` migration pins the trigger SQL so a later edit to
+  the app helper cannot silently change what an existing database
+  installed. The disposable test schema installs the same functions and
+  triggers through an `after_create` listener, so tests exercise the real
+  mechanism rather than a plain table.
+
+**Why**: A trigger is the only place every writer must pass through. It
+captures the change and the actor in the same transaction as the money
+write, including writers added later and manual SQL. The database also
+enforces the append-only property, so "immutable" is a fact rather than a
+convention.
+
+**Rules**:
+- A new money/state table must be added to `AUDITED_TABLES` (and to the
+  next migration's pinned list); a new mutation source must set
+  `app.actor.source` to one of `api`, `webhook`, `worker`, `system`.
+- Never add a foreign key from `audit_logs.actor_id` to `users`.
+- Query the log through the admin API; do not "fix" a row with SQL (the
+  trigger will reject it). Corrections are new business rows, which are
+  themselves audited.
+- `source=system` is the honest fallback for a write made outside a
+  request/worker context (for example an operator's direct SQL); it does
+  not claim an actor that was never authenticated.
+
+**Verification (2026-11-26, measured)**: 354 backend tests, 0 failures;
+`ruff` clean; `mypy` clean (107 source files); E2E **20 passed**, exit 0
+against `brightloop_e2e` at `0018_audit_log`. The new tests cover manual
+payment/refund/cancel/catalog writes with actor and before/after
+snapshots, admin-only 401/403, filters and a multi-page keyset walk,
+webhook and worker source tagging, idempotent replay writing one audit
+row, rollback leaving none, and live rejection of UPDATE/DELETE/TRUNCATE.
+The same three probes were run directly against the migrated
+`brightloop_e2e` database; each raised `audit_logs is append-only: ... is
+forbidden` and left no probe row. The worker cycle also exposed a latent
+logging bug (billing and dunning both reported `skipped_locked`), fixed by
+namespacing each stats group; the cycle no longer raises after commit.
+
+**Alternatives**: (a) write audit rows from services - rejected: a missed
+call or a direct SQL fix silently breaks the trail; (b) FK the actor to
+`users` - rejected: erasure/anonymization would delete or block the
+history; (c) `OFFSET` pagination - rejected: inserts during an
+investigation shift pages and duplicate rows; (d) audit every table -
+rejected: delivery/outbox churn would bury the money changes; (e) store
+actor email/IP in each row - rejected: unnecessary PII and it would go
+stale.
+
+---
+

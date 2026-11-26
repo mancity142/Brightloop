@@ -26,7 +26,8 @@ Middleware stack (outermost last)
    ├── RequestContextMiddleware   X-Request-ID, structured access log
    ├── DbTransactionMiddleware    one transaction per request (DECISIONS-021)
    │     ├── Idempotency-Key claim/replay/record (DECISIONS-060)
-   │     └── business clock bound from app.state.clock (DECISIONS-061)
+   │     ├── business clock bound from app.state.clock (DECISIONS-061)
+   │     └── transaction-local audit context: app.actor/correlation (DECISIONS-067)
    └── CORSMiddleware
    │
    ▼
@@ -148,6 +149,27 @@ seven days are purged there. Cycle results are structured output
 (activated/renewal/first invoices, scheduled cancellations, past-due
 marked, emails/webhooks, purges) - reported honestly, never estimated.
 
+## Audit trail
+
+`audit_logs` is the append-only record of every money/state change
+(DECISIONS-067). It is written by PostgreSQL, not by services:
+
+- Row-level `AFTER INSERT/UPDATE/DELETE` triggers on the fifteen
+  money/state tables copy `to_jsonb(OLD/NEW)` into `before_state`/
+  `after_state`; the trigger fires inside the business transaction, so a
+  rollback leaves no audit row.
+- Actor and correlation are transaction-local settings
+  (`app.actor` JSON `{id, role, source}`, `app.correlation_id`,
+  `app.request_id`) set by the request middleware, the auth dependency
+  and the worker. `source` is `api`, `webhook`, `worker` or `system`.
+- `actor_id` is a plain UUID with no FK to `users`, so erasure or
+  anonymization cannot cascade the history; no email/IP is stored.
+- `audit_logs` rejects `UPDATE`/`DELETE` (row trigger) and `TRUNCATE`
+  (statement trigger); there is no application write path.
+- `GET /api/v1/admin/audit-logs` is admin-only and keyset-paginated on
+  the monotonic id, filterable by `entity_type`, `entity_id`, `actor`
+  (UUID or role), `action` and `source`; `GET .../{id}` returns one row.
+
 ## Observability & ops
 
 - Structured JSON logs with `X-Request-ID` correlation;
@@ -171,11 +193,12 @@ marked, emails/webhooks, purges) - reported honestly, never estimated.
 
 ## Testing posture
 
-- Backend: 334 pytest tests against the real app + real Postgres
+- Backend: 354 pytest tests against the real app + real Postgres
   (`brightloop_test`), including webhook signature/replay, idempotency,
   scheduled cancellation, late/duplicate Payment Link captures, PDF
-  determinism, ledger invariants and RBAC paths. Coverage gate 92%
-  (measured 93.52% at the Phase 57 close).
+  determinism, ledger invariants, RBAC paths and the trigger-enforced
+  audit log (actor/correlation, before/after snapshots, append-only).
+  Coverage gate 92% (measured 93.52% at the Phase 57 close).
 - Frontend: vitest unit tests for API client and formatting; production
   build must be clean (tsc).
 - E2E: Playwright on dedicated ports (DECISIONS-025) covering register →

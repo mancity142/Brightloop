@@ -10,6 +10,7 @@ import jwt
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.api.middleware import get_request_id
 from app.core.clock import Clock, current_clock
 from app.core.config import get_settings
 from app.core.db import get_db
@@ -18,6 +19,7 @@ from app.core.security import decode_access_token
 from app.core.session_revocation import get_revocation_store
 from app.models.user import User, UserRole
 from app.repositories.user_repository import UserRepository
+from app.services.audit_context import SOURCE_API, set_audit_context
 from app.services.email import EmailSender
 
 __all__ = [
@@ -56,6 +58,16 @@ def get_current_user(request: Request, session: Session = Depends(get_db)) -> Us
     user = UserRepository(session).get_by_id(user_id)
     if user is None or not user.is_active:
         raise AuthenticationError("Not authenticated.")
+    # Audit context (Phase 59): authenticated mutations record this actor.
+    # The middleware already bound the request id and ``source="api"``.
+    request_id = get_request_id()
+    set_audit_context(
+        session,
+        actor=user,
+        source=SOURCE_API,
+        correlation_id=request_id,
+        request_id=request_id,
+    )
     return user
 
 

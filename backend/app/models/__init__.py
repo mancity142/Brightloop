@@ -1,5 +1,6 @@
 """Registers every ORM model module so Alembic autogenerate sees all tables."""
 
+from app.models.audit import AuditLog  # noqa: F401
 from app.models.catalog import (  # noqa: F401
     IntervalUnit,
     Plan,

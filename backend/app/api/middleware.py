@@ -39,6 +39,11 @@ from app.core.clock import bind_clock, current_clock, reset_clock, utcnow
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.models.idempotency import IdempotencyKey
+from app.services.audit_context import (
+    SOURCE_API,
+    SOURCE_WEBHOOK,
+    set_audit_context,
+)
 
 logger = structlog.get_logger("access")
 
@@ -179,6 +184,21 @@ class DbTransactionMiddleware(BaseHTTPMiddleware):
         db_token = _db_session_ctx.set(session)
         clock_token = bind_clock(getattr(request.app.state, "clock", None) or current_clock())
         try:
+            # Audit context (Phase 59): every trigger-fired audit row in this
+            # transaction records the request id and whether the caller was
+            # the API or a signed gateway webhook. ``get_current_user``
+            # upgrades the actor once authentication succeeds.
+            request_id = get_request_id()
+            set_audit_context(
+                session,
+                source=(
+                    SOURCE_WEBHOOK
+                    if request.url.path.startswith("/webhooks/")
+                    else SOURCE_API
+                ),
+                correlation_id=request_id,
+                request_id=request_id,
+            )
             claim_or_response = await self._claim_idempotency(request, session)
             if isinstance(claim_or_response, Response):
                 session.rollback()

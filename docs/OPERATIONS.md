@@ -179,6 +179,40 @@ The container backend applies `alembic upgrade head` before starting
 uvicorn, so a compose `up` is always schema-current. Apply migrations to
 the host dev DB manually when running E2E (`alembic upgrade head`).
 
+`0018_audit_log` installs the append-only audit triggers (DECISIONS-067).
+Its downgrade drops the triggers and the log table: that is a **dev-only**
+operation, because it destroys the audit trail. Never run it against a
+database whose history must be kept.
+
+### Audit log (Phase 59)
+
+Every money/state change is recorded by database triggers; services do
+not write the log. Read it through the admin API:
+
+```bash
+# Newest-first, admin cookie required. Filters are optional.
+curl -s --cookie "$COOKIE" \
+  'http://localhost:8000/api/v1/admin/audit-logs?entity_type=payments&limit=50'
+# Filter by the row, or by actor UUID/role.
+curl -s --cookie "$COOKIE" \
+  'http://localhost:8000/api/v1/admin/audit-logs?entity_id=<uuid>&actor=staff'
+# One row by its monotonic id.
+curl -s --cookie "$COOKIE" 'http://localhost:8000/api/v1/admin/audit-logs/123'
+```
+
+- `source` is `api`, `webhook`, `worker` or `system`; `system` means the
+  write happened outside a request/worker transaction (for example
+  operator SQL) and no actor was authenticated.
+- `before_state`/`after_state` are full-row JSONB snapshots. A rolled-back
+  business write leaves no audit row.
+- `audit_logs` rejects `UPDATE`, `DELETE` and `TRUNCATE` at the database,
+  including for the `brightloop` role. Correct a mistake with a new
+  business row (which is itself audited), never by editing history.
+- `actor_id` has no FK to `users` on purpose; after an erasure the id and
+  `actor_role` remain, the user row may not.
+- There is no retention/purge job yet; the log is append-only forever
+  until an archival policy is decided.
+
 ## Seed
 
 ```bash

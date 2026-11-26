@@ -2807,3 +2807,92 @@ defect the audit found.
 - Dunning still records attempts per invoice; if an operator changes
   `DUNNING_SCHEDULE_DAYS` to a shorter ladder, existing attempt numbers
   are not renumbered (unchanged behaviour).
+
+---
+
+## Phase 59 - Append-only audit log for money/state changes (2026-11-26)
+
+**Status**: Done. Added the previously chosen audit log as a
+database-enforced mechanism, with no rebuild of existing billing
+behaviour.
+
+**Done**
+
+- **`audit_logs` + triggers**: a new `audit_logs` table (monotonic
+  `BIGINT IDENTITY` cursor) and row-level `AFTER INSERT/UPDATE/DELETE`
+  triggers on the fifteen money/state tables. Each trigger writes
+  `to_jsonb(OLD)` / `to_jsonb(NEW)` as `before_state` / `after_state`,
+  so the log has the full row, not a hand-picked field list.
+- **Automatic actor/correlation**: the FastAPI dependency and the worker
+  bind transaction-local `app.actor`, `app.correlation_id` and
+  `app.request_id` with `set_config(..., true)`. API writes record the
+  authenticated admin/staff/customer, signed webhooks record
+  `source=webhook` with no actor, and scheduled writes record
+  `source=worker` with a per-cycle id. A rolled-back write leaves no
+  audit row; a committed write always has one (same transaction).
+- **Database-enforced immutability**: a row trigger raises on any
+  `UPDATE`/`DELETE` of `audit_logs`, and a statement trigger raises on
+  `TRUNCATE`. This is true for direct SQL and for the application.
+- **Admin-only read API**: `GET /api/v1/admin/audit-logs` is
+  admin-only, newest-first, and cursor-paginated on the monotonic id
+  (opaque base64 cursor). It filters by `entity_type`, `entity_id`,
+  `actor` (UUID or role), `action` and `source`;
+  `GET /admin/audit-logs/{id}` returns a single row.
+- **Erasure-safe actor**: `actor_id` is a plain UUID with no FK to
+  `users`, and `actor_role`/`source` are retained, so deleting or
+  anonymizing a user does not cascade the history. No email/IP is stored.
+- **Migration + test parity**: `0018_audit_log` pins the trigger SQL; the
+  disposable test schema installs the same functions/triggers through an
+  `after_create` listener, so the suite tests the real mechanism.
+- **Latent worker bug fixed**: the worker's completion log merged billing
+  and dunning stats that both contain `skipped_locked` (and the two
+  delivery drains share `claimed`/`retried`/`dead`), so `run_once` raised
+  `TypeError` after every commit. Each stats group is now namespaced;
+  the cycle logs success instead of a false failure.
+
+**Verification (measured)**
+
+- Backend: **354 tests**, 0 failures, exit 0 (was 342; twelve new audit
+  tests); `ruff` clean; `mypy` clean (107 source files).
+- New tests cover: manual payment, refund, scheduled cancel and catalog
+  update with actor + before/after snapshots; admin 401/403 and detail
+  read; `entity_type`/`entity_id`/actor filters and a multi-page keyset
+  walk with no duplicates; webhook `source=webhook`; worker
+  `source=worker`; idempotent replay writing exactly one audit row;
+  rollback leaving none; and live rejection of `UPDATE`/`DELETE`/
+  `TRUNCATE`.
+- Migration applied to `brightloop_e2e`: `0017_app_ledger_depth ->
+  0018_audit_log (head)`; `pg_trigger` shows 17 non-internal audit
+  triggers (15 row triggers + 2 on `audit_logs`). Three live probes
+  against the migrated database each raised `audit_logs is append-only:
+  ... is forbidden` and the probe row count stayed 0.
+- E2E: **20 passed**, exit 0 against `brightloop_e2e` at
+  `0018_audit_log`.
+
+**Next**
+
+- Optional admin-portal audit page (the backend API is the contract; no
+  UI was built in this phase).
+- Decide a retention/archival policy for `audit_logs` (currently
+  append-only forever, with no purge). This is a deliberate open decision,
+  not an oversight.
+- Add any future money/state table to `AUDITED_TABLES` and the next
+  migration's pinned list.
+
+**Known issues**
+
+- The audit log is append-only with no retention window yet; a
+  long-lived production database will grow it. Archival must be designed
+  without breaking the immutability guarantee (for example, export then
+  keep the table).
+- The trigger list is explicit: a new money/state table that is not added
+  to `AUDITED_TABLES` is silently unaudited. The rule is recorded in
+  DECISIONS-067 and the helper's module docstring.
+- `actor_id` is intentionally not a foreign key, so an admin query cannot
+  join to a deleted/anonymized user; `actor_role` and the id remain.
+- Direct SQL writes made outside a request/worker transaction are
+  recorded as `source=system` with no actor; the log is honest about not
+  knowing who ran them.
+- The CI `e2e` job/artifact observation is still blocked by the private
+  repository and the in-app browser sign-in challenge; the local E2E run
+  is the evidence here.
