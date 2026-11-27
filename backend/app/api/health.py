@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_metrics_actor
 from app.core.clock import utcnow
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.metrics import render_domain_counters, render_prometheus
 from app.core.version import APP_VERSION
@@ -18,6 +23,35 @@ from app.models.webhooks import WebhookDelivery, WebhookDeliveryStatus
 from app.services.ledger_invariants import check_ledger_invariants
 
 router = APIRouter(tags=["health"])
+
+# DB gauges are queried at scrape time. Prometheus scrapes every 15s; a
+# 15s per-process cache keeps a single scrape from issuing a dozen aggregate
+# queries while still reflecting billing changes on the next scrape.
+_DB_GAUGE_TTL_SECONDS = 15.0
+_db_gauge_cache: tuple[float, str] | None = None
+_db_gauge_lock = threading.Lock()
+
+# Metrics written by infra/backup/*.sh into the shared `backupstatus` volume.
+# Only these names are accepted from the mounted files; anything else is
+# ignored so a corrupted status file cannot inject arbitrary exposition.
+_BACKUP_METRICS: dict[str, str] = {
+    "billing_backup_last_verified_timestamp_seconds": (
+        "Unix time of the last local dump whose sha256 manifest was verified."
+    ),
+    "billing_backup_last_offsite_verified_timestamp_seconds": (
+        "Unix time of the last filesystem off-site copy verified at the destination."
+    ),
+    "billing_backup_last_s3_verified_timestamp_seconds": (
+        "Unix time of the last encrypted S3 copy verified by download/decrypt round trip."
+    ),
+}
+
+
+def reset_db_gauge_cache() -> None:
+    """Test helper: drop the cached DB exposition between tests."""
+    global _db_gauge_cache
+    with _db_gauge_lock:
+        _db_gauge_cache = None
 
 
 @router.get("/health", summary="Liveness probe")
@@ -183,6 +217,89 @@ def _render_db_gauges(session: Session) -> str:
         if name == "total":
             continue
         lines.append(f'bl_ledger_invariant_violations{{invariant="{name}"}} {value}')
+    # Phase 60 aliases: the `billing_*` names are the ones the paging rules
+    # use. The `bl_*` series above are kept so existing dashboards and
+    # operator queries keep working unchanged.
+    lines.extend(
+        [
+            "# HELP billing_outbox_oldest_pending_age_seconds Age of the "
+            "oldest deliverable email (0 when none is due).",
+            "# TYPE billing_outbox_oldest_pending_age_seconds gauge",
+            f"billing_outbox_oldest_pending_age_seconds {outbox_age:.1f}",
+            "# HELP billing_webhook_dead_letter_total Webhook deliveries that "
+            "exhausted retries.",
+            "# TYPE billing_webhook_dead_letter_total gauge",
+            f"billing_webhook_dead_letter_total {webhook_dead}",
+            "# HELP billing_ledger_invariant_violations_total Sum of all ledger "
+            "invariant violations (must be 0; page on > 0).",
+            "# TYPE billing_ledger_invariant_violations_total gauge",
+            f"billing_ledger_invariant_violations_total {ledger['total']}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _render_db_gauges_cached(session: Session) -> str:
+    """Return the DB exposition, refreshing it at most once per TTL.
+
+    A failed query is not cached: the next scrape retries immediately (the
+    readiness probe is the independent signal for a DB outage).
+    """
+    global _db_gauge_cache
+    now = time.monotonic()
+    with _db_gauge_lock:
+        cached = _db_gauge_cache
+    if cached is not None and now - cached[0] < _DB_GAUGE_TTL_SECONDS:
+        return cached[1]
+    rendered = _render_db_gauges(session)
+    if rendered:
+        with _db_gauge_lock:
+            _db_gauge_cache = (time.monotonic(), rendered)
+    return rendered
+
+
+def _render_backup_gauges(directory: str | Path | None = None) -> str:
+    """Read verified-backup timestamps written by the backup container.
+
+    The backup service writes one small ``*.prom`` file per rail (local,
+    filesystem off-site, encrypted S3). The backend mounts that volume
+    read-only and republishes the timestamps here, so Prometheus can alert on
+    backup freshness without scraping the backup container. Missing files
+    simply produce no series; a deployment that never enables backups will
+    be caught by the `absent_over_time` rule, not by a fabricated zero.
+    """
+    root = Path(directory) if directory is not None else Path(
+        get_settings().backup_status_dir
+    )
+    values: dict[str, str] = {}
+    try:
+        files = sorted(root.glob("*.prom"))
+    except OSError:
+        return ""
+    for path in files:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for raw in content.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, _, value = line.partition(" ")
+            if name not in _BACKUP_METRICS:
+                continue
+            try:
+                float(value)
+            except ValueError:
+                continue
+            values[name] = value
+    if not values:
+        return ""
+    lines: list[str] = []
+    for name in sorted(values):
+        lines.append(f"# HELP {name} {_BACKUP_METRICS[name]}")
+        lines.append(f"# TYPE {name} gauge")
+        lines.append(f"{name} {values[name]}")
     return "\n".join(lines)
 
 
@@ -196,9 +313,12 @@ def metrics(
     session: Session = Depends(get_db),
 ) -> Response:
     body = render_prometheus() + render_domain_counters()
-    db_gauges = _render_db_gauges(session)
+    db_gauges = _render_db_gauges_cached(session)
     if db_gauges:
         body += "\n" + db_gauges + "\n"
+    backup_gauges = _render_backup_gauges()
+    if backup_gauges:
+        body += "\n" + backup_gauges + "\n"
     return Response(
         content=body,
         media_type="text/plain; version=0.0.4; charset=utf-8",

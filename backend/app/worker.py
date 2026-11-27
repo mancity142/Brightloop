@@ -7,9 +7,11 @@ compose in Phase 11. The same cycle is callable via
 
 from __future__ import annotations
 
+import signal
 import sys
 import uuid
 from collections.abc import Mapping
+from typing import Any
 
 import structlog
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -90,6 +92,28 @@ def run_once(*, clock: Clock | None = None) -> None:
         session.close()
 
 
+def _shutdown_scheduler(scheduler: Any) -> None:
+    """Stop the scheduler and wait for an in-flight cycle to finish.
+
+    Docker sends SIGTERM, then waits ``stop_grace_period`` (30s in the
+    hardened compose file) before SIGKILL. ``wait=True`` is what makes that
+    window useful: a billing/webhook cycle is allowed to commit instead of
+    being torn down mid-transaction.
+    """
+    if getattr(scheduler, "running", False):
+        logger.info("worker_shutdown_waiting")
+        scheduler.shutdown(wait=True)
+
+
+def _install_signal_handlers(scheduler: Any) -> None:
+    def _handle(signum: int, _frame: object) -> None:
+        logger.info("worker_shutdown_requested", signal=signum)
+        _shutdown_scheduler(scheduler)
+
+    signal.signal(signal.SIGTERM, _handle)
+    signal.signal(signal.SIGINT, _handle)
+
+
 def main() -> int:
     configure_logging()
     scheduler = BlockingScheduler(timezone="UTC")
@@ -100,12 +124,15 @@ def main() -> int:
         max_instances=1,
         coalesce=True,
     )
+    _install_signal_handlers(scheduler)
     logger.info("worker_started", interval_minutes=RUN_INTERVAL_MINUTES)
     try:
         scheduler.start()
     except (KeyboardInterrupt, SystemExit):
-        logger.info("worker_stopped")
+        logger.info("worker_shutdown_requested", signal="keyboard")
     finally:
+        _shutdown_scheduler(scheduler)
+        logger.info("worker_stopped")
         dispose_engine()
     return 0
 

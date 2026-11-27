@@ -435,6 +435,11 @@ def run_seed(
                 )
             elif status == "trialing":
                 fields["trial_ends_at"] = now + timedelta(days=5)
+            elif status == "canceled":
+                # Phase 56 invariant: a canceled subscription must record when
+                # it was canceled. Keep it in the past so the seeded ledger is
+                # consistent with what the cancel path writes.
+                fields["canceled_at"] = now - timedelta(days=rng.uniform(0, 30))
         row["status"] = fields["status"]
         status_updates.append(fields)
     for chunk in _batches(status_updates):

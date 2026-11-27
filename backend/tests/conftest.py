@@ -43,18 +43,24 @@ DB_AVAILABLE = _database_available()
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter():
-    """Rate-limiter windows and revoked tokens must not leak across tests.
+    """Process-global state must not leak across tests.
 
-    Both are process globals; ``None`` restores lazy re-creation.
+    Rate-limiter windows, revoked tokens and the cached DB metrics
+    exposition (Phase 60) are all module-level; the test schema is dropped
+    between tests, so a cached gauge body would otherwise describe the
+    previous test's database.
     """
+    from app.api.health import reset_db_gauge_cache
     from app.core.rate_limit import get_rate_limiter
     from app.core.session_revocation import set_revocation_store
 
     get_rate_limiter().reset()
     set_revocation_store(None)
+    reset_db_gauge_cache()
     yield
     get_rate_limiter().reset()
     set_revocation_store(None)
+    reset_db_gauge_cache()
 
 
 @pytest.fixture()

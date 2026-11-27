@@ -15,6 +15,7 @@ from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
+from app.services.ledger_invariants import check_ledger_invariants
 
 EXPECTED_INDEXES = {
     "ix_invoices_customer_issued",
@@ -177,6 +178,20 @@ def test_seed_deterministic_composition(client: TestClient, db_session) -> None:
 
     assert counts_a == counts_b
     assert totals_a == totals_b
+
+
+def test_seed_ledger_invariants_hold(client: TestClient, db_session) -> None:
+    """The seeded ledger must satisfy the Phase 56 accounting invariants.
+
+    Phase 60's restore drill runs the same reconciliation against a restored
+    copy; a seed that creates ``canceled`` subscriptions without
+    ``canceled_at`` would make a healthy drill fail.
+    """
+    seed_module.run_seed(db_session, target_rows=2_000, rng_seed=11)
+    db_session.commit()
+
+    counts = check_ledger_invariants(db_session)
+    assert counts["total"] == 0, counts
 
 
 def test_seed_cli_refuses_test_db_without_yes(monkeypatch) -> None:

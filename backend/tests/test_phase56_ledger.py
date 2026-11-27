@@ -142,6 +142,8 @@ def test_metrics_exposes_ledger_gauges(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.text
     assert "bl_ledger_invariant_violations_total 0" in body
+    # Phase 60 paging alias.
+    assert "billing_ledger_invariant_violations_total 0" in body
     for name in INVARIANT_NAMES:
         assert f'bl_ledger_invariant_violations{{invariant="{name}"}} 0' in body
 
@@ -174,6 +176,9 @@ def test_metrics_exposes_delivery_gauges(client: TestClient) -> None:
         "bl_db_webhook_deliveries_overdue",
         "bl_db_webhook_oldest_due_age_seconds",
         "bl_db_webhook_dead_letters",
+        # Phase 60 paging aliases.
+        "billing_outbox_oldest_pending_age_seconds",
+        "billing_webhook_dead_letter_total",
     ):
         assert f"{name} 0" in body, name
     assert "bl_db_outbox_dead 1" in body

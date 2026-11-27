@@ -108,6 +108,10 @@ class Settings(BaseSettings):
     # -- Misc ---------------------------------------------------------------
     default_currency: str = "INR"
     log_level: str = "INFO"
+    # Directory mounted read-only from the backup container's status volume
+    # (Phase 60). The backup scripts write verified-timestamp *.prom files
+    # here; /metrics republishes them. Missing directory/file = no series.
+    backup_status_dir: str = "/var/lib/brightloop/backup-status"
 
     @field_validator("cors_origins", mode="before")
     @classmethod
