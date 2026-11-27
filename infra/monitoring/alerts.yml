@@ -40,7 +40,7 @@ groups:
   - name: brightloop-revenue
     rules:
       - alert: BrightloopLedgerInvariantViolations
-        expr: bl_ledger_invariant_violations_total > 0
+        expr: billing_ledger_invariant_violations_total > 0
         for: 0m
         labels:
           severity: critical
@@ -96,13 +96,13 @@ groups:
   - name: brightloop-delivery
     rules:
       - alert: BrightloopOutboxStalled
-        expr: bl_db_outbox_oldest_due_age_seconds > 900
-        for: 10m
+        expr: billing_outbox_oldest_pending_age_seconds > 300
+        for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
-          summary: Email outbox has not drained for 15+ minutes
-          description: "A deliverable email has been due for over 15 minutes. Check the worker, SMTP credentials/provider, and `outbox_send_failed` logs."
+          summary: Email outbox has not drained for 5+ minutes
+          description: "A deliverable email has been due for over 5 minutes. Check the worker, SMTP credentials/provider, and `outbox_send_failed` logs."
 
       - alert: BrightloopOutboxDead
         expr: bl_db_outbox_dead > 0
@@ -122,11 +122,58 @@ groups:
           summary: Webhook deliveries have not drained for 15+ minutes
           description: "A deliverable webhook has been due for over 15 minutes. Check the worker and customer endpoint latency."
 
+      - alert: BrightloopWebhookDeadLetterGrowth
+        expr: delta(billing_webhook_dead_letter_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: Webhook dead-letter count grew in the last hour
+          description: "A customer endpoint exhausted its retries. Inspect the delivery row, fix the endpoint, and replay it; growth is paged immediately because dead letters mean lost customer notifications."
+
       - alert: BrightloopWebhookDeadLetters
-        expr: bl_db_webhook_dead_letters > 0
+        expr: billing_webhook_dead_letter_total > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: Webhook delivery(ies) exhausted all retries
           description: "A customer endpoint is failing. Inspect the delivery row and replay it after the endpoint recovers."
+
+  - name: brightloop-backups
+    rules:
+      # The backup container writes billing_backup_last_verified_timestamp_seconds
+      # only after re-verifying the dump's sha256 manifest. A missing series
+      # means the backups profile never ran (or never wrote a status file).
+      - alert: BrightloopBackupStale
+        expr: time() - billing_backup_last_verified_timestamp_seconds > 93600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: No verified backup in over 26 hours
+          description: "The newest dump whose sha256 manifest was re-verified is older than 26 hours (daily backups + 2h grace). Check `docker compose --profile backups logs backup` and the pgbackups volume."
+
+      - alert: BrightloopBackupMissing
+        expr: absent_over_time(billing_backup_last_verified_timestamp_seconds[26h])
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: Backup freshness metric has never been observed
+          description: "The backend has not exposed billing_backup_last_verified_timestamp_seconds for 26 hours. Run the backups profile and verify the backupstatus volume is mounted read-only into the backend."
+
+  - name: brightloop-watchdog
+    rules:
+      # Always firing. Alertmanager routes it to a no-op receiver; wire that
+      # receiver to a dead-man's-switch (healthchecks.io, PagerDuty heartbeat,
+      # etc.) to detect a broken alert pipeline. If this stops firing, the
+      # pipeline is broken, not healthy.
+      - alert: Watchdog
+        expr: vector(1)
+        for: 0m
+        labels:
+          severity: none
+        annotations:
+          summary: Alert pipeline heartbeat
+          description: "Continuous signal used as a dead-man's switch. Silence or route it to a heartbeat service; never treat its absence as health."

@@ -24,12 +24,25 @@ services:
   edge:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    stop_grace_period: 30s
+    # The root filesystem is immutable; nginx only needs its cache/pid/tmp
+    # paths, which are tmpfs. Config and certs are read-only mounts.
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       frontend:
         condition: service_started
       backend:
         condition: service_healthy
     ports:
+      # :80 exists only to redirect to HTTPS. These are the only public
+      # host ports in the stack.
+      - "80:80"
       - "443:443"
     volumes:
       - ./nginx-edge/default.conf:/etc/nginx/conf.d/default.conf:ro
@@ -43,6 +56,17 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
+    # Give uvicorn 30s to finish an in-flight request before Docker SIGKILLs.
+    stop_grace_period: 30s
+    # Non-root (Dockerfile) + immutable rootfs + no Linux capabilities. The
+    # app writes nothing to disk; /tmp is a tmpfs for libraries that need it.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       db:
         condition: service_healthy
@@ -72,6 +96,15 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       LOG_LEVEL: INFO
+      # Read-only rootfs: give libraries a writable home/tmp and stop Python
+      # from trying to write __pycache__ under /app.
+      HOME: /tmp
+      TMPDIR: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      # Verified-backup timestamps written by the backup container; exposed
+      # as billing_backup_* gauges on /metrics (Phase 60).
+      - backupstatus:/var/lib/brightloop/backup-status:ro
     expose:
       - "8000"
     healthcheck:
@@ -91,6 +124,16 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
+    # The worker handles SIGTERM by calling scheduler.shutdown(wait=True);
+    # this window is what lets an in-flight billing/webhook cycle commit.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       backend:
         condition: service_healthy
@@ -109,6 +152,9 @@ services:
       SMTP_TLS: ${SMTP_TLS:-starttls}
       EMAIL_FROM: ${EMAIL_FROM:-billing@brightloop.invalid}
       LOG_LEVEL: INFO
+      HOME: /tmp
+      TMPDIR: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
     command: >
       sh -c "alembic upgrade head && python -m app.worker"
     networks:
@@ -120,6 +166,15 @@ services:
       context: ../frontend
       dockerfile: Dockerfile.prod
     restart: unless-stopped
+    stop_grace_period: 30s
+    # Static files are read-only; nginx needs only cache/pid/tmp.
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       backend:
         condition: service_healthy
@@ -132,6 +187,7 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
       POSTGRES_USER: brightloop
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}
@@ -150,6 +206,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -170,6 +227,15 @@ services:
       context: ./backup
     profiles: ["backups"]
     restart: unless-stopped
+    stop_grace_period: 30s
+    # Everything the scripts write lives on a mounted volume or /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       db:
         condition: service_healthy
@@ -181,6 +247,8 @@ services:
       PGDATABASE: brightloop
       BACKUP_INTERVAL_HOURS: "24"
       BACKUP_RETENTION_COUNT: "14"
+      # Do not let a long-running transaction block a dump indefinitely.
+      BACKUP_LOCK_WAIT_TIMEOUT: "10s"
       OFFSITE_DIR: "/offsite"
       OFFSITE_RETENTION_COUNT: "14"
       # Encrypted S3-compatible rail (Phase 57). Blank bucket = disabled;
@@ -198,6 +266,7 @@ services:
       - ./backup:/scripts:ro
       - pgbackups:/backups
       - ./offsite-backups:/offsite
+      - backupstatus:/status
     command: ["sh", "/scripts/backup.sh"]
     networks:
       prodnet:
@@ -309,6 +378,8 @@ services:
 volumes:
   pgdata:
   pgbackups:
+  # Verified-backup timestamps shared read-only with the backend (Phase 60).
+  backupstatus:
   alertmanagerdata:
 
 networks:

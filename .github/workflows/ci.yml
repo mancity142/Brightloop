@@ -77,6 +77,59 @@ jobs:
       - name: Build (tsc + vite)
         run: npm run build
 
+  # Infrastructure syntax gate (Phase 60). This does not run the stack; it
+  # proves the compose files, TLS edge, monitoring rules and backup scripts
+  # are syntactically valid before a deployment. Dummy secrets are supplied
+  # only so `docker compose config` can resolve the required ${VAR:?}
+  # interpolations; they never leave this job.
+  infra:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci-placeholder-password
+      JWT_SECRET: ci-placeholder-jwt-secret-not-for-production
+      PAYMENT_WEBHOOK_SECRET: ci-placeholder-webhook-secret
+      METRICS_SCRAPE_TOKEN: ci-placeholder-metrics-token
+      CORS_ORIGINS: https://ci.example.invalid
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        working-directory: infra
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.prod.yml config --quiet
+      - name: Generate dev TLS certificate
+        run: sh infra/gen-dev-certs.sh
+      - name: Validate nginx configs
+        run: |
+          docker run --rm --add-host backend:127.0.0.1 --add-host frontend:127.0.0.1 \
+            -v "$PWD/infra/nginx-edge/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/infra/certs:/etc/nginx/certs:ro" \
+            nginx:1.27-alpine nginx -t
+          docker run --rm --add-host backend:127.0.0.1 \
+            -v "$PWD/frontend/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:1.29-alpine nginx -t
+      - name: Validate Prometheus rules
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/infra/monitoring/alerts.yml:/tmp/alerts.yml:ro" \
+            prom/prometheus:latest check rules /tmp/alerts.yml
+      - name: Validate Alertmanager configs
+        run: |
+          docker run --rm --entrypoint amtool \
+            -v "$PWD/infra/monitoring/alertmanager.yml:/tmp/am.yml:ro" \
+            prom/alertmanager:latest check-config /tmp/am.yml
+          sed -e 's|__ALERT_SMTP_SMARTHOST__|127.0.0.1:1025|g' \
+              -e 's|__ALERT_EMAIL_FROM__|alerts@example.com|g' \
+              -e 's|__ALERT_EMAIL_TO__|ops@example.com|g' \
+              infra/monitoring/alertmanager-email.tmpl.yml > /tmp/am-email.yml
+          docker run --rm --entrypoint amtool \
+            -v "/tmp/am-email.yml:/tmp/am.yml:ro" \
+            prom/alertmanager:latest check-config /tmp/am.yml
+      - name: Validate backup scripts and drill
+        run: |
+          for f in infra/backup/*.sh; do sh -n "$f"; done
+          python -m py_compile infra/backup/drill_ephemeral.py
+
   # End-to-end suite (Phase 57): the same Playwright specs that run locally
   # (docs/E2E.md) against a migrated, seeded Postgres service. The backend
   # and Vite dev servers are started by playwright.config.ts on dedicated

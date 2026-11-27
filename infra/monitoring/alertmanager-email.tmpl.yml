@@ -10,6 +10,15 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+  routes:
+    # Heartbeat is routed to a no-op receiver instead of the mailbox: it fires
+    # forever by design. Wire `watchdog` to a dead-man's-switch when one exists.
+    - matchers:
+        - alertname="Watchdog"
+      receiver: watchdog
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
 
 receivers:
   - name: email-ops
@@ -23,3 +32,4 @@ receivers:
         send_resolved: true
         headers:
           subject: "[Brightloop] {{ .Status | toUpper }} {{ .CommonLabels.alertname }}"
+  - name: watchdog

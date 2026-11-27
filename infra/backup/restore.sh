@@ -49,7 +49,10 @@ if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${TARGET}'"
 fi
 
 echo "[restore] restoring ${FILE} into ${TARGET}"
-if ! pg_restore --no-owner --role "${PGUSER}" -d "${TARGET}" "${FILE}"; then
+# --exit-on-error: stop at the first pg_restore error instead of printing a
+# warning and exiting 0. A drill must never report a partially restored
+# database as a pass.
+if ! pg_restore --no-owner --exit-on-error --role "${PGUSER}" -d "${TARGET}" "${FILE}"; then
     echo "[restore] FAILED: pg_restore reported errors (see above)" >&2
     exit 1
 fi

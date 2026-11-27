@@ -41,6 +41,7 @@ services:
   backend:
     build:
       context: ../backend
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy
@@ -59,6 +60,9 @@ services:
       METRICS_SCRAPE_TOKEN: metrics-scrape-demo-token-change-me
     ports:
       - "8000:8000"
+    volumes:
+      # Verified-backup timestamps from the backup container (Phase 60).
+      - backupstatus:/var/lib/brightloop/backup-status:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
       interval: 10s
@@ -73,6 +77,7 @@ services:
   worker:
     build:
       context: ../backend
+    stop_grace_period: 30s
     depends_on:
       backend:
         condition: service_healthy
@@ -104,6 +109,7 @@ services:
       PGDATABASE: brightloop
       BACKUP_INTERVAL_HOURS: "24"
       BACKUP_RETENTION_COUNT: "14"
+      BACKUP_LOCK_WAIT_TIMEOUT: "10s"
       # Off-site copy-out (Phase 29): every dump is checksum-verified, copied
       # here, and re-verified at the destination. The shipped target is a
       # bind-mounted directory (second location, same host); point the mount
@@ -125,6 +131,7 @@ services:
       - ./backup:/scripts:ro
       - pgbackups:/backups
       - ./offsite-backups:/offsite
+      - backupstatus:/status
     command: ["sh", "/scripts/backup.sh"]
 
 
@@ -194,3 +201,5 @@ services:
 volumes:
   pgdata:
   pgbackups:
+  # Verified-backup timestamps shared read-only with the backend (Phase 60).
+  backupstatus:

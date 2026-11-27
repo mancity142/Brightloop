@@ -36,10 +36,21 @@ set -u
 BUCKET="${BACKUP_S3_BUCKET:-}"
 PREFIX="${BACKUP_S3_PREFIX:-brightloop/}"
 RETENTION="${BACKUP_S3_RETENTION_COUNT:-14}"
+STATUS_DIR="${BACKUP_STATUS_DIR:-/status}"
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 record_status() {
     echo "$1" > /backups/offsite_s3.status 2>/dev/null
+}
+
+write_status_file() {
+    [ -d "${STATUS_DIR}" ] || return 0
+    tmp="${STATUS_DIR}/.s3.tmp"
+    {
+        printf '# Written by infra/backup at %s\n' "$now"
+        printf 'billing_backup_last_s3_verified_timestamp_seconds %s\n' "$(date -u +%s)"
+    } > "${tmp}" 2>/dev/null && mv "${tmp}" "${STATUS_DIR}/s3.prom" 2>/dev/null
+    return 0
 }
 
 fail() {
@@ -107,6 +118,14 @@ if ! aws ${AWS_ARGS} s3 cp "${cipher_tmp}.sha256" "s3://${BUCKET}/${key}.sha256"
     rm -f "${cipher_tmp}" "${cipher_tmp}.sha256"
     fail upload_manifest "aws s3 cp of the checksum manifest failed"
 fi
+# Row counts only (no PII); kept next to the ciphertext so a remote drill can
+# verify the restored database against the dump-time manifest.
+if [ -f "${latest}.manifest.json" ]; then
+    if ! aws ${AWS_ARGS} s3 cp "${latest}.manifest.json" "s3://${BUCKET}/${key}.manifest.json" --only-show-errors; then
+        rm -f "${cipher_tmp}" "${cipher_tmp}.sha256"
+        fail upload_row_manifest "aws s3 cp of the row-count manifest failed"
+    fi
+fi
 
 echo "[offsite-s3] re-downloading and proving the round trip"
 if ! aws ${AWS_ARGS} s3 cp "s3://${BUCKET}/${key}" "${roundtrip_tmp}" --only-show-errors; then
@@ -138,9 +157,11 @@ if [ "${remote_count}" -gt "${RETENTION}" ]; then
         echo "[offsite-s3] pruning s3://${BUCKET}/${PREFIX}${old_key}"
         aws ${AWS_ARGS} s3 rm "s3://${BUCKET}/${PREFIX}${old_key}" --only-show-errors || true
         aws ${AWS_ARGS} s3 rm "s3://${BUCKET}/${PREFIX}${old_key}.sha256" --only-show-errors || true
+        aws ${AWS_ARGS} s3 rm "s3://${BUCKET}/${PREFIX}${old_key}.manifest.json" --only-show-errors || true
     done
 fi
 
 rm -f "${cipher_tmp}" "${cipher_tmp}.sha256" "${roundtrip_tmp}" "${plain_roundtrip_tmp}"
 record_status "OFFSITE_S3_OK ${key} ${cipher_sha} ${now}"
+write_status_file
 echo "[offsite-s3] OK: ${key} encrypted, uploaded and round-trip verified"
