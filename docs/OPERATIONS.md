@@ -94,15 +94,40 @@ Domain counters ride along in the same exposition (all per-process):
   **Any non-zero value is a money incident**; the alert fires critical
   immediately. Name the broken rule via the per-invariant gauges or
   `python -m app.scripts.check_invariants`.
+- Phase 60 paging aliases (same values; the `bl_*` series above remain
+  for dashboards): `billing_outbox_oldest_pending_age_seconds`,
+  `billing_webhook_dead_letter_total`,
+  `billing_ledger_invariant_violations_total`.
+- Verified-backup gauges, read from the shared `backupstatus` volume
+  (the backup container writes one `*.prom` file per rail; the backend
+  whitelists and republishes them):
+  `billing_backup_last_verified_timestamp_seconds`,
+  `billing_backup_last_offsite_verified_timestamp_seconds`,
+  `billing_backup_last_s3_verified_timestamp_seconds`. A missing series
+  means the rail never proved a backup; it is not reported as zero.
 
 Alert rules live in `infra/monitoring/alerts.yml` (loaded by the
 Prometheus service): backend down, sustained 5xx, p95 latency, payment
 failures, webhook-rejection bursts, email failures, past-due backlog and
-past-due growth, ledger invariant violations, and the delivery group
-(outbox stalled >15m, outbox dead, webhook deliveries stalled >15m,
-webhook dead letters). View them at http://localhost:9090/alerts or the
-Grafana "Active alerts" panel. **Thresholds marked "demo default" are
-starting points, not tuned values.**
+past-due growth, plus the paging rules:
+
+- **Ledger invariant violations** - `billing_ledger_invariant_violations_total
+  > 0`, `for: 0m`, critical.
+- **Outbox stalled** - `billing_outbox_oldest_pending_age_seconds > 300`,
+  `for: 5m`, critical.
+- **Webhook dead-letter growth** - `delta(billing_webhook_dead_letter_total[1h])
+  > 0`, critical; the absolute count also has a warning rule.
+- **Backup stale** - `time() - billing_backup_last_verified_timestamp_seconds
+  > 93600` (26 h), `for: 10m`, critical.
+- **Backup missing** - `absent_over_time(billing_backup_last_verified_timestamp_seconds[26h])`,
+  critical.
+- **Watchdog** - `vector(1)`, continuous. It is routed to a no-op
+  receiver; wire that receiver to a dead-man's-switch. Its absence means
+  the alert pipeline is broken, not that the system is healthy.
+
+View them at http://localhost:9090/alerts or the Grafana "Active alerts"
+panel. **Thresholds marked "demo default" are starting points, not tuned
+values.**
 
 Routing: the monitoring profile ships an Alertmanager whose receiver is
 selected from environment at container start
@@ -114,7 +139,11 @@ Without them it copies the shipped `infra/monitoring/alertmanager.yml`,
 whose receiver is a deliberate no-op - alerts fire in
 Prometheus/Grafana but are delivered nowhere. A half-configured
 deployment (one variable only) also keeps the no-op receiver, so missing
-delivery stays visible instead of silently dropping mail.
+delivery stays visible instead of silently dropping mail. Both configs
+route the continuous `Watchdog` heartbeat to a separate `watchdog`
+receiver with no integrations, so it never floods the mailbox; point
+that receiver at a dead-man's-switch (healthchecks.io, PagerDuty
+heartbeat, ...) when one exists.
 
 ```bash
 # infra/.env
@@ -146,9 +175,48 @@ are therefore both proven end to end, not merely configured.
 - Domain counters are per-process; the billing worker increments nothing
   in-process (its counters would be invisible) - that is why billing
   alerts use the DB gauges above instead.
+- DB gauges are cached for 15 s per API process (the scrape interval), so
+  a billing change can take up to one scrape to appear. The cache is not
+  written when a query fails, so the next scrape retries immediately.
+- Backup freshness alerts are only meaningful when the `backups` profile
+  runs. A deployment that enables monitoring but not backups will page
+  `BrightloopBackupMissing` after 26 h - deliberately, because it has no
+  verified backup.
 - The `up` scrape failing once showed a real bug during Phase 26 (a
   missing trailing newline broke the exposition); it is regression-tested
   (`test_domain_counters_exposition_is_valid_prometheus_text`).
+
+### Runtime hardening (Phase 60)
+
+The production stack (`infra/docker-compose.prod.yml`) runs the edge,
+backend, worker, frontend and backup with `read_only: true`, a tmpfs
+`/tmp` (plus nginx cache/pid tmpfs), `no-new-privileges`, and
+`cap_drop: ALL` on the backend/worker/backup. The Python images already
+run as a non-root user; `HOME`/`TMPDIR` point at the tmpfs and
+`PYTHONDONTWRITEBYTECODE=1` stops `__pycache__` writes. Backend, worker,
+edge, frontend, db, redis and backup get `stop_grace_period: 30s`; the
+worker handles SIGTERM/SIGINT and calls `scheduler.shutdown(wait=True)`,
+so an in-flight cycle can commit. Only the edge publishes host ports
+(`:80` redirect, `:443`); monitoring UIs are loopback-bound.
+
+The edge enforces TLS 1.2/1.3 with an explicit cipher list, HSTS, CSP
+with `script-src 'self'` (the SPA theme bootstrap is
+`frontend/public/theme.js`), Permissions-Policy, COOP, nosniff, DENY
+frames and a 256 KB `/webhooks/` body cap. Verify the syntax before a
+deploy:
+
+```bash
+docker compose -f infra/docker-compose.prod.yml config --quiet
+docker run --rm --add-host backend:127.0.0.1 --add-host frontend:127.0.0.1 \
+  -v "$PWD/infra/nginx-edge/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+  -v "$PWD/infra/certs:/etc/nginx/certs:ro" nginx:1.27-alpine nginx -t
+docker run --rm --entrypoint promtool \
+  -v "$PWD/infra/monitoring/alerts.yml:/tmp/alerts.yml:ro" \
+  prom/prometheus:latest check rules /tmp/alerts.yml
+docker run --rm --entrypoint amtool \
+  -v "$PWD/infra/monitoring/alertmanager.yml:/tmp/am.yml:ro" \
+  prom/alertmanager:latest check-config /tmp/am.yml
+```
 
 ## Logs
 
@@ -226,19 +294,34 @@ Demo login: `seed-admin@example.com` / `Str0ng!Pass`.
 ## Database backup / restore
 
 Automated since Phase 22: the `backup` compose service runs scheduled
-`pg_dump` (custom format) with retention and sha256 manifests. The full
-runbook - restore steps, the restore drill, and measured results - lives
-in `docs/BACKUPS.md`. Quick reference:
+`pg_dump` (custom format, `--lock-wait-timeout=10s`) with retention,
+sha256 manifests and a row-count manifest. The full runbook - restore
+steps, both drills, and measured results - lives in `docs/BACKUPS.md`.
+Quick reference:
 
 ```bash
-# List dumps / take one now / run the restore drill
+# List dumps / take one now
 docker compose -f infra/docker-compose.yml --profile backups run --rm backup \
   sh -c "ls -1t /backups/*.dump"
 docker compose -f infra/docker-compose.yml --profile backups run --rm \
   -e BACKUP_ONESHOT=1 backup sh /scripts/backup.sh
+
+# Legacy same-server drill (fast; restores into a throwaway DB)
 docker compose -f infra/docker-compose.yml --profile backups run --rm \
   backup sh /scripts/drill.sh
+
+# Isolated ephemeral drill (proves the dump is self-contained)
+cd backend
+uv run python ../infra/backup/drill_ephemeral.py \
+  --source-container infra-db-1 --source-db brightloop --source-user brightloop
 ```
+
+A one-shot backup exits non-zero if the off-site or S3 rail fails, so a
+scheduler/cron wrapper cannot mistake a local dump for a complete backup.
+`local.prom`, `offsite.prom` and `s3.prom` in the `backupstatus` volume
+carry the verified timestamps that `/metrics` republishes as
+`billing_backup_*`; a stale or missing value is what the backup alerts
+page on.
 
 ## Money-incident checklist
 

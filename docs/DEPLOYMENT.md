@@ -2,7 +2,8 @@
 
 How to run Brightloop Billing in a hardened mode on a single host with
 Docker Compose. Measured verification results are quoted from the 2026-11-15
-smoke test (Stage C Phase 24; see `docs/PROGRESS.md`).
+smoke test (Stage C Phase 24) and the Phase 60 hardening pass
+(2026-11-27; see `docs/PROGRESS.md`).
 
 ## What makes this stack hardened (vs the demo stack)
 
@@ -11,11 +12,14 @@ from the demo stack can leak in via overlay merge:
 
 | Property | Demo stack | Production stack |
 |---|---|---|
-| Backend reachability | published on host :8000 | **no host ports** — only `edge` (TLS :443) |
+| Backend reachability | published on host :8000 | **no host ports** — only `edge` (`:80` redirect, TLS `:443`) |
 | Database reachability | published :5432 | **no host ports** |
-| TLS | none | nginx edge terminates TLS 1.2/1.3, HSTS + nosniff + DENY frames |
+| TLS | none | nginx edge terminates TLS 1.2/1.3 with an explicit cipher list, HSTS, CSP (`script-src 'self'`), Permissions-Policy, COOP, nosniff + DENY frames |
+| Request limits | none | `/api/` 1 MB; unauthenticated `/webhooks/` 256 KB |
 | X-Forwarded-For trust | `*` (demo trade-off, DECISIONS-031) | **only the edge's static IP** (`172.28.0.5`) |
 | Secrets | demo sentinels | required from `infra/.env`; missing values fail `up` loudly; `APP_ENV=production` guards refuse dev secrets |
+| Runtime | writable rootfs | backend/worker/edge/frontend/backup `read_only`, tmpfs `/tmp`, `no-new-privileges`, `cap_drop: ALL` on backend/worker/backup, non-root Python images |
+| Shutdown | Docker default | `stop_grace_period: 30s`; the worker runs `scheduler.shutdown(wait=True)` on SIGTERM |
 | Data | synthetic seed (~94k rows) | **no seed**; first admin created via script |
 | Restarts | none | `restart: unless-stopped` |
 
@@ -64,9 +68,39 @@ docker compose -f docker-compose.prod.yml exec backend \
 #
 #    Nightly backups + off-site copy-out (see docs/BACKUPS.md):
 #      docker compose -f docker-compose.prod.yml --profile backups up -d backup
-#      # one-shot restore drill (run before the DB holds real data):
+#      # legacy same-server drill (fast):
 #      docker compose -f docker-compose.prod.yml --profile backups run --rm \
 #        backup sh /scripts/drill.sh
+#      # isolated ephemeral drill (proves the dump is self-contained):
+#      cd ../backend
+#      uv run python ../infra/backup/drill_ephemeral.py \
+#        --source-container brightloop-prod-db-1 \
+#        --source-db brightloop --source-user brightloop
+```
+
+The backup container writes verified-timestamp files into the
+`backupstatus` volume; the backend mounts it read-only and exposes
+`billing_backup_*` gauges. `BACKUP_LOCK_WAIT_TIMEOUT` defaults to `10s`
+so a long transaction cannot block a dump indefinitely.
+
+### Pre-flight syntax checks
+
+Run these before a deploy (the CI `infra` job runs the same checks):
+
+```bash
+cd infra
+docker compose -f docker-compose.prod.yml config --quiet
+docker run --rm --add-host backend:127.0.0.1 --add-host frontend:127.0.0.1 \
+  -v "$PWD/nginx-edge/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+  -v "$PWD/certs:/etc/nginx/certs:ro" nginx:1.27-alpine nginx -t
+docker run --rm --entrypoint promtool \
+  -v "$PWD/monitoring/alerts.yml:/tmp/alerts.yml:ro" \
+  prom/prometheus:latest check rules /tmp/alerts.yml
+docker run --rm --entrypoint amtool \
+  -v "$PWD/monitoring/alertmanager.yml:/tmp/am.yml:ro" \
+  prom/alertmanager:latest check-config /tmp/am.yml
+for f in backup/*.sh; do sh -n "$f"; done
+python -m py_compile backup/drill_ephemeral.py
 ```
 
 `docs/BACKUPS.md` and the `backups` profile apply to this stack too; run

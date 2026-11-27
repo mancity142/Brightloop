@@ -2281,3 +2281,152 @@ stale.
 
 ---
 
+
+## DECISIONS-068 - Production infra hardening, verifiable backups, and DB-derived paging (Phase 60)
+
+**Date**: 2026-11-27
+
+**Context**: The product was functionally complete, but the production
+stack still had hardening gaps: no graceful-stop window for the worker,
+no read-only root filesystems, an HTTP listener without a redirect, no
+row-count proof in the backup manifest, a restore drill that restored
+into the same Postgres server, uncached DB gauges, and alert rules that
+did not page on the failure modes the backup/outbox work introduced. The
+architecture (edge TLS, private bridge, backup rails, Prometheus rules)
+was already designed and working; this phase hardens and verifies it
+rather than redesigning it.
+
+**Decision**:
+
+1. **One public ingress.** Only the edge publishes host ports: `:80`
+   (301 to HTTPS) and `:443`. Backend, worker, Postgres, Redis and the
+   frontend stay on the fixed-IP `prodnet` bridge with no host ports.
+   uvicorn trusts `X-Forwarded-For` only from the edge's static IP
+   (`172.28.0.5`). Monitoring UIs remain loopback-bound (documented
+   exception; reach them by SSH tunnel on a remote host).
+2. **Runtime hardening.** Backend, worker, edge, frontend and backup run
+   with `read_only: true`, a tmpfs `/tmp` (and nginx cache/pid tmpfs),
+   `no-new-privileges`, and `cap_drop: ALL` where the image does not need
+   capabilities. Backend/worker/frontend/edge/db/redis/backup get
+   `stop_grace_period: 30s`. The worker installs SIGTERM/SIGINT handlers
+   and calls `scheduler.shutdown(wait=True)`, so an in-flight
+   billing/webhook cycle can commit instead of being torn down.
+3. **TLS edge contract.** TLS 1.2/1.3 only with the Mozilla intermediate
+   TLS 1.2 cipher list, session tickets off, HSTS, nosniff, DENY frames,
+   `Referrer-Policy`, `Permissions-Policy`, COOP, `X-XSS-Protection: 0`,
+   `server_tokens off`, and `proxy_hide_header Server`. The SPA's only
+   inline script moved to `/theme.js`, so the CSP can enforce
+   `script-src 'self'`; inline styles remain allowed for React.
+   `/api/` keeps a 1 MB body cap; `/webhooks/` gets a tighter 256 KB cap
+   because the endpoint is unauthenticated until the signature verifies.
+4. **Verifiable backups.** `pg_dump -Fc --lock-wait-timeout=10s`
+   (`BACKUP_LOCK_WAIT_TIMEOUT`) so a long transaction cannot block the
+   dump indefinitely. Each dump is re-verified against its `.sha256`
+   manifest, then a `<dump>.manifest.json` records the row counts of the
+   twelve core tables immediately after the dump. One-shot mode
+   propagates any off-site/S3 failure as a non-zero exit code; a failed
+   rail is never reported as a successful backup.
+5. **Backup freshness metrics.** The backup container writes one small
+   `*.prom` file per rail into the shared `backupstatus` volume
+   (`local.prom`, `offsite.prom`, `s3.prom`). The backend mounts the
+   volume read-only and republishes only whitelisted metric names:
+   `billing_backup_last_verified_timestamp_seconds`,
+   `billing_backup_last_offsite_verified_timestamp_seconds`,
+   `billing_backup_last_s3_verified_timestamp_seconds`. No scrape port
+   is opened on the worker or backup container.
+6. **Ephemeral restore drill.** `infra/backup/drill_ephemeral.py` takes a
+   fresh dump (or reuses a `backup.sh` dump), verifies the sha256
+   manifest, starts a throwaway `postgres:16-alpine` with a tmpfs data
+   directory and a loopback-only published port, runs
+   `pg_restore --no-owner --exit-on-error`, compares every core-table row
+   count against the manifest, runs the read-only ledger invariant
+   reconciliation against the restored database, and tears the container
+   and temporary files down. A mismatch or a non-zero invariant fails
+   the drill.
+7. **Cached DB gauges and paging aliases.** The DB-derived exposition is
+   cached for 15 s per process (the scrape interval), so one scrape does
+   not issue a dozen aggregate queries. New `billing_*` aliases drive
+   paging: `billing_outbox_oldest_pending_age_seconds`,
+   `billing_webhook_dead_letter_total`,
+   `billing_ledger_invariant_violations_total`. The existing `bl_*`
+   series remain so dashboards and operator queries keep working.
+8. **Paging rules.** Ledger violations page immediately (`> 0`, `for:
+   0m`); outbox lag pages at `> 300s` for 5m; webhook dead-letter
+   **growth** pages via `delta(...[1h]) > 0`; backup staleness pages at
+   `> 93600s` (26 h) and a missing series pages via
+   `absent_over_time(...[26h])`. A continuous `Watchdog` (`vector(1)`)
+   is routed to a no-op `watchdog` receiver; wire that receiver to a
+   dead-man's-switch when one exists.
+9. **CI infra gate.** A new `infra` job validates both compose files,
+   both nginx configs (with dev certs and upstream `--add-host` entries),
+   Prometheus rules (`promtool`), both Alertmanager configs (`amtool`,
+   including the rendered email template), `sh -n` on every backup
+   script, and `py_compile` on the drill.
+
+**Why**: Every claim in this phase is measured. The drill restores into
+an isolated server, so a broken dump cannot pass because the original
+server happened to be healthy. The manifest makes "the restore has the
+same rows" a checked fact, not a visual inspection. The freshness gauges
+make "backups are running" observable without trusting a log line. The
+read-only/tmpfs/cap-drop settings and the 30 s grace window turn the
+container boundary into a real safety boundary.
+
+**Rules**:
+- Keep the `CORE_TABLES` list in `infra/backup/backup.sh` and
+  `infra/backup/drill_ephemeral.py` in sync. A new core table must be
+  added to both, or the drill cannot prove it was restored.
+- A drill failure is fixed by correcting the data or the dump path, never
+  by weakening the ledger invariant. This phase found exactly that: the
+  seed created `canceled` subscriptions without `canceled_at`; the fix
+  was in `app/scripts/seed.py`, not in the invariant.
+- Do not expose the worker or backup container's metrics on a port. The
+  backend is the only scrape target; backup status travels through the
+  read-only volume.
+- `billing_*` names are the paging contract; `bl_*` names are the
+  compatibility contract. Do not remove either without updating
+  dashboards and rules together.
+- The `Watchdog` alert is a heartbeat, not a health signal. Its absence
+  means the pipeline is broken, not that the system is healthy.
+- Row counts are captured immediately after `pg_dump`; a concurrent
+  write between the dump snapshot and the count query can make the drill
+  fail conservatively. It can never make a broken restore pass. Stop
+  writers or accept a retry when drilling a live database.
+
+**Verification (2026-11-27, measured)**:
+- `docker compose config --quiet` passed for both stacks.
+- `nginx -t` passed for the edge (with dev certs and upstream
+  `--add-host` entries) and for `frontend/nginx/default.conf`.
+- `promtool check rules` passed (17 rules); `amtool check-config`
+  passed for the default and rendered-email Alertmanager configs.
+- The live ephemeral drill passed against a freshly migrated + seeded
+  `brightloop_phase2` (Postgres 16): sha256 OK, `pg_restore
+  --exit-on-error` clean, all 12 manifest row counts matched, ledger
+  invariants `total=0`, container removed. The first drill run correctly
+  failed on four `canceled_without_timestamp` rows in the long-lived
+  `brightloop_e2e` database and on the seed-created rows; the seed was
+  fixed and the invariant stayed strict.
+- The one-shot `backup.sh` wrote a 176 KB dump, a re-verified sha256
+  manifest, a row-count manifest, `local.prom`, and a verified
+  `offsite.prom`; a forced off-site failure returned exit 1.
+- A rebuilt backend image started read-only with `cap_drop: ALL` and
+  served `/api/v1/metrics` with the `billing_*` aliases and the real
+  `backupstatus` gauges; `billing_ledger_invariant_violations_total 0`.
+- The worker logged `worker_shutdown_requested` -> `worker_shutdown_waiting`
+  -> `worker_stopped` and exited 0 on `docker stop`.
+- Backend **363 tests**, 0 failures; `ruff` clean; `mypy` clean (107
+  source files); frontend 14 unit tests + build; E2E **20 passed**.
+
+**Alternatives**: (a) restore into a scratch database on the same server
+- rejected: it proves `pg_restore` works, not that the dump is
+self-contained; a missing role/extension on another host would go
+unnoticed; (b) alert on the backup container's logs - rejected: logs are
+not a durable, scrapeable signal; (c) keep DB gauges uncached - rejected:
+15 s scrapes would run a dozen aggregate queries each, and the ledger
+check is the most expensive; (d) page on absolute dead-letter count only
+- rejected: a pre-existing dead letter would page forever, while a new
+one is the event operators need; growth is the actionable signal;
+(e) inline the theme script and use `script-src 'unsafe-inline'` -
+rejected: it gives up the main XSS mitigation for one small bootstrap
+file.
+
+---

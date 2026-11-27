@@ -2896,3 +2896,119 @@ behaviour.
 - The CI `e2e` job/artifact observation is still blocked by the private
   repository and the in-app browser sign-in challenge; the local E2E run
   is the evidence here.
+
+---
+
+## Phase 60 - Production infra hardening, verifiable backups, DB-derived paging (2026-11-27)
+
+**Done**
+
+- **Runtime**: edge/backend/worker/frontend/backup run read-only with
+  tmpfs and `no-new-privileges`; backend/worker/backup drop all
+  capabilities; backend/worker/edge/frontend/db/redis/backup have a 30 s
+  `stop_grace_period`. The worker handles SIGTERM/SIGINT and calls
+  `scheduler.shutdown(wait=True)`.
+- **Edge**: HTTP `:80` redirects to HTTPS; TLS 1.2/1.3 with an explicit
+  cipher list and session hardening; HSTS, CSP (`script-src 'self'`),
+  Permissions-Policy, COOP, nosniff, DENY frames, `server_tokens off`,
+  proxy timeouts and header hiding. The SPA theme bootstrap moved from
+  an inline script to `frontend/public/theme.js` so the CSP can stay
+  strict. `/api/` keeps a 1 MB cap; `/webhooks/` is capped at 256 KB.
+- **Backups**: `pg_dump --lock-wait-timeout=10s`, sha256 re-verification,
+  a `<dump>.manifest.json` row-count manifest for 12 core tables,
+  one-shot failure propagation for the off-site/S3 rails, and
+  `local.prom`/`offsite.prom`/`s3.prom` verified-timestamp files in the
+  shared `backupstatus` volume. Off-site and S3 copies now carry the
+  manifests too.
+- **Restore drill**: `infra/backup/drill_ephemeral.py` restores a fresh
+  (or reused) dump into an isolated ephemeral Postgres container with a
+  tmpfs data directory and a loopback-only port, runs `pg_restore
+  --no-owner --exit-on-error`, compares row counts against the manifest,
+  runs the ledger invariants against the restored database, and tears
+  everything down. `restore.sh` now uses `--exit-on-error`.
+- **Observability**: DB gauges are cached for 15 s; `billing_*` aliases
+  drive paging while `bl_*` names remain for dashboards. The backend
+  republishes the whitelisted `billing_backup_*` gauges from the
+  read-only volume.
+- **Alerts**: ledger violations page immediately, outbox lag >5 min pages
+  after 5 min, webhook dead-letter growth pages via `delta(...[1h]) > 0`,
+  backup staleness >26 h and a missing series page, and a continuous
+  `Watchdog` routes to a no-op receiver.
+- **CI**: a new `infra` job validates compose configs, both nginx
+  configs, `promtool`, both `amtool` configs, `sh -n` on the backup
+  scripts and `py_compile` on the drill.
+- **Seed fix**: the seed created `canceled` subscriptions without
+  `canceled_at`; the drill caught it, and the seed now writes a past
+  timestamp. A regression test asserts the seeded ledger satisfies every
+  invariant.
+
+**Verification (measured, 2026-11-27)**
+
+- `docker compose config --quiet` passed for `infra/docker-compose.yml`
+  and `infra/docker-compose.prod.yml`.
+- `nginx -t` passed for the edge (dev certs + upstream `--add-host`
+  entries) and for `frontend/nginx/default.conf`; `promtool check rules`
+  passed (17 rules); `amtool check-config` passed for both the shipped
+  and rendered-email Alertmanager configs.
+- **Ephemeral drill PASSED** against a freshly migrated + seeded
+  `brightloop_phase2` (Postgres 16, `0018_audit_log`): sha256 OK,
+  `pg_restore --exit-on-error` clean, all 12 manifest row counts matched
+  (users 52, products 1, plans 9, prices 18, subscriptions 50, invoices
+  100, invoice_line_items 100, payments 78, refunds 0, tax_rates 1,
+  outbox_emails 0, webhook_deliveries 0), ledger invariants `total=0`,
+  container removed. The first run failed honestly on four
+  `canceled_without_timestamp` rows in the long-lived `brightloop_e2e`
+  DB and on the seed; the seed was fixed and the invariant was not
+  weakened.
+- **One-shot backup**: 176 KB dump, re-verified sha256, 12-table
+  manifest, `local.prom` and a destination-verified `offsite.prom`; a
+  forced `OFFSITE_DIR=/proc/nope` failure returned exit 1.
+- **Read-only backend probe**: the rebuilt image started with
+  `--read-only --tmpfs /tmp --cap-drop ALL` and served `/api/v1/metrics`
+  (HTTP 200) with `billing_outbox_oldest_pending_age_seconds`,
+  `billing_webhook_dead_letter_total`,
+  `billing_ledger_invariant_violations_total 0`, and the real
+  `billing_backup_last_verified_timestamp_seconds` /
+  `billing_backup_last_offsite_verified_timestamp_seconds` gauges from
+  the mounted volume.
+- **Worker shutdown**: `docker stop` logged `worker_shutdown_requested`
+  -> `worker_shutdown_waiting` -> `worker_stopped`; exit 0.
+- Backend **363 tests**, 0 failures (was 354; nine new tests across the
+  Phase 60 observability, worker-shutdown and seed-invariant suites);
+  `ruff` clean; `mypy` clean (107 source files). Frontend **14 unit
+  tests** + production build. E2E **20 passed**.
+
+**Next**
+
+- Wire the `watchdog` receiver to a real dead-man's-switch
+  (healthchecks.io, PagerDuty heartbeat, etc.) in the deployment that has
+  one.
+- Run `drill_s3.sh` against a real provider bucket; the local rail and
+  the S3mock rail are the current evidence.
+- Decide whether the backup freshness rules should be disabled in
+  environments that deliberately do not run the `backups` profile (the
+  rules are correct for production and will fire when backups are off).
+- Consider a retention/archival policy for the append-only audit log
+  (still open from Phase 59).
+
+**Known issues**
+
+- Row counts are captured immediately after `pg_dump`. A concurrent write
+  between the dump snapshot and the count query can make the drill fail
+  conservatively; it cannot make a broken restore pass. Stop writers or
+  retry when drilling a live database.
+- `brightloop_e2e` still contains four legacy `canceled` subscriptions
+  with a null `canceled_at` from before the seed fix. The E2E suite does
+  not assert invariants, so it is unaffected; a fresh CI database is
+  clean. The drill intentionally refuses to call that database healthy.
+- Backup freshness alerts require the `backups` profile to be running.
+  A deployment that runs monitoring but not backups will page - by
+  design, because it has no verified backup.
+- The `Watchdog` receiver is a no-op until an operator wires a real
+  heartbeat; the alert is visible in Prometheus/Alertmanager but does not
+  yet notify anyone if the pipeline dies.
+- Monitoring UIs are loopback-bound rather than absent; this is the one
+  documented exception to "only the edge publishes host ports".
+- The S3 rail is still proven against `adobe/s3mock`, not a live
+  provider bucket; real credentials, bucket policy and key custody remain
+  deployment work.

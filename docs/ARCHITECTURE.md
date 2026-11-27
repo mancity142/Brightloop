@@ -148,6 +148,9 @@ cycle is advisory-locked and the dunning ladder has its own advisory lock
 seven days are purged there. Cycle results are structured output
 (activated/renewal/first invoices, scheduled cancellations, past-due
 marked, emails/webhooks, purges) - reported honestly, never estimated.
+On SIGTERM/SIGINT the worker calls `scheduler.shutdown(wait=True)` and
+exits 0, so the 30 s compose grace window lets an in-flight cycle commit
+instead of being torn down mid-transaction (DECISIONS-068).
 
 ## Audit trail
 
@@ -177,39 +180,51 @@ marked, emails/webhooks, purges) - reported honestly, never estimated.
 - `/health` (liveness), `/ready` (DB readiness), `/metrics` (Prometheus
   text, staff RBAC, path-template labels - DECISIONS-030), including
   `bl_ledger_invariant_violations_total` and per-rule gauges. The
-  read-only CLI `python -m app.scripts.check_invariants` runs the same
-  checks and exits non-zero on any violation.
+  DB-derived gauges are cached for 15 s per process so a scrape does not
+  run a dozen aggregate queries; `billing_*` aliases are the paging
+  contract while the `bl_*` names remain for dashboards. The read-only
+  CLI `python -m app.scripts.check_invariants` runs the same checks and
+  exits non-zero on any violation.
 - Monitoring profile: Prometheus scrapes the API, an Alertmanager
   delivers email FIRING/RESOLVED when `ALERT_EMAIL_TO` +
   `ALERT_SMTP_SMARTHOST` are set (otherwise a deliberate no-op receiver;
-  DECISIONS-063), and Grafana serves provisioned dashboards.
-- Backups: interval `pg_dump` with sha256 manifests + retention, a
-  checksum-verified filesystem copy, and an optional client-side
-  encrypted S3-compatible rail (AES-256-CBC, mandatory passphrase,
-  download-and-decrypt round trip; DECISIONS-064). `drill_s3.sh` proves
-  the remote copy restores.
+  DECISIONS-063), and Grafana serves provisioned dashboards. Paging
+  covers ledger violations (immediate), outbox lag >5 min, webhook
+  dead-letter growth, backup staleness >26 h / missing, plus a continuous
+  `Watchdog` routed to a no-op heartbeat receiver (DECISIONS-068).
+- Backups: interval `pg_dump --lock-wait-timeout=10s` with sha256
+  manifests, a row-count manifest, retention, a checksum-verified
+  filesystem copy, and an optional client-side encrypted S3-compatible
+  rail (AES-256-CBC, mandatory passphrase, download-and-decrypt round
+  trip; DECISIONS-064). `drill_ephemeral.py` restores into an isolated
+  throwaway Postgres, checks row counts against the manifest and runs
+  the ledger invariants; `drill_s3.sh` proves the remote copy restores.
+  Verified-backup timestamps travel through the read-only `backupstatus`
+  volume and are republished as `billing_backup_*` gauges.
 - Runbook: `docs/OPERATIONS.md`. Limitations are stated there, not
   hidden (single-process metrics, single host, no PITR).
 
 ## Testing posture
 
-- Backend: 354 pytest tests against the real app + real Postgres
+- Backend: 363 pytest tests against the real app + real Postgres
   (`brightloop_test`), including webhook signature/replay, idempotency,
   scheduled cancellation, late/duplicate Payment Link captures, PDF
   determinism, ledger invariants, RBAC paths and the trigger-enforced
   audit log (actor/correlation, before/after snapshots, append-only).
-  Coverage gate 92% (measured 93.52% at the Phase 57 close).
-- Frontend: vitest unit tests for API client and formatting; production
-  build must be clean (tsc).
+  Coverage gate 92% (measured 93.52% at the Phase 57 close; not
+  re-measured after Phases 59-60).
+- Frontend: 14 vitest unit tests for API client and formatting;
+  production build must be clean (tsc).
 - E2E: Playwright on dedicated ports (DECISIONS-025) covering register →
   login, catalog, quotes, checkout + webhook payment, pause/resume,
   manual payment, refunds, and bank-statement import through the real UI.
   Since Phase 57 the same suite is a CI job against a migrated, seeded
   `brightloop_e2e` Postgres service (DECISIONS-065).
 - Gates run per phase: `pytest`, `ruff`, `mypy`, `vitest`, `vite build`,
-  `playwright`. CI runs secrets-check, backend (ruff/mypy/pytest with
-  coverage gate), frontend (vitest/build) and e2e; Dependabot keeps
-  dependencies current.
+  `playwright`, plus the Phase 60 infra syntax job (compose, nginx,
+  promtool, amtool, backup scripts). CI runs secrets-check, backend
+  (ruff/mypy/pytest with coverage gate), frontend (vitest/build), infra
+  and e2e; Dependabot keeps dependencies current.
 
 ## Deliberate non-goals
 

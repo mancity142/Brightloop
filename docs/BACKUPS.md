@@ -1,26 +1,40 @@
 # Backups & restore runbook
 
 What exists, how to run it, how to prove it works. Measured values quoted
-below are from the drill run on 2026-11-15 (see `docs/PROGRESS.md`, Stage C
-Phase 22).
+below are from the drills on 2026-11-15, 2026-11-23 and 2026-11-27 (see
+`docs/PROGRESS.md`, Stage C Phase 22 and Phase 60).
 
 ## What exists
 
-- **`infra/backup/backup.sh`** — `pg_dump -Fc` (custom format) of the
-  database into `/backups` (the `pgbackups` volume) on an interval loop
-  (`BACKUP_INTERVAL_HOURS`, default 24). Each dump gets a `sha256sum`
-  manifest (`<file>.sha256`). Retention keeps the newest
+- **`infra/backup/backup.sh`** — `pg_dump -Fc --lock-wait-timeout=10s`
+  (custom format) of the database into `/backups` (the `pgbackups`
+  volume) on an interval loop (`BACKUP_INTERVAL_HOURS`, default 24).
+  Each dump gets a `sha256sum` manifest (`<file>.sha256`) that is
+  re-verified immediately, plus a `<file>.manifest.json` row-count
+  manifest for the core tables. Retention keeps the newest
   `BACKUP_RETENTION_COUNT` (default 14) dumps and prunes the rest.
-  `BACKUP_ONESHOT=1` dumps once and exits (used by schedulers/scripts).
+  `BACKUP_ONESHOT=1` dumps once and exits; in that mode any off-site/S3
+  failure is propagated as a non-zero exit code.
 - **`infra/backup/restore.sh`** — restores a dump into a target database:
   verifies the sha256 manifest first (refuses on mismatch), creates the
   target database if missing, refuses to restore over the live database,
-  and supports `--replace` for throwaway targets.
-- **`infra/backup/drill.sh`** — the restore drill: fresh one-shot backup →
-  sha256-verified restore into a throwaway database → row-count
-  comparison of core tables → drop the throwaway. Exit 0 = passed.
+  uses `pg_restore --exit-on-error`, and supports `--replace` for
+  throwaway targets.
+- **`infra/backup/drill.sh`** — the legacy same-server drill: fresh
+  one-shot backup → sha256-verified restore into a throwaway database →
+  row-count comparison of core tables → drop the throwaway. Exit 0 =
+  passed.
+- **`infra/backup/drill_ephemeral.py`** — the isolated drill (Phase 60):
+  fresh or reused dump → sha256 verify → throwaway `postgres:16-alpine`
+  with a tmpfs data directory and a loopback-only port → `pg_restore
+  --no-owner --exit-on-error` → row counts against the manifest → ledger
+  invariant reconciliation → clean teardown. This is the drill that
+  proves the dump is self-contained on another server.
 - **Compose service `backup`** (image `postgres:16-alpine`, profile
-  `backups`): opt-in, so the demo stack stays minimal.
+  `backups`): opt-in, so the demo stack stays minimal. It mounts the
+  shared `backupstatus` volume at `/status`; the backend mounts the same
+  volume read-only and republishes the verified timestamps as
+  `billing_backup_*` gauges.
 
 ## Start scheduled backups
 
@@ -85,6 +99,75 @@ The corrupt-dump guard was re-exercised: a planted dump with a wrong
 manifest was refused (`checksum mismatch; refusing to restore`) and no
 target database was created or touched.
 
+## Phase 60: verifiable manifests, freshness metrics, isolated drill
+
+The dump contract gained three pieces of evidence:
+
+1. **Row-count manifest.** `<dump>.manifest.json` is written immediately
+   after the dump:
+   `{"dump": "...", "created_at": "...", "row_counts": {"users": 52, ...}}`.
+   It covers twelve core tables (`users`, `products`, `plans`, `prices`,
+   `subscriptions`, `invoices`, `invoice_line_items`, `payments`,
+   `refunds`, `tax_rates`, `outbox_emails`, `webhook_deliveries`). The
+   list is duplicated in `backup.sh` and `drill_ephemeral.py`; keep them
+   in sync.
+2. **Verified-timestamp metrics.** `backup.sh` writes
+   `billing_backup_last_verified_timestamp_seconds` into `/status/local.prom`
+   only after re-verifying the sha256 manifest. `offsite.sh` writes
+   `billing_backup_last_offsite_verified_timestamp_seconds` into
+   `offsite.prom` only after the destination checksum matches.
+   `offsite_s3.sh` writes
+   `billing_backup_last_s3_verified_timestamp_seconds` into `s3.prom`
+   only after the download/decrypt round trip matches. The backend
+   whitelists those three names and republishes them on `/metrics`.
+3. **Failure propagation.** In `BACKUP_ONESHOT=1` mode, a failed
+   off-site or S3 rail makes `backup.sh` exit non-zero. The scheduled
+   loop logs the failure and retries at the next interval.
+
+### Isolated ephemeral drill
+
+```bash
+# Fresh dump of a running database, restore into a throwaway Postgres.
+cd backend
+uv run python ../infra/backup/drill_ephemeral.py \
+  --source-container infra-db-1 \
+  --source-db brightloop \
+  --source-user brightloop
+
+# Or drill the dump the backup service just wrote:
+docker compose -f infra/docker-compose.yml --profile backups run --rm \
+  -e BACKUP_ONESHOT=1 backup sh /scripts/backup.sh
+uv run python ../infra/backup/drill_ephemeral.py \
+  --reuse-dump-from infra-backup-1:/backups/brightloop_....dump \
+  --source-container infra-db-1 --source-db brightloop --source-user brightloop
+```
+
+The drill verifies the sha256 manifest, starts `postgres:16-alpine` with
+`--tmpfs /var/lib/postgresql/data` and `-p 127.0.0.1:<free port>:5432`,
+restores with `pg_restore --no-owner --exit-on-error`, compares every
+manifest row count, runs
+`uv run python -m app.scripts.check_invariants --json` against the
+restored database, and removes the container. `--skip-invariants` checks
+only the restore; `--keep` leaves the container and temp files for
+debugging.
+
+**Measured on 2026-11-27** against a freshly migrated + seeded
+`brightloop_phase2` (`0018_audit_log`): dump 176 KB, sha256 OK,
+`pg_restore` clean, all 12 row counts matched (users 52, products 1,
+plans 9, prices 18, subscriptions 50, invoices 100, invoice_line_items
+100, payments 78, refunds 0, tax_rates 1, outbox_emails 0,
+webhook_deliveries 0), ledger invariants `total=0`, drill **PASSED**,
+container removed. The first run failed correctly on four
+`canceled_without_timestamp` rows in the long-lived `brightloop_e2e`
+database and on the seed; the seed was fixed (a canceled subscription
+now gets a past `canceled_at`) and the invariant stayed strict. A
+regression test asserts the seeded ledger has zero violations.
+
+**Concurrency caveat**: row counts are captured immediately after
+`pg_dump`, not from the dump's internal snapshot. A write between the
+two can make the drill fail conservatively; it can never make a broken
+restore pass. Stop writers or retry when drilling a live database.
+
 ## Known limitations (see also docs/SCOPE_AND_LIMITATIONS.md)
 
 - **Logical dumps only** — no WAL archiving, no point-in-time recovery;
@@ -94,6 +177,12 @@ target database was created or touched.
   a production deployment must inject real secrets (see the hardened
   production notes).
 - **No automated failover/replication** — single Postgres instance.
+- **Row counts are a conservative check** — they are captured immediately
+  after `pg_dump`, not from its internal snapshot, so a concurrent write
+  can make the drill fail; it cannot make a broken restore pass.
+- **Backup freshness alerts require the `backups` profile** — a
+  deployment that runs Prometheus but never runs backups will page
+  (`BrightloopBackupMissing`), by design: it has no verified backup.
 
 ## Off-site copy-out (Stage D Phase 29)
 
@@ -104,13 +193,15 @@ with `OFFSITE_DIR=/offsite`, bind-mounted to `infra/offsite-backups/`):
 
 1. verifies the newest dump against its sha256 manifest — a corrupt
    dump is **never** copied;
-2. copies dump + manifest (temp file + rename: no half-written copies);
+2. copies dump + sha256 manifest + row-count manifest (temp file +
+   rename: no half-written copies);
 3. re-verifies the checksum **at the destination** (transfer integrity);
 4. prunes old copies (`OFFSITE_RETENTION_COUNT`, default 14);
 5. writes `offsite.status` (`OFFSITE_OK <file> <utc>` /
    `OFFSITE_FAILED <reason> <utc>`) into both `/backups` and the
-   off-site dir, and exits non-zero on any failure. An unverified copy
-   never claims success.
+   off-site dir, writes the destination-verified timestamp to
+   `/status/offsite.prom`, and exits non-zero on any failure. An
+   unverified copy never claims success.
 
 **Honest default**: the shipped target is a second location on the same
 Docker host — better than a single volume, but not true off-site. For
@@ -151,14 +242,16 @@ The contract, in order:
 
 1. verify the newest local dump against its `.sha256` manifest;
 2. encrypt it and hash the ciphertext;
-3. upload `<name>.dump.enc` + `<name>.dump.enc.sha256`;
+3. upload `<name>.dump.enc` + `<name>.dump.enc.sha256` and the
+   row-count manifest (`<name>.dump.enc.manifest.json`);
 4. download the object back, verify the ciphertext checksum, decrypt it,
    and verify the plaintext checksum against the local manifest - an
    upload that cannot be proven round-trip is a failure;
 5. prune remote objects beyond the retention count (never the copy just
    uploaded);
 6. write `offsite_s3.status` (`OFFSITE_S3_OK <key> <cipher-sha> <utc>` /
-   `OFFSITE_S3_FAILED <reason> <utc>`) and exit non-zero on any failure.
+   `OFFSITE_S3_FAILED <reason> <utc>`), write the round-trip-verified
+   timestamp to `/status/s3.prom`, and exit non-zero on any failure.
 
 A bucket configured without a passphrase fails hard with
 `OFFSITE_S3_FAILED no_passphrase`; the script never uploads plaintext.

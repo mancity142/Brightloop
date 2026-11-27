@@ -91,13 +91,20 @@ path.
   (DECISIONS-030); they reset on restart and do not aggregate across
   replicas. A Prometheus server + provisioned Grafana dashboard ship with
   the `monitoring` compose profile (Phase 23), scraping via the
-  `METRICS_SCRAPE_TOKEN` bearer token. Alert rules ship with Phase 26
-  (`infra/monitoring/alerts.yml`); Phase 57 made delivery real and
-  env-gated: with `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` set,
-  Alertmanager emails FIRING/RESOLVED through a rendered template
-  (proven against Mailpit). Without them the receiver is a deliberate
-  no-op. No webhook/PagerDuty receiver ships, and the per-process caveat
-  stands.
+  `METRICS_SCRAPE_TOKEN` bearer token. DB-derived gauges are cached for
+  15 s per process (Phase 60) and expose `billing_*` aliases for paging
+  while the `bl_*` names remain for dashboards; verified-backup
+  timestamps travel through the read-only `backupstatus` volume. Alert
+  rules ship with Phase 26 (`infra/monitoring/alerts.yml`); Phase 57
+  made delivery real and env-gated: with `ALERT_EMAIL_TO` +
+  `ALERT_SMTP_SMARTHOST` set, Alertmanager emails FIRING/RESOLVED
+  through a rendered template (proven against Mailpit). Phase 60 adds
+  immediate paging on ledger violations, outbox lag >5 min, webhook
+  dead-letter growth, backup staleness >26 h / missing, and a continuous
+  `Watchdog` heartbeat routed to a no-op receiver. Without the email
+  variables the receiver is a deliberate no-op. No webhook/PagerDuty
+  receiver ships, the `Watchdog` is not wired to a real dead-man's-switch,
+  and the per-process caveat stands.
 - **The dunning ladder is reminder-based, not gateway-retry-based.**
   Failed gateway charges are not re-attempted automatically (no stored
   payment methods to charge); the ladder notifies the customer
@@ -112,12 +119,13 @@ path.
   process-local to PostgreSQL, so it is real protection, but the
   deployment still runs exactly one worker and has no autoscaling story.
 - **Backups are scheduled logical dumps; disaster recovery is manual.**
-  The `backup` service (compose profile `backups`) runs `pg_dump` on an
-  interval into a local volume with retention + sha256 manifests
-  (DECISIONS-034); `docs/BACKUPS.md` holds the restore runbook and the
-  drill (restoration verified end to end against the seeded demo
-  database). No WAL archiving / point-in-time recovery, no automated
-  failover, no blue/green or rollback story. Two copy-out rails exist: a
+  The `backup` service (compose profile `backups`) runs
+  `pg_dump -Fc --lock-wait-timeout=10s` on an interval into a local
+  volume with retention, a re-verified sha256 manifest and a row-count
+  manifest (DECISIONS-034, hardened in DECISIONS-068);
+  `docs/BACKUPS.md` holds the restore runbook and both drills. No WAL
+  archiving / point-in-time recovery, no automated failover, no
+  blue/green or rollback story. Two copy-out rails exist: a
   checksum-verified filesystem copy (Stage D Phase 29,
   `infra/backup/offsite.sh`) whose shipped destination is a second
   location on the same Docker host, and a **client-side encrypted
@@ -126,7 +134,16 @@ path.
   download -> checksum -> decrypt -> checksum proof. The S3 rail was
   proven against an ephemeral `adobe/s3mock`, **not** a live provider
   bucket; real credentials/bucket and key custody are deployment work.
-  `drill_s3.sh` is the remote restore proof.
+  `drill_s3.sh` is the remote restore proof. Phase 60 adds an **isolated
+  ephemeral drill** (`drill_ephemeral.py`): it restores into a throwaway
+  Postgres with a tmpfs data directory and a loopback-only port, checks
+  every manifest row count and runs the ledger invariants. That drill
+  found a seed defect (canceled subscriptions without `canceled_at`);
+  the seed was fixed and the invariant stayed strict. Row counts are
+  captured immediately after `pg_dump`, so a concurrent write can make
+  the drill fail conservatively - never pass a broken restore.
+  Verified-backup timestamps are exposed as `billing_backup_*` gauges;
+  the freshness alerts only make sense when the `backups` profile runs.
 - **Demo topology, demo secrets.** The *demo* container stack runs with
   `APP_ENV=development`, known seed credentials
   (`seed-admin@example.com` / `Str0ng!Pass`), Mailpit as SMTP sink, and
@@ -154,7 +171,13 @@ path.
 - **Observability gaps.** No tracing (no OpenTelemetry SDK wiring
   beyond the vendored API package), no log aggregation, no uptime
   monitoring. Structured JSON logs with request IDs are the whole
-  story.
+  story. Alert delivery is real only when `ALERT_EMAIL_TO` +
+  `ALERT_SMTP_SMARTHOST` are set; the shipped receiver is a no-op. The
+  Phase 60 `Watchdog` heartbeat is routed to a no-op receiver, so it is
+  visible in Prometheus/Alertmanager but does not yet detect a dead
+  alert pipeline on its own - a real dead-man's-switch is deployment
+  work. Monitoring UIs are loopback-bound, the one documented exception
+  to "only the edge publishes host ports".
 - **Dependency updates are now continuous.** The earlier audit was
   point-in-time (OSV.dev batch query for 43 locked Python packages and
   `npm audit` for frontend production deps, clean at Stage B close,
@@ -220,29 +243,58 @@ path.
   `npm audit --omit=dev` clean after the react-router-dom 7.18.5
   upgrade.
 
-## Current gates (measured, 2026-11-26)
+## Current gates (measured, 2026-11-27)
 
-- Backend: **354 tests passed**, ruff clean, mypy clean (107 source
+- Backend: **363 tests passed**, ruff clean, mypy clean (107 source
   files). Coverage gate 92%; the last recorded measurement is 93.52% at
-  the Phase 57 close (not re-measured in Phase 59 - CI enforces the gate).
-- Frontend: vitest clean, `tsc -b && vite build` clean.
+  the Phase 57 close (not re-measured in Phases 59-60 - CI enforces the
+  gate).
+- Frontend: **14 vitest tests passed**, `tsc -b && vite build` clean
+  (`dist/theme.js` present in the build).
 - E2E: Playwright **20/20** against a freshly migrated and seeded
   `brightloop_e2e` database; the same suite is a CI job (Phase 57).
 - Phase 51/52 (entitlements, outbound webhooks), Phase 56 (idempotency,
   scheduled cancellation, Payment Link hardening, deterministic invoice
   PDFs, ledger reconciliation), Phase 57 (alert delivery, encrypted S3
-  backups, E2E-in-CI, Dependabot) and Phase 59 (trigger-enforced
-  append-only audit log) are included.
+  backups, E2E-in-CI, Dependabot), Phase 59 (trigger-enforced
+  append-only audit log) and Phase 60 (infra hardening, verifiable
+  backups, DB-derived paging) are included.
 - Fresh-database migration chain reaches `0018_audit_log`; demo seed
-  leaves all nine ledger invariants at zero; a live Uvicorn probe
-  returned `bl_ledger_invariant_violations_total 0`.
+  leaves all ledger invariants at zero; a live Uvicorn probe returned
+  `bl_ledger_invariant_violations_total 0`.
 - Phase 59 audit evidence: the migration was applied to
   `brightloop_e2e`; `pg_trigger` shows 17 audit triggers; direct
   `UPDATE`/`DELETE`/`TRUNCATE` probes each raised
   `audit_logs is append-only: ... is forbidden` and left no probe row.
+- Phase 60 infra evidence (all local, measured 2026-11-27):
+  `docker compose config --quiet` passed for both stacks; `nginx -t`
+  passed for the edge and the frontend image config; `promtool check
+  rules` passed (17 rules); `amtool check-config` passed for both the
+  shipped and rendered-email Alertmanager configs; `sh -n` passed for
+  every backup script and `py_compile` for the drill.
+- Phase 60 backup evidence: the isolated ephemeral drill restored a
+  fresh dump of a migrated + seeded `brightloop_phase2` into a throwaway
+  `postgres:16-alpine` (tmpfs data dir, loopback-only port) with
+  `pg_restore --exit-on-error`; all 12 manifest row counts matched and
+  ledger invariants were `total=0`. The first run failed correctly on
+  legacy `canceled_without_timestamp` rows in the long-lived
+  `brightloop_e2e` database and on the seed; the seed was fixed and the
+  invariant was not weakened. A one-shot `backup.sh` wrote a 176 KB
+  dump, re-verified sha256, a 12-table manifest, `local.prom` and a
+  destination-verified `offsite.prom`; a forced off-site failure
+  returned exit 1.
+- Phase 60 runtime evidence: the rebuilt backend served `/api/v1/metrics`
+  (HTTP 200) from a `--read-only --tmpfs /tmp --cap-drop ALL` container
+  with `billing_outbox_oldest_pending_age_seconds`,
+  `billing_webhook_dead_letter_total`,
+  `billing_ledger_invariant_violations_total 0` and the real
+  `billing_backup_*` gauges read from the mounted `backupstatus` volume;
+  the worker logged the SIGTERM shutdown sequence and exited 0.
 - Phase 57 infra evidence: a synthetic alert produced real Mailpit
   FIRING **and** RESOLVED emails; an encrypted S3 round trip +
   `drill_s3.sh` passed against `adobe/s3mock`. Neither proves a live
   provider account.
 - The Actions tab is the authority for CI; a green local run is not
-  claimed as a green workflow run.
+  claimed as a green workflow run. The Phase 60 `infra` job was added to
+  the workflow and validated locally with the same commands, but its
+  first remote run was not observed in this session.
