@@ -33,6 +33,8 @@ export function Layout() {
     // Users page is admin-only end to end (Phase 32): the backend refuses
     // staff on /admin/users and the GDPR endpoints.
     ...(isAdmin ? [{ to: "/admin/users", label: "Users" }] : []),
+    // The audit trail is admin-only server-side (Phase 59).
+    ...(isAdmin ? [{ to: "/admin/audit", label: "Audit" }] : []),
     ...(user !== null && !isStaff
       ? [
           { to: "/app/subscriptions", label: "My subscriptions" },
