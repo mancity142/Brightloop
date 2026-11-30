@@ -54,6 +54,15 @@ simply means the plan term ended. Treat the numbers accordingly.
   metrics describe the *simulator*, not production customers.
 - No model output is served to users or used for billing decisions.
 
+## Relationship to the production services
+
+The Billing Intelligence work in `backend/app/services/` supersedes this
+spike for product use. Those services compute deterministic statistics over
+committed rows (anomaly z-scores, scheduled-drop MRR, empirical dunning
+recovery) and share no code with these scripts. This directory is retained
+only as the historical churn baseline - the 0.55 ROC AUC above is the reason
+the spike was never shipped.
+
 ## Usage
 
 ```bash

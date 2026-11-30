@@ -20,7 +20,18 @@ dependencies = [
     "httpx>=0.28",
     "cryptography>=50.0.2",
     "reportlab>=5.1.0",
+    # Statistical primitives for the Billing Intelligence services
+    # (anomaly z-scores, forecast arithmetic). numpy is a ~18 MB wheel;
+    # scikit-learn stays out of the runtime image - see the extra below.
+    "numpy>=2.0",
 ]
+
+[project.optional-dependencies]
+# Offline model-training extras. scikit-learn pulls scipy, so it is not a
+# runtime dependency: app/services/anomaly_service.py and
+# forecast_service.py use numpy + the standard library only. Install with
+# `uv sync --extra ml` (the CI `ml` job does exactly that).
+ml = ["scikit-learn>=1.6"]
 
 [dependency-groups]
 dev = [
@@ -60,7 +71,7 @@ check_untyped_defs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "structlog.*", "apscheduler.*", "reportlab.*"]
+module = ["alembic.*", "structlog.*", "apscheduler.*", "reportlab.*", "sklearn.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
