@@ -4,7 +4,7 @@
 # AWS CLI nor the openssl binary, both required for encrypted S3 off-site
 # copies (infra/backup/offsite_s3.sh). Keeping the base image means the
 # pg_dump/pg_restore versions stay matched to the server image.
-FROM postgres:18-alpine
+FROM postgres:16-alpine
 
 RUN apk add --no-cache aws-cli openssl
 
