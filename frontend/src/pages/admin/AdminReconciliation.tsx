@@ -5,6 +5,7 @@ import { reconciliationApi } from "../../api/endpoints";
 import type { BankStatement } from "../../api/types";
 import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
+import { validateStatementFile } from "../../lib/upload";
 
 const STATUS_LABELS: Record<string, string> = {
   matched: "Matched",
@@ -44,6 +45,11 @@ export function AdminReconciliation() {
   }
 
   async function importStatement(file: File) {
+    const invalid = validateStatementFile(file);
+    if (invalid !== null) {
+      setError(invalid);
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
