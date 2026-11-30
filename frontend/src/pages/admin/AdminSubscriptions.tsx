@@ -24,10 +24,20 @@ export function AdminSubscriptions() {
     void reload();
   }, [reload]);
 
-  async function act(sub: Subscription, action: "pause" | "resume" | "cancel") {
+  async function act(sub: Subscription, action: "pause" | "resume") {
     setError(null);
     try {
       await subscriptionsApi[action](sub.id);
+      await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String((err as Error).message));
+    }
+  }
+
+  async function cancel(sub: Subscription, atPeriodEnd: boolean) {
+    setError(null);
+    try {
+      await subscriptionsApi.cancel(sub.id, { at_period_end: atPeriodEnd });
       await reload();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
@@ -79,6 +89,9 @@ export function AdminSubscriptions() {
               </td>
               <td>
                 <StatusBadge value={sub.status} />
+                {sub.cancel_at_period_end && (
+                  <div className="muted">Cancels at period end</div>
+                )}
               </td>
               <td>
                 {sub.status === "active" && (
@@ -89,8 +102,24 @@ export function AdminSubscriptions() {
                     <button type="button" onClick={() => act(sub, "pause")}>
                       Pause
                     </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
+                    <button type="button" onClick={() => cancel(sub, true)}>
+                      Cancel at period end
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
+                    </button>
+                  </>
+                )}
+                {sub.status === "trialing" && (
+                  <>
+                    <button type="button" onClick={() => setChanging(sub)}>
+                      Change plan
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, true)}>
+                      Cancel at period end
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
                     </button>
                   </>
                 )}
@@ -99,8 +128,8 @@ export function AdminSubscriptions() {
                     <button type="button" onClick={() => act(sub, "resume")}>
                       Resume
                     </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
                     </button>
                   </>
                 )}
@@ -109,8 +138,11 @@ export function AdminSubscriptions() {
                     <button type="button" onClick={() => setChanging(sub)}>
                       Change plan
                     </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
+                    <button type="button" onClick={() => cancel(sub, true)}>
+                      Cancel at period end
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
                     </button>
                   </>
                 )}

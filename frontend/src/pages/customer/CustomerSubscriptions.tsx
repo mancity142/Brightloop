@@ -30,10 +30,10 @@ export function CustomerSubscriptions() {
     void reload();
   }, [reload]);
 
-  async function act(sub: Subscription, action: "pause" | "resume" | "cancel") {
+  async function cancel(sub: Subscription, atPeriodEnd: boolean) {
     setError(null);
     try {
-      await subscriptionsApi[action](sub.id);
+      await subscriptionsApi.cancel(sub.id, { at_period_end: atPeriodEnd });
       await reload();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
@@ -82,6 +82,9 @@ export function CustomerSubscriptions() {
               </td>
               <td>
                 <StatusBadge value={sub.status} />
+                {sub.cancel_at_period_end && (
+                  <div className="muted">Cancels at period end</div>
+                )}
               </td>
               <td>
                 {sub.status === "active" && (
@@ -89,20 +92,29 @@ export function CustomerSubscriptions() {
                     <button type="button" onClick={() => setChanging(sub)}>
                       Change plan
                     </button>
-                    <button type="button" onClick={() => act(sub, "cancel")}>
-                      Cancel
+                    <button type="button" onClick={() => cancel(sub, true)}>
+                      Cancel at period end
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
                     </button>
                   </>
                 )}
                 {sub.status === "paused" && (
-                  <button type="button" onClick={() => act(sub, "cancel")}>
-                    Cancel
+                  <button type="button" onClick={() => cancel(sub, false)}>
+                    Cancel now
                   </button>
                 )}
                 {sub.status === "trialing" && (
                   <>
                     <button type="button" onClick={() => setChanging(sub)}>
                       Change plan
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, true)}>
+                      Cancel at trial end
+                    </button>
+                    <button type="button" onClick={() => cancel(sub, false)}>
+                      Cancel now
                     </button>
                     <span className="muted">
                       Trial ends {formatDate(sub.trial_ends_at)}
