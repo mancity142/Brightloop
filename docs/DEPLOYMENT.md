@@ -15,7 +15,7 @@ from the demo stack can leak in via overlay merge:
 | Backend reachability | published on host :8000 | **no host ports** — only `edge` (`:80` redirect, TLS `:443`) |
 | Database reachability | published :5432 | **no host ports** |
 | TLS | none | nginx edge terminates TLS 1.2/1.3 with an explicit cipher list, HSTS, CSP (`script-src 'self'`), Permissions-Policy, COOP, nosniff + DENY frames |
-| Request limits | none | `/api/` 1 MB; unauthenticated `/webhooks/` 256 KB |
+| Request limits | none | `/api/` 1 MB; unauthenticated `/webhooks/` 256 KB; bank-statement import 4 MB |
 | X-Forwarded-For trust | `*` (demo trade-off, DECISIONS-031) | **only the edge's static IP** (`172.28.0.5`) |
 | Secrets | demo sentinels | required from `infra/.env`; missing values fail `up` loudly; `APP_ENV=production` guards refuse dev secrets |
 | Runtime | writable rootfs | backend/worker/edge/frontend/backup `read_only`, tmpfs `/tmp`, `no-new-privileges`, `cap_drop: ALL` on backend/worker/backup, non-root Python images |

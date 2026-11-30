@@ -71,6 +71,10 @@ ignored or marked flaky to go green; fix the spec or the product.
   product. In CI it runs against the throwaway `brightloop_e2e` database
   instead, so nothing persists between runs. Invoices created by local
   E2E runs start after `INV-029xxx`.
+- A long-lived local database seeded before Phase 56 can hold
+  `canceled` subscriptions with a null `canceled_at`. Backfill them once
+  so the restore drill's ledger check stays strict:
+  `UPDATE subscriptions SET canceled_at = created_at WHERE status = 'canceled' AND canceled_at IS NULL;`
 - The mock gateway webhook in `helpers.ts` signs
   `POST /webhooks/mock` with the dev webhook secret
   (`dev-only-webhook-secret-0123456789abcdef`, see

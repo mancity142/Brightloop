@@ -161,7 +161,10 @@ container removed. The first run failed correctly on four
 `canceled_without_timestamp` rows in the long-lived `brightloop_e2e`
 database and on the seed; the seed was fixed (a canceled subscription
 now gets a past `canceled_at`) and the invariant stayed strict. A
-regression test asserts the seeded ledger has zero violations.
+regression test asserts the seeded ledger has zero violations. On
+**2026-11-29** the four legacy rows in `brightloop_e2e` were backfilled
+with `canceled_at = created_at` (an idempotent one-off `UPDATE`), so the
+long-lived E2E database now reports `total=0` before every drill.
 
 **Concurrency caveat**: row counts are captured immediately after
 `pg_dump`, not from the dump's internal snapshot. A write between the

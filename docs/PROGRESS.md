@@ -2913,7 +2913,8 @@ behaviour.
   Permissions-Policy, COOP, nosniff, DENY frames, `server_tokens off`,
   proxy timeouts and header hiding. The SPA theme bootstrap moved from
   an inline script to `frontend/public/theme.js` so the CSP can stay
-  strict. `/api/` keeps a 1 MB cap; `/webhooks/` is capped at 256 KB.
+  strict. `/api/` keeps a 1 MB cap; `/webhooks/` is capped at 256 KB;
+  the bank-statement import route gets 4 MB for its 2 MB CSV (Phase 61).
 - **Backups**: `pg_dump --lock-wait-timeout=10s`, sha256 re-verification,
   a `<dump>.manifest.json` row-count manifest for 12 core tables,
   one-shot failure propagation for the off-site/S3 rails, and

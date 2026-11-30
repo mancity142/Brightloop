@@ -2319,6 +2319,9 @@ rather than redesigning it.
    `script-src 'self'`; inline styles remain allowed for React.
    `/api/` keeps a 1 MB body cap; `/webhooks/` gets a tighter 256 KB cap
    because the endpoint is unauthenticated until the signature verifies.
+   The bank-statement import route is the one exception: it accepts a
+   2 MB CSV, so `POST /api/v1/reconciliation/statements` gets 4 MB to
+   cover JSON escaping (Phase 61).
 4. **Verifiable backups.** `pg_dump -Fc --lock-wait-timeout=10s`
    (`BACKUP_LOCK_WAIT_TIMEOUT`) so a long transaction cannot block the
    dump indefinitely. Each dump is re-verified against its `.sha256`
@@ -2428,5 +2431,37 @@ one is the event operators need; growth is the actionable signal;
 (e) inline the theme script and use `script-src 'unsafe-inline'` -
 rejected: it gives up the main XSS mitigation for one small bootstrap
 file.
+
+---
+
+## DECISIONS-069 - Post-audit fixes: refunds, body caps, DB status enums and frontend parity (Phase 61)
+
+A read-only architecture audit found six boundaries; three needed code
+changes. The fixes:
+
+1. **Partial refunds and the ledger invariant.** A paid invoice credits
+   both `succeeded` and `refunded` payments in
+   `amount_paid_matches_payments`; a full refund reopens the invoice
+   (`amount_paid = 0`), so only fresh `succeeded` payments count again.
+   A new `refund_status_consistency` invariant requires `refunded` to
+   equal the payment amount, `succeeded` to stay below it, and every
+   other state to have no refunds. Split-payment partial refunds now
+   stay at zero violations while genuine drift still pages.
+2. **Upload cap.** The edge keeps `/api/` at 1 MB but gives the exact
+   `POST /api/v1/reconciliation/statements` route 4 MB for a 2 MB CSV
+   plus JSON escaping; the backend schema cap is unchanged.
+3. **Database status enums.** `ck_subscriptions_status`,
+   `ck_invoices_status` and `ck_payments_status` mirror the Python
+   enums in both `Base.metadata` and migration `0019_status_checks`, so
+   a manual write cannot invent a state.
+4. **Frontend parity.** Added the admin audit-log page (keyset
+   pagination + filters), invoice PDF downloads for staff and customers,
+   an explicit "cancel now / cancel at period end" choice, and refreshed
+   the TS contracts (`Payment.unapplied`, `succeeded_at`,
+   `Invoice.voided_at`, `Subscription.canceled_reason` /
+   `cancel_at_period_end`).
+5. **E2E hygiene.** The four legacy `canceled_at IS NULL` rows in the
+   long-lived `brightloop_e2e` database were backfilled to
+   `created_at`; the seed already prevents new ones.
 
 ---
