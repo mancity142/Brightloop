@@ -5,6 +5,7 @@ import { invoicesApi } from "../../api/endpoints";
 import type { Invoice } from "../../api/types";
 import { ErrorNote, Section, Skeleton, StatusBadge } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
+import { saveBlob } from "../../lib/download";
 
 export function AdminInvoices() {
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
@@ -54,6 +55,16 @@ export function AdminInvoices() {
       setAmountDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       setNoteDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String((err as Error).message));
+    }
+  }
+
+  async function downloadPdf(invoice: Invoice) {
+    setError(null);
+    try {
+      const { filename, blob } = await invoicesApi.pdf(invoice.id);
+      saveBlob(filename ?? `${invoice.number}.pdf`, blob);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
     }
@@ -130,6 +141,9 @@ export function AdminInvoices() {
                 </td>
                 <td>{formatDate(invoice.due_date)}</td>
                 <td>
+                  <button type="button" onClick={() => void downloadPdf(invoice)}>
+                    PDF
+                  </button>
                   {invoice.status === "open" && (
                     <div className="inline-form">
                       <input

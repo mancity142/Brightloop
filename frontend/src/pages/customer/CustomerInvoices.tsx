@@ -11,6 +11,7 @@ import {
   StatusBadge,
 } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
+import { saveBlob } from "../../lib/download";
 
 export function CustomerInvoices() {
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
@@ -47,6 +48,16 @@ export function CustomerInvoices() {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
     } finally {
       setPayingId(null);
+    }
+  }
+
+  async function downloadPdf(invoice: Invoice) {
+    setError(null);
+    try {
+      const { filename, blob } = await invoicesApi.pdf(invoice.id);
+      saveBlob(filename ?? `${invoice.number}.pdf`, blob);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String((err as Error).message));
     }
   }
 
@@ -95,6 +106,9 @@ export function CustomerInvoices() {
                 </td>
                 <td>{formatDate(invoice.due_date)}</td>
                 <td>
+                  <button type="button" onClick={() => void downloadPdf(invoice)}>
+                    PDF
+                  </button>
                   {invoice.status === "open" && remaining > 0 && (
                     <button
                       type="button"
