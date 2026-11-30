@@ -42,10 +42,13 @@ path.
 - **No bank-statement format translation.** Reconciliation imports a
   documented CSV contract only. MT940, CAMT.053, and OFX are out of
   scope; there is no bank API integration.
-- **No ML features in the product.** `ml/` contains an exported-features
-  script and a churn-training baseline scaffold (Phase 9), but nothing
-  in `ml/` is wired into the API, the worker, or the UI, and no model
-  artifact is served. It is scaffolding, not a feature.
+- **No ML features in the product.** `experiments/ml/` (relocated from
+  `ml/` in Phase 61) contains an exported-features script and a
+  churn-training baseline spike (Phase 9). Nothing in it is wired into
+  the API, the worker, or the UI, no model artifact is served, and it is
+  excluded from CI and Dependabot by design. On the synthetic seed the
+  baseline measured ROC AUC 0.55 and churn precision 0.188 - unusable for
+  billing decisions. It is a frozen research spike, not a feature.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
