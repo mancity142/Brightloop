@@ -123,3 +123,46 @@ describe("api.downloadText", () => {
     expect((err as ApiError).message).toBe("User not found.");
   });
 });
+
+describe("api.downloadFile", () => {
+  it("returns the blob and the content-disposition filename", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(new Blob(["%PDF-1.7"]), {
+          status: 200,
+          headers: {
+            "Content-Disposition": 'attachment; filename="INV-0001.pdf"',
+          },
+        }),
+      ),
+    );
+    const result = await api.downloadFile("/invoices/x/pdf");
+    expect(result.filename).toBe("INV-0001.pdf");
+    expect(result.blob.size).toBeGreaterThan(0);
+  });
+
+  it("surfaces the JSON error envelope when the PDF is unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(409, {
+          error: {
+            code: "conflict",
+            message: "This invoice predates immutable snapshots.",
+            details: null,
+            request_id: null,
+          },
+        }),
+      ),
+    );
+    const err = await api
+      .downloadFile("/invoices/x/pdf")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(409);
+    expect((err as ApiError).message).toBe(
+      "This invoice predates immutable snapshots.",
+    );
+  });
+});
