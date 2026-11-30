@@ -105,6 +105,9 @@ export interface Subscription {
   current_period_end: string | null;
   trial_ends_at: string | null;
   canceled_at: string | null;
+  canceled_reason: string | null;
+  /** Scheduled cancellation: service continues until the paid period ends. */
+  cancel_at_period_end: boolean;
 }
 
 export interface AvailablePlan {
@@ -135,6 +138,7 @@ export interface Invoice {
   issued_at: string;
   due_date: string;
   paid_at: string | null;
+  voided_at: string | null;
 }
 
 export interface MoneyBreakdown {
@@ -197,9 +201,10 @@ export interface Payment {
   gateway_payment_id: string | null;
   amount_minor: number;
   currency: string;
-  status: "pending" | "succeeded" | "failed" | "refunded";
+  status: "pending" | "succeeded" | "failed" | "refunded" | "unapplied";
   note: string | null;
   created_at: string;
+  succeeded_at: string | null;
 }
 
 export interface Refund {
@@ -280,6 +285,28 @@ export interface CustomerOverview {
   payments: Payment[];
   refunds: Refund[];
   totals: CustomerTotals;
+}
+
+/** One immutable audit-log row (Phase 59, admin-only read API). */
+export interface AuditLogEntry {
+  id: number;
+  occurred_at: string;
+  actor_id: string | null;
+  actor_role: string | null;
+  source: string;
+  correlation_id: string | null;
+  request_id: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  before_state: Record<string, unknown> | null;
+  after_state: Record<string, unknown> | null;
+}
+
+/** Keyset page: `next_cursor` is the last row of this page, or null. */
+export interface AuditLogPage {
+  items: AuditLogEntry[];
+  next_cursor: string | null;
 }
 
 export interface ApiErrorBody {

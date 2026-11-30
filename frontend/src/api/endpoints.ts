@@ -2,6 +2,7 @@
 
 import { api } from "./client";
 import type {
+  AuditLogPage,
   AvailablePlan,
   BankStatement,
   CheckoutResponse,
@@ -60,7 +61,14 @@ export const quotesApi = {
 
 export const subscriptionsApi = {
   list: () => api.get<Subscription[]>("/subscriptions"),
-  cancel: (id: string) => api.post<Subscription>(`/subscriptions/${id}/cancel`),
+  cancel: (
+    id: string,
+    options?: { reason?: string | null; at_period_end?: boolean },
+  ) =>
+    api.post<Subscription>(`/subscriptions/${id}/cancel`, {
+      reason: options?.reason ?? null,
+      at_period_end: options?.at_period_end ?? false,
+    }),
   pause: (id: string) => api.post<Subscription>(`/subscriptions/${id}/pause`),
   resume: (id: string) => api.post<Subscription>(`/subscriptions/${id}/resume`),
   previewPlanChange: (id: string, body: PlanChangeRequest) =>
@@ -72,6 +80,8 @@ export const subscriptionsApi = {
 export const invoicesApi = {
   list: () => api.get<Invoice[]>("/invoices"),
   void: (invoiceId: string) => api.post<Invoice>(`/invoices/${invoiceId}/void`),
+  pdf: (invoiceId: string) =>
+    api.downloadFile(`/invoices/${invoiceId}/pdf`),
   recordManualPayment: (invoiceId: string, amountMinor: number, note: string | null) =>
     api.post<Payment>(`/invoices/${invoiceId}/payments`, {
       amount_minor: amountMinor,
@@ -126,4 +136,23 @@ export const gdprApi = {
 export const customersApi = {
   overview: (customerId: string) =>
     api.get<CustomerOverview>(`/admin/customers/${customerId}/overview`),
+};
+
+/** Admin-only audit trail (Phase 59): keyset-paginated, newest first. */
+export const auditApi = {
+  list: (filters: {
+    entity_type?: string;
+    entity_id?: string;
+    actor?: string;
+    action?: string;
+    source?: string;
+    cursor?: string;
+    limit?: number;
+  } = {}) => {
+    const query: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== "") query[key] = value;
+    }
+    return api.getWithQuery<AuditLogPage>("/admin/audit-logs", query);
+  },
 };
