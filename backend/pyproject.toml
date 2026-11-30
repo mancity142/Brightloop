@@ -22,9 +22,6 @@ dependencies = [
     "reportlab>=5.1.0",
 ]
 
-[project.optional-dependencies]
-# Heavy ML deps are installed lazily for Phase 9; kept out of the default env.
-
 [dependency-groups]
 dev = [
     "pytest>=8.3",
