@@ -12,6 +12,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -36,6 +37,10 @@ class InvoiceStatus(enum.StrEnum):
 class Invoice(Base):
     __tablename__ = "invoices"
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'paid', 'void')",
+            name="ck_invoices_status",
+        ),
         Index("ix_invoices_subscription_status", "subscription_id", "status"),
         # Phase 9 (DECISIONS-020): hot-path indexes for 100k-row workloads.
         Index("ix_invoices_customer_issued", "customer_id", "issued_at"),

@@ -9,6 +9,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -45,6 +46,14 @@ LIVE_STATUSES = (
 class Subscription(Base):
     __tablename__ = "subscriptions"
     __table_args__ = (
+        # The Python state machine is the first line of defence; this CHECK
+        # makes the database reject an invalid state even after a manual edit
+        # or a future bug bypasses the service layer.
+        CheckConstraint(
+            "status IN ('trialing', 'active', 'past_due', 'paused', "
+            "'canceled', 'expired')",
+            name="ck_subscriptions_status",
+        ),
         Index("ix_subscriptions_customer_created", "customer_id", "created_at"),
         Index(
             "ix_subscriptions_active_period_end",

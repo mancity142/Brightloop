@@ -13,6 +13,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -39,6 +40,11 @@ class PaymentStatus(enum.StrEnum):
 class Payment(Base):
     __tablename__ = "payments"
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'succeeded', 'failed', 'refunded', "
+            "'unapplied')",
+            name="ck_payments_status",
+        ),
         Index(
             "uq_payments_gateway_reference",
             "gateway",
