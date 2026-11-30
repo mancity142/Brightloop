@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.core.db import get_session_factory
 from app.core.security import hash_password
 from app.models.user import User, UserRole
+from app.services.ledger_invariants import check_ledger_invariants
 
 ADMIN = "admin@example.com"
 STAFF = "staff@example.com"
@@ -110,6 +111,14 @@ def _refund(client: TestClient, invoice_id: str, payload: dict):
     return client.post(f"/api/v1/invoices/{invoice_id}/refunds", json=payload)
 
 
+def _invariants() -> dict[str, int]:
+    session = get_session_factory()()
+    try:
+        return check_ledger_invariants(session)
+    finally:
+        session.close()
+
+
 # --------------------------------------------------------------------------- #
 # Full and partial refunds
 # --------------------------------------------------------------------------- #
@@ -138,6 +147,7 @@ def test_partial_refund_keeps_invoice_paid_and_payment_succeeded(client: TestCli
         "/api/v1/payments", params={"invoice_id": invoice["id"]}
     ).json()
     assert payments[0]["status"] == "succeeded"
+    assert _invariants()["total"] == 0
 
 
 def test_full_refund_reopens_invoice_and_marks_payment_refunded(client: TestClient) -> None:
@@ -155,6 +165,7 @@ def test_full_refund_reopens_invoice_and_marks_payment_refunded(client: TestClie
         "/api/v1/payments", params={"invoice_id": invoice["id"]}
     ).json()
     assert payments[0]["status"] == "refunded"
+    assert _invariants()["total"] == 0
 
     # The reopened invoice can be paid again (real second capture).
     resp = client.post(
@@ -215,6 +226,12 @@ def test_refund_allocates_fifo_across_split_payments(client: TestClient) -> None
 
     after = client.get(f"/api/v1/invoices/{invoice['id']}").json()
     assert after["status"] == "paid"  # 44_900 still with the customer
+    # Regression (§1.1): a split-payment partial refund must not trip
+    # amount_paid_matches_payments or the new refund-status invariant.
+    counts = _invariants()
+    assert counts["amount_paid_matches_payments"] == 0
+    assert counts["refund_status_consistency"] == 0
+    assert counts["total"] == 0
 
 
 def test_targeted_refund_against_specific_payment(client: TestClient) -> None:

@@ -6,6 +6,8 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice, InvoiceStatus
@@ -110,6 +112,50 @@ def test_refund_larger_than_payment_is_detected(client: TestClient) -> None:
     assert _counts()["refunds_exceed_payment"] >= 1
 
 
+def test_refunded_status_without_full_refund_is_detected(client: TestClient) -> None:
+    sub = _create_subscription(client)
+    session = get_session_factory()()
+    try:
+        invoice = session.query(Invoice).filter(
+            Invoice.subscription_id == uuid.UUID(sub["id"])
+        ).one()
+        payment = Payment(
+            invoice_id=invoice.id,
+            customer_id=invoice.customer_id,
+            gateway="manual",
+            amount_minor=invoice.total_minor,
+            currency=invoice.currency,
+            status=PaymentStatus.succeeded,
+        )
+        session.add(payment)
+        session.flush()
+        session.add(
+            Refund(
+                number="CN-TEST-2",
+                invoice_id=invoice.id,
+                payment_id=payment.id,
+                customer_id=invoice.customer_id,
+                gateway="manual",
+                amount_minor=invoice.total_minor - 1,
+                currency=invoice.currency,
+            )
+        )
+        # Only the status is wrong: a payment marked refunded must have been
+        # refunded in full.
+        payment.status = PaymentStatus.refunded
+        invoice.amount_paid_minor = invoice.total_minor
+        invoice.status = InvoiceStatus.paid
+        invoice.paid_at = invoice.issued_at
+        session.commit()
+    finally:
+        session.close()
+
+    counts = _counts()
+    assert counts["refund_status_consistency"] >= 1
+    # The amount-based rule is still satisfied: this is a distinct defect.
+    assert counts["refunds_exceed_payment"] == 0
+
+
 def test_canceled_subscription_without_timestamp_is_detected(
     client: TestClient,
 ) -> None:
@@ -182,3 +228,35 @@ def test_metrics_exposes_delivery_gauges(client: TestClient) -> None:
     ):
         assert f"{name} 0" in body, name
     assert "bl_db_outbox_dead 1" in body
+
+
+# --------------------------------------------------------------------------- #
+# Database-enforced status enums (Phase 61)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("table", ["subscriptions", "invoices", "payments"])
+def test_status_check_constraints_reject_unknown_values(
+    client: TestClient, table: str
+) -> None:
+    """The DB, not only the Python enum, must reject an invalid state."""
+    sub = _create_subscription(client)
+    invoice = client.get(
+        "/api/v1/invoices", params={"subscription_id": sub["id"]}
+    ).json()[0]
+    resp = client.post(
+        f"/api/v1/invoices/{invoice['id']}/payments",
+        json={"amount_minor": 1},
+    )
+    assert resp.status_code == 201, resp.text
+
+    session = get_session_factory()()
+    try:
+        with pytest.raises(IntegrityError):
+            session.execute(
+                text(f"UPDATE {table} SET status = 'not-a-real-status'")
+            )
+            session.flush()
+    finally:
+        session.rollback()
+        session.close()

@@ -44,10 +44,19 @@ _CHECKS: tuple[tuple[str, str], ...] = (
         """
         SELECT count(*) FROM invoices i
         LEFT JOIN (
-            SELECT invoice_id, COALESCE(SUM(amount_minor), 0) AS s
-            FROM payments WHERE status = 'succeeded' GROUP BY invoice_id
-        ) p ON p.invoice_id = i.id
-        WHERE i.amount_paid_minor <> LEAST(COALESCE(p.s, 0), i.total_minor)
+            SELECT p.invoice_id, COALESCE(SUM(p.amount_minor), 0) AS s
+            FROM payments p
+            JOIN invoices pi ON pi.id = p.invoice_id
+            -- A paid invoice credits both captured and later-refunded
+            -- payments: a partial refund keeps the invoice paid and its
+            -- amount_paid unchanged, while the refunded payment is still
+            -- real money that settled it. Once a full refund reopens the
+            -- invoice, only fresh succeeded payments count again.
+            WHERE p.status = 'succeeded'
+               OR (p.status = 'refunded' AND pi.status = 'paid')
+            GROUP BY p.invoice_id
+        ) paid ON paid.invoice_id = i.id
+        WHERE i.amount_paid_minor <> LEAST(COALESCE(paid.s, 0), i.total_minor)
         """,
     ),
     (
@@ -68,6 +77,23 @@ _CHECKS: tuple[tuple[str, str], ...] = (
         WHERE COALESCE(r.s, 0) > p.amount_minor
            OR (COALESCE(r.s, 0) > 0
                AND p.status NOT IN ('succeeded', 'refunded'))
+        """,
+    ),
+    (
+        "refund_status_consistency",
+        """
+        -- The payment status must describe exactly how much of it has been
+        -- refunded: ``refunded`` means the whole payment, ``succeeded``
+        -- means a partial (or no) refund, and any other state means none.
+        SELECT count(*) FROM payments p
+        LEFT JOIN (
+            SELECT payment_id, COALESCE(SUM(amount_minor), 0) AS s
+            FROM refunds GROUP BY payment_id
+        ) r ON r.payment_id = p.id
+        WHERE (p.status = 'refunded' AND COALESCE(r.s, 0) <> p.amount_minor)
+           OR (p.status = 'succeeded' AND COALESCE(r.s, 0) >= p.amount_minor)
+           OR (p.status NOT IN ('succeeded', 'refunded')
+               AND COALESCE(r.s, 0) <> 0)
         """,
     ),
     (
