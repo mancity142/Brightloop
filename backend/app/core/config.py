@@ -108,6 +108,15 @@ class Settings(BaseSettings):
     # -- Misc ---------------------------------------------------------------
     default_currency: str = "INR"
     log_level: str = "INFO"
+
+    # -- Billing Copilot (Phase 62) ------------------------------------------
+    # Empty base URL or key selects the deterministic provider: no network,
+    # no API key, identical answers. Both set -> OpenAI-compatible tool
+    # calling with a hard fallback on any failure.
+    copilot_base_url: str = ""
+    copilot_api_key: str = ""
+    copilot_model: str = "gpt-4o-mini"
+    copilot_timeout_seconds: float = 10.0
     # Directory mounted read-only from the backup container's status volume
     # (Phase 60). The backup scripts write verified-timestamp *.prom files
     # here; /metrics republishes them. Missing directory/file = no series.
