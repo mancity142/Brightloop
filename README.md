@@ -41,16 +41,23 @@ uv run python -m app.scripts.seed --rows 100000 --wipe
 uv run python -m app.scripts.benchmark --runs 7
 ```
 
-### ML scaffolding (experimental)
+### ML experiments (offline spike, not a feature)
 
 ```bash
-# from ml/: export features from the seeded DB, train a churn baseline
+# from experiments/ml/: export features from the seeded DB, train a churn baseline
 uv sync
 uv run export_features.py
 uv run train_churn.py
 ```
 
-See `ml/README.md` for scope and honesty notes.
+`experiments/ml/` is a Phase 9 research spike kept deliberately outside the
+API, worker, UI, CI and Dependabot. On the synthetic seed the baseline scored
+ROC AUC 0.55 and churn-class precision 0.188, so nothing here may influence
+invoices, pricing, dunning or access. ML churn scoring and dunning
+optimisation are **Phase 2 roadmap items**, gated on live production
+telemetry and an out-of-sample lift over the rule-based baseline.
+
+See `experiments/ml/README.md` for scope and honesty notes.
 
 ## One-command demo (Phase 11)
 
