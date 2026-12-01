@@ -3127,3 +3127,76 @@ rationale for staying deterministic is recorded in DECISIONS-071.
   the current "scheduled cancellation" rule before any score is served.
 - Dynamic pricing and CPQ optimisation need price-change history and
   win/loss data that the platform does not yet record.
+
+---
+
+## Phase 63 - Usage metering foundation: append-only facts, replay-safe ingestion (2026-12-01)
+
+**Status**: Done. The first of the data foundations the predictive features
+need: the platform can now record and read what a customer actually
+consumed, not only what they were charged. Rationale in DECISIONS-072.
+
+**Done**
+
+- **`usage_events`** (migration `0020_usage_events`): one append-only row
+  per measurement - subscription, customer, metric key, positive whole
+  quantity, `occurred_at` (client time), optional idempotency key, source.
+  Nothing is aggregated at write time.
+- **Database-enforced invariants.** `quantity > 0`, and a composite foreign
+  key `(subscription_id, customer_id) -> subscriptions(id, customer_id)` so
+  a measurement can never be attributed to another customer. The supporting
+  unique constraint on `subscriptions` is redundant with its primary key and
+  exists only for that foreign key.
+- **Replay-safe ingestion.** `(subscription_id, metric_key, idempotency_key)`
+  is unique and inserts use `ON CONFLICT DO NOTHING`; a replayed batch
+  returns `accepted=0, duplicates=N` instead of double-counting, and
+  duplicate keys inside one batch count once.
+- **Service** (`services/usage_service.py`): validates metric keys
+  (lowercase dotted identifiers), timezone-aware non-future timestamps
+  (5-minute skew), positive quantities and a batch ceiling of 500;
+  authorizes a customer to their own subscription and staff to any. Reads
+  are per-metric totals over an optional window and a per-UTC-day series.
+- **API**: `POST /subscriptions/{id}/usage`,
+  `GET /subscriptions/{id}/usage` (optional metric/window) and
+  `GET /subscriptions/{id}/usage/daily` (metric and both boundaries
+  required). Service-level rejections are 422 like schema rejections, so one
+  class of bad input has one status code.
+- **Data-subject rights**: usage is included in `GET /me/export`; erasure
+  retains the rows as charge evidence, like invoices, and anonymizes the
+  account in place.
+
+**Verification (measured)**
+
+- **37 new tests** (service, API, GDPR) pass; **99.19%** line coverage on
+  `usage_service.py` and `api/usage.py`.
+- Full backend suite green at **93.72%** against the 92% gate; `ruff` clean;
+  `mypy` clean (116 source files).
+- Migration `0020_usage_events` applies and reverts cleanly on a scratch
+  Postgres 16 database; the downgrade removes the table and the supporting
+  unique constraint.
+- The composite foreign key rejects a direct insert naming the wrong
+  customer (asserted in `test_usage_service.py`).
+
+**Known issues**
+
+- Quantity is a whole number. Fractional units (GB-hours, fractional seats)
+  need a decimal column and an explicit rounding rule; no price consumes
+  them yet.
+- No rollup table: totals are computed at read time. Correct at current
+  volumes and rebuildable later, but a dashboard that scans every event per
+  request will need rollups before it scales.
+- No delete or correction endpoint. A wrong measurement is currently
+  permanent by design; the intended fix is a compensating event, not a row
+  edit, and that write path does not exist yet.
+- `source` is advisory text. There is no per-integration authentication, so
+  the ingestion surface is a customer session reporting its own usage or a
+  staff session reporting on any subscription.
+
+**Next**
+
+- Pricing and invoicing for metered usage: a separate decision covering
+  metered prices, partial-period proration and a rollup strategy.
+- Rule-based churn risk fed by the usage trend and payment history
+  (Phase 64), then a forecast that consumes plan-change history.
+- Deterministic usage rows in the seed so the demo and E2E stack show
+  trends without manual reporting.
