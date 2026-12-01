@@ -3013,3 +3013,117 @@ behaviour.
 - The S3 rail is still proven against `adobe/s3mock`, not a live
   provider bucket; real credentials, bucket policy and key custody remain
   deployment work.
+
+---
+
+## Phase 61 - Post-audit fixes: refund ledger, body caps, DB status enums, frontend parity (2026-12-01)
+
+**Status**: Done. Four boundaries found by the read-only architecture audit
+were closed; decisions are recorded in DECISIONS-069.
+
+**Done**
+
+- **Refund ledger invariant.** `refund_status_consistency` requires a
+  `refunded` payment to equal its refund amount, a `succeeded` payment to
+  stay below it, and every other state to carry no refund. A paid invoice
+  credits both `succeeded` and `refunded`; a full refund reopens it
+  (`amount_paid_minor = 0`), so split-payment partial refunds stay at zero
+  violations while real drift still pages.
+- **Upload cap parity.** The edge keeps `/api/` at 1 MB but gives
+  `POST /api/v1/reconciliation/statements` 4 MB for a 2 MB CSV plus JSON
+  escaping; the backend schema cap and the frontend client cap match it.
+- **Database status enums.** Migration `0019_status_checks` (file
+  `0019_status_check_constraints.py`) plus `Base.metadata` CHECK
+  constraints mirror the Python enums for `subscriptions`, `invoices` and
+  `payments`, so a manual write cannot invent a state.
+- **Frontend parity.** Admin audit-log page (keyset pagination + filters),
+  invoice PDF downloads for staff and customers, an explicit "cancel now /
+  cancel at period end" choice, and refreshed TS contracts
+  (`Payment.unapplied`, `succeeded_at`, `Invoice.voided_at`,
+  `Subscription.canceled_reason`, `cancel_at_period_end`).
+
+**Verification (measured)**
+
+- Backend suite green; `ruff` clean; `mypy` clean (112 source files).
+- Migration chain reaches `0019_status_checks` as head after
+  `0018_audit_log`.
+- Frontend unit tests and production build pass.
+
+**Next**
+
+- None; the intelligence layer in Phase 62 landed in the same series.
+
+---
+
+## Phase 62 - Billing Intelligence: anomaly flags, MRR forecast and a read-only copilot (2026-12-01)
+
+**Status**: Done. Shipped as eight atomic commits (dependencies, anomaly,
+forecast, copilot, API, gauges, UI, one test-only fix), then rebased onto
+the remote's Dependabot merges and pushed without a force push. The
+rationale for staying deterministic is recorded in DECISIONS-071.
+
+**Done**
+
+- **Dependencies.** `numpy` joins the runtime set (population z-scores);
+  `scikit-learn` stays in the optional `ml` extra so the API image never
+  installs scipy. A dedicated `ml` CI job installs the extra, proves both
+  imports and runs the ML-specific tests.
+- **Anomaly detection** (`services/anomaly_service.py`): invoice spikes
+  above 3 population standard deviations of the 30-day active-day mean
+  (needs at least 5 active days), duplicate charges (two or more identical
+  succeeded payments on one invoice), refund velocity (3 sigma) and refund
+  ratio (above 50% of the window's collections). Aggregate queries only,
+  safe to run at every metrics scrape.
+- **Forecast** (`services/forecast_service.py`): 30/60/90-day projected
+  MRR per currency - current MRR minus scheduled cancellations plus
+  expected dunning recovery, where recovery is the historical
+  paid-within-30-days rate per attempt step. No trend is extrapolated.
+- **Copilot** (`services/copilot_service.py`): five typed tools
+  (`revenue_summary`, `overdue_invoices`, `anomalies`, `forecast`,
+  `customer_summary`) with Pydantic argument models, executed inside a
+  Postgres `READ ONLY` transaction so a hallucinating provider cannot
+  mutate the ledger. Deterministic keyword routing by default; an
+  OpenAI-compatible endpoint is optional and falls back on any error.
+- **API, metrics and UI**: `GET /admin/anomalies`, `GET /admin/forecast`,
+  `POST /admin/copilot/ask`; gauges `bl_db_billing_anomalies{kind}`,
+  `bl_db_billing_anomalies_total`, `bl_db_forecast_mrr_minor{horizon,
+  currency}` and `bl_db_forecast_recovery_minor{horizon,currency}` (a zero
+  series always exists so an alert can reference it before the first
+  event); a staff/admin `/admin/intelligence` page with the flags, the
+  three horizons and the ask panel.
+- **Intelligence failures are isolated.** The anomaly and forecast queries
+  run in their own `try` block inside `_render_db_gauges`, so a defect
+  there cannot hide the core billing-state gauges.
+- **Test-only fix.** Plan-change proration assertions now derive their
+  expectations from `add_interval`/`prorate_minor` instead of a hardcoded
+  30-day month; the old window failed every 31-day month (December).
+
+**Verification (measured)**
+
+- Backend: full suite green, **93.54% coverage** against the 92% gate;
+  `ruff` clean; `mypy` clean (112 source files).
+- Frontend: **29 tests in 5 files**, production build OK; the production
+  image builds end to end on `node:26-alpine` (DECISIONS-070).
+- Prototype-default behaviour verified: the copilot answers with
+  `provider=deterministic` and exactly the `forecast` tool for
+  "What is our MRR?", with no network access.
+
+**Known issues**
+
+- Dunning recovery rates are computed from whatever attempts exist; on a
+  small dataset the expected-recovery figure is noisy. It is a measured
+  rate, not a model, and is labelled as such in the API's `basis.method`.
+- Anomaly checks need at least five active days per currency, so a newly
+  introduced currency has no baseline and is silent rather than guessed.
+- The churn spike in `experiments/ml/` measured ROC AUC 0.5526 on the
+  synthetic seed; it remains unwired and is excluded from CI by design.
+
+**Next**
+
+- Usage metering and gateway decline codes are the missing inputs for
+  churn prediction and retry optimisation. Capture them before fitting
+  anything.
+- Re-run the churn baseline on real labels only, and require it to beat
+  the current "scheduled cancellation" rule before any score is served.
+- Dynamic pricing and CPQ optimisation need price-change history and
+  win/loss data that the platform does not yet record.
