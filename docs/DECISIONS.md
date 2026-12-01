@@ -2465,3 +2465,74 @@ changes. The fixes:
    `created_at`; the seed already prevents new ones.
 
 ---
+
+## DECISIONS-070 - Frontend toolchain: coupled majors, one Node version, and the CSS declaration
+
+**Context**: Dependabot opened the four frontend majors as four separate PRs
+(#6 plugin-react 6.3, #7 TypeScript 7.0, #8 Vitest 5.1, #9 Vite 8.3) and none
+could pass CI alone. plugin-react 6 peer-requires `vite ^8`, while the shipped
+plugin-react 4.7 caps it at `^7`. Vitest 2 depends on `vite ^5.0.0` as a
+direct dependency, so a Vite 8 install needs the Vitest major in the same step
+or the tree carries two Vite copies. Vitest 5 declares `engines`
+`^22.12.0 || ^24.0.0 || >=26.0.0`, which the Node 20 CI job cannot satisfy.
+TypeScript 7 fails `tsc -b` with TS2882 on the side-effect CSS imports in
+`main.tsx`.
+
+**Decision**: Upgrade the coupled majors in one PR (#12, three commits) and
+write the constraints down so the next bump does not rediscover them:
+
+1. **Coupled majors.** `vite ^8.3.8`, `@vitejs/plugin-react ^6.3.0` and
+   `vitest ^5.1.1` (resolved 8.4.0 / 6.3.0 / 5.1.2) move together. A PR that
+   bumps one of the three alone is not mergeable.
+2. **One Node version.** CI reads a single workflow-level `NODE_VERSION`
+   (`"26"`) in both the unit-test and the Playwright job, matching the
+   `node:26-alpine` images. Same major, one place to change.
+3. **Config import.** `vite.config.ts` takes `defineConfig` from
+   `vitest/config` (a Vite re-export) so the existing `test` block stays
+   typed; importing it from `vite` makes the block an unknown property.
+4. **CSS declaration.** `src/css.d.ts` declares `*.css`. TS 7 rejects a
+   side-effect import it cannot resolve, and this declaration is the whole of
+   the fix.
+5. **Lockfile.** `frontend/package-lock.json` is regenerated from scratch
+   rather than patched - npm's incremental resolver kept the stale
+   plugin-react pin and failed ERESOLVE.
+
+**Why**: these were not four updates but one upgrade guarded three ways: a
+peer range (plugin-react), a direct dependency (Vitest), and an engine range
+(Vitest 5). Merging any subset would have left `npm ci` broken on `main`.
+Keeping the majors together, and the Node version in one variable, turns a
+recurring CI-only failure into a documented rule.
+
+**Rules**:
+- Vite, plugin-react and Vitest are reviewed and merged as one unit; never
+  split them to "get some of it in".
+- `--legacy-peer-deps` and `--force` are not a fix: they hide the peer
+  conflict that the next `npm ci` hits.
+- The frontend build stage keeps devDependencies (`npm ci`, not
+  `--omit=dev`): the production config imports `vitest/config`.
+- Node stays at or above the highest `engines` floor of that trio; 26 is the
+  pinned version until an image bump moves every frontend job at once.
+
+**Verification (2026-12-01, measured)**: on `node:26-alpine`, a clean checkout
+installed with `npm ci` and ran **29/29 tests in 5 files** on Vitest 5.1.2;
+`tsc -b` (TypeScript 7.0.2) plus the Vite 8 build succeeded; the production
+image built end to end (`docker build -f frontend/Dockerfile.prod`), and
+`actionlint` was clean on the edited workflow. TypeScript 7 changed no output:
+the Vite 8 bundle has the same asset hashes before and after the TS bump
+(`index-I0eWI4TS.css`, `index-DzlWGQKe.js`); the Vite 8 bundle itself differs
+from the Vite 5 one (rolldown, 245.96 kB JS against 248.11 kB). The merged
+tree (`107623a`) is byte-identical to the tested branch tip (`de7b34b`). The
+Actions run itself is observed on the repository's Actions tab, not claimed
+from a local assertion.
+
+**Alternatives**: (a) merge the four PRs one at a time - rejected: impossible
+by peer and dependency ranges, as measured above; (b) force the install with
+`--legacy-peer-deps` - rejected: a broken peer range is a real
+incompatibility, not a resolver quirk; (c) ship TypeScript 7 separately -
+viable, and the commit is independent, but the CSS declaration is required
+for any TS 7 build, so one PR with three reviewable commits beat two PRs
+touching the same lockfile; (d) pin CI to Node 22 instead of 26 - valid, but
+it leaves CI and the images on different majors, which is the drift this
+entry exists to prevent.
+
+---
