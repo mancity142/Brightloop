@@ -7,6 +7,12 @@ on:
     branches: [main]
   pull_request:
 
+# One Node version for every job that touches the frontend. The frontend
+# Dockerfiles already run node:26-alpine, and Vitest 5 refuses anything below
+# 22.12 - pinning CI to the same major keeps the two from drifting apart.
+env:
+  NODE_VERSION: "26"
+
 jobs:
   # Secrets guard (Stage D Phase 30): tracked files must never contain
   # secret-shaped material. Runs first; the example/template files and the
@@ -105,7 +111,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install
@@ -207,7 +213,7 @@ jobs:
         run: uv run python -m app.scripts.seed --rows 3000 --yes
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend

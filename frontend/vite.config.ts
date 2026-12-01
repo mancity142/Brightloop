@@ -1,4 +1,7 @@
-import { defineConfig } from "vite";
+// `defineConfig` comes from vitest/config (re-exported from Vite) so the
+// `test` block below is type-checked; importing it from "vite" would make
+// the block an unknown property.
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 // Dev server proxies /api to the FastAPI backend so the httpOnly session
