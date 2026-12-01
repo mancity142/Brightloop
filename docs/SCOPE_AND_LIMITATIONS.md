@@ -42,13 +42,23 @@ path.
 - **No bank-statement format translation.** Reconciliation imports a
   documented CSV contract only. MT940, CAMT.053, and OFX are out of
   scope; there is no bank API integration.
-- **No ML features in the product.** `experiments/ml/` (relocated from
-  `ml/` in Phase 61) contains an exported-features script and a
-  churn-training baseline spike (Phase 9). Nothing in it is wired into
-  the API, the worker, or the UI, no model artifact is served, and it is
-  excluded from CI and Dependabot by design. On the synthetic seed the
-  baseline measured ROC AUC 0.55 and churn precision 0.188 - unusable for
-  billing decisions. It is a frozen research spike, not a feature.
+- **Intelligence is deterministic; no trained model is served.** Phase 62
+  ships read-only intelligence: statistical anomaly flags (invoice spikes,
+  duplicate charges, refund velocity and refund ratio), a mechanical
+  30/60/90-day MRR forecast, Prometheus gauges for both, and a tool-calling
+  copilot that answers from committed rows inside a `READ ONLY`
+  transaction. The default copilot provider is keyword routing, so tests
+  and CI need no model and no API key; an OpenAI-compatible endpoint is
+  optional and falls back to the deterministic path on any failure. What
+  is *not* present: churn prediction, dynamic or optimised pricing,
+  usage-based metering, ML retry timing, and payment-fraud scoring.
+  `experiments/ml/` still holds only the Phase 9 churn spike (logistic
+  regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
+  indistinguishable from chance) and is not wired into the API, worker or
+  UI. The inputs those models need (usage events, engagement signals,
+  gateway decline codes, chargeback history) are deliberately not captured
+  yet; inventing them from a synthetic seed would be theatre, not
+  intelligence.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.

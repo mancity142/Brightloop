@@ -2536,3 +2536,76 @@ it leaves CI and the images on different majors, which is the drift this
 entry exists to prevent.
 
 ---
+
+## DECISIONS-071 - Billing Intelligence is deterministic and read-only; no trained model is served (Phase 62)
+
+**Context**: The platform brief names six AI/ML use cases: churn prediction
+and retention, revenue and renewal forecasting, dynamic pricing/CPQ, smart
+dunning, anomaly and fraud detection, and generative workflow automation. A
+Phase 9 spike trained a logistic-regression churn baseline on the synthetic
+seed and measured ROC AUC 0.5526 with churn precision 0.188 - indistinguishable
+from chance. The signals those models want (usage events, engagement or support
+activity, gateway decline codes, chargeback history) are not captured by any
+table in this database.
+
+**Decision**: Ship the four capabilities whose inputs exist today, and keep
+them deterministic and read-only:
+
+1. **Anomaly flags from committed rows** - 3-sigma invoice spikes, duplicate
+   charges, refund velocity and refund ratio (`services/anomaly_service.py`).
+2. **A mechanical 30/60/90-day MRR forecast** - current MRR minus scheduled
+   cancellations plus the empirically measured dunning recovery
+   (`services/forecast_service.py`).
+3. **A copilot over five typed tools** - answers assembled from tool results
+   inside a `READ ONLY` transaction, deterministic keyword routing as the
+   default provider (`services/copilot_service.py`).
+4. **Prometheus gauges for both reports**, with a zero series per kind and
+   currency so an alert can reference a series before the first event.
+
+Do not ship a churn score, a price optimiser, or ML retry timing yet.
+
+**Why**: Money decisions have to be arguable. Every flag states what was
+observed, what history expected, and the rule that fired, so an operator can
+disagree with it and check the arithmetic. A probability without attribution
+cannot be argued with, and on this data it would be wrong more often than not.
+The fixed dunning ladder already recovers measurable value, and a model that
+chooses retry times cannot even be evaluated without stored decline codes. The
+copilot is read-only by construction, so its worst failure is a wrong sentence
+rather than a wrong ledger. Determinism also keeps CI hermetic: no key, no
+network, no flaky assertions. The remaining gaps are data gaps, not modelling
+gaps - and a model fitted to a proxy label on a synthetic seed is a demo, not
+a control.
+
+**Rules**:
+- No model enters the request path without a measured baseline that it beats
+  on real labels; the baseline it must beat is named in the change.
+- Nothing in the intelligence layer writes. The copilot's session is
+  `READ ONLY` and every tool is a `SELECT`.
+- An intelligence defect must never hide core billing gauges: the anomaly and
+  forecast queries run in their own `try` block inside the metrics renderer.
+- Every report carries its basis (`method`, lookback, thresholds) in the
+  response, so a consumer can tell a measurement from a projection.
+- Figures come from committed rows only. No extrapolated trend, no invented
+  seasonality, no backfilled history.
+
+**Verification (2026-12-01, measured)**: backend full suite green at **93.54%
+coverage** against the 92% gate; `ruff` and `mypy` clean (112 source files);
+frontend **29 tests in 5 files** and a production build; the production image
+builds end to end on `node:26-alpine` (DECISIONS-070). The copilot answers
+"What is our MRR?" with `provider=deterministic` and exactly the `forecast`
+tool, with no network access. The churn spike remains unwired and is excluded
+from CI.
+
+**Alternatives**: (a) train churn on the synthetic seed and serve the score -
+rejected: AUC 0.5526 and precision 0.188 on 2,000 subscriptions, so the score
+would be noise presented as judgement; (b) an LLM-first copilot that writes
+SQL - rejected: non-deterministic CI, a required key, and no bound on what it
+can execute; typed tools behind a `READ ONLY` session give the same "ask in
+English" benefit with a bounded blast radius; (c) forecast with a growth trend
+- rejected: too few months of real history, and a trend fitted to seeded data
+would be fiction; (d) predictive retry timing - blocked, not rejected: without
+stored decline codes there is nothing to learn from or evaluate against; (e)
+ship nothing until the ML inputs exist - rejected: the anomaly and forecast
+figures are useful today and cost only aggregate queries.
+
+---
