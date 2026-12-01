@@ -33,6 +33,7 @@ from app.models.reconciliation import (  # noqa: F401
     StatementRowStatus,
 )
 from app.models.subscriptions import Subscription, SubscriptionStatus  # noqa: F401
+from app.models.usage import UsageEvent  # noqa: F401
 from app.models.user import (  # noqa: F401
     PasswordResetToken,
     User,
