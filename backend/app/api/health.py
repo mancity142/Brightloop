@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select, text
@@ -20,6 +21,8 @@ from app.models.invoices import Invoice, InvoiceStatus
 from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.webhooks import WebhookDelivery, WebhookDeliveryStatus
+from app.services.anomaly_service import AnomalyService
+from app.services.forecast_service import ForecastService
 from app.services.ledger_invariants import check_ledger_invariants
 
 router = APIRouter(tags=["health"])
@@ -164,6 +167,19 @@ def _render_db_gauges(session: Session) -> str:
         if webhook_oldest_due is not None
         else 0.0
     )
+    # Billing Intelligence is computed separately: a defect in one service
+    # must never hide the core billing-state gauges above.
+    anomaly_report: dict[str, Any] | None = None
+    forecast_report: dict[str, Any] | None = None
+    try:
+        anomaly_report = AnomalyService(session, now=now).detect()
+        forecast_report = ForecastService(session, now=now).forecast()
+    except Exception:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "metrics_intelligence_gauges_unavailable"
+        )
     lines = [
         "# HELP bl_db_invoices_open Open invoices in the database.",
         "# TYPE bl_db_invoices_open gauge",
@@ -236,6 +252,70 @@ def _render_db_gauges(session: Session) -> str:
             f"billing_ledger_invariant_violations_total {ledger['total']}",
         ]
     )
+    # Billing Intelligence (Phase 62): anomaly counts by kind and the forecast
+    # MRR/recovery by horizon and currency. A zero series is emitted for every
+    # known anomaly kind so an alert can reference it before the first flag.
+    if anomaly_report is not None:
+        counts = anomaly_report["counts"]
+        lines.extend(
+            [
+                "# HELP bl_db_billing_anomalies Detected billing anomalies in "
+                "the lookback window, by kind.",
+                "# TYPE bl_db_billing_anomalies gauge",
+            ]
+        )
+        for kind in (
+            "invoice_spike",
+            "duplicate_charge",
+            "refund_velocity",
+            "refund_ratio",
+        ):
+            lines.append(
+                f'bl_db_billing_anomalies{{kind="{kind}"}} {counts.get(kind, 0)}'
+            )
+        lines.extend(
+            [
+                "# HELP bl_db_billing_anomalies_total Total detected billing "
+                "anomalies in the lookback window.",
+                "# TYPE bl_db_billing_anomalies_total gauge",
+                f"bl_db_billing_anomalies_total {anomaly_report['total']}",
+            ]
+        )
+    if forecast_report is not None:
+        lines.extend(
+            [
+                "# HELP bl_db_forecast_mrr_minor Projected MRR by horizon and "
+                "currency (integer minor units).",
+                "# TYPE bl_db_forecast_mrr_minor gauge",
+            ]
+        )
+        for horizon in forecast_report["horizons"]:
+            for amount in horizon["projected_mrr_by_currency"]:
+                lines.append(
+                    f'bl_db_forecast_mrr_minor{{horizon="{horizon["days"]}d",'
+                    f'currency="{amount["currency"]}"}} {amount["amount_minor"]}'
+                )
+        lines.extend(
+            [
+                "# HELP bl_db_forecast_recovery_minor Expected dunning recovery "
+                "by horizon and currency (integer minor units).",
+                "# TYPE bl_db_forecast_recovery_minor gauge",
+            ]
+        )
+        for horizon in forecast_report["horizons"]:
+            recovery_by_currency = {
+                amount["currency"]: amount["amount_minor"]
+                for amount in horizon["expected_recovery_by_currency"]
+            }
+            # Emit a zero series for every projected currency: an alert can
+            # reference the gauge even before the first recovery is recorded.
+            for amount in horizon["projected_mrr_by_currency"]:
+                currency = amount["currency"]
+                lines.append(
+                    f'bl_db_forecast_recovery_minor{{horizon="{horizon["days"]}d",'
+                    f'currency="{currency}"}} '
+                    f'{recovery_by_currency.get(currency, 0)}'
+                )
     return "\n".join(lines)
 
 
