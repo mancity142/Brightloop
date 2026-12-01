@@ -51,7 +51,7 @@ path.
   and CI need no model and no API key; an OpenAI-compatible endpoint is
   optional and falls back to the deterministic path on any failure. What
   is *not* present: churn prediction, dynamic or optimised pricing,
-  usage-based metering, ML retry timing, and payment-fraud scoring.
+  usage-based pricing, ML retry timing, and payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
@@ -230,8 +230,15 @@ path.
   still a manual gateway/operator action; there is no automated
   gateway-side refund API call.
 - **Entitlements are descriptive.** Plan features resolve from live
-  subscription state, but no shipped product surface enforces them and
-  there is no usage metering yet.
+  subscription state, but no shipped product surface enforces them.
+- **Usage is metered, not priced (Phase 63).** `usage_events` records
+  per-subscription measurements (metric key, positive whole quantity,
+  occurrence time) with replay-safe idempotency, and the API exposes
+  per-metric totals and a per-UTC-day series. What does not exist:
+  usage-based prices, metered invoice lines, quotas or overage charges, and
+  a rollup table - aggregates are computed at read time. Until a pricing
+  decision lands, usage is a signal for trends and future churn work, not a
+  billing input, and no invoice can change because of it.
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.

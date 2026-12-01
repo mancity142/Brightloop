@@ -30,6 +30,7 @@ from app.api import (
     reconciliation,
     subscriptions,
     taxes,
+    usage,
     webhook_endpoints,
     webhooks,
 )
@@ -100,6 +101,7 @@ def create_app() -> FastAPI:
     app.include_router(taxes.router, prefix="/api/v1")
     app.include_router(quotes.router, prefix="/api/v1")
     app.include_router(subscriptions.router, prefix="/api/v1")
+    app.include_router(usage.router, prefix="/api/v1")
     app.include_router(invoices.router, prefix="/api/v1")
     app.include_router(discounts.router, prefix="/api/v1")
     app.include_router(gdpr.router, prefix="/api/v1")

@@ -2609,3 +2609,83 @@ ship nothing until the ML inputs exist - rejected: the anomaly and forecast
 figures are useful today and cost only aggregate queries.
 
 ---
+
+## DECISIONS-072 - Usage is metered as append-only facts; pricing is a later decision (Phase 63)
+
+**Context**: Every predictive use case in the platform brief reads usage:
+churn needs a usage drop, anomaly detection needs a usage spike, usage-based
+pricing needs a quantity to price. The platform had none of it - only the
+billing outcome (invoices and payments), never the consumption that led
+there. The Phase 9 churn spike could therefore only learn from billing
+features, and scored at chance (DECISIONS-071).
+
+**Decision**: Add metering as an append-only fact store, and keep pricing out
+of it:
+
+1. **`usage_events` holds one row per measurement** - subscription, customer,
+   metric key, positive whole quantity, ``occurred_at`` (client time),
+   optional idempotency key, source. No aggregation at write time.
+2. **The database owns two invariants**: ``quantity > 0`` (a zero row
+   inflates event counts, a negative row credits consumption) and a composite
+   foreign key ``(subscription_id, customer_id) -> subscriptions(id,
+   customer_id)`` so a row can never be attributed to another customer.
+3. **Ingestion is replay-safe.** A unique ``(subscription_id, metric_key,
+   idempotency_key)`` plus ``ON CONFLICT DO NOTHING`` makes a retried batch a
+   no-op; the response reports accepted versus duplicates.
+4. **Aggregation is a read.** Per-metric totals and a per-UTC-day series are
+   computed from the rows each time; days with no usage are absent, not
+   zero-filled.
+5. **Access is session-scoped.** A customer may report and read only their
+   own subscription; staff and admins may act for any subscription. There is
+   no anonymous ingestion endpoint, because that would require an API-key
+   scheme with rotation and scoping that this deployment does not have.
+6. **Data-subject rights cover it.** Metering appears in the GDPR export;
+   erasure anonymizes the account and retains the measurements as charge
+   evidence, exactly like invoices.
+
+Explicitly not in this phase: usage-based prices, metered invoice lines,
+quotas, overage charges, and any rollup table.
+
+**Why**: Measurements are facts, and facts should be append-only so a
+backfill or a late arrival is counted once and history stays auditable.
+Aggregating on write would force read-modify-write counters, and a lost update
+would silently corrupt a trend that later feeds a churn signal. The composite
+foreign key is the difference between "the service validates attribution" and
+"the database cannot store a misattributed row", which matters because one
+bad customer link poisons every per-customer aggregate. Keeping pricing out
+means this phase cannot change a single invoice: metering is a new read
+surface, not a new charging path, so it is safe to ship before the pricing
+rules (rounding, proration, overage) are decided.
+
+**Rules**:
+- Usage rows are facts: no ``UPDATE`` or ``DELETE`` through the application.
+  A correction is a compensating event, never a row edit.
+- If a rollup table is added, it must be derivable from ``usage_events``
+  alone and rebuildable from scratch.
+- Never zero-fill a missing day in a trend input; a gap is a missing
+  integration until proven otherwise.
+- Metering may not alter any invoice until a pricing decision is recorded and
+  a golden-file test covers the metered invoice.
+- One metric name per meaning: lowercase dotted keys, no per-integration
+  aliases.
+
+**Verification (2026-12-01, measured)**: 37 new tests pass (service, API,
+GDPR); **99.19%** line coverage on `usage_service.py` and `api/usage.py`;
+full backend suite **93.72%** against the 92% gate; `ruff` and `mypy` clean
+(116 source files). Migration `0020_usage_events` applies and reverts cleanly
+on a scratch Postgres 16 database. A direct insert naming the wrong customer
+is rejected by the database and asserted in `test_usage_service.py`.
+
+**Alternatives**: (a) aggregate at write time into daily rollups - rejected:
+backfills and corrections would need read-modify-write counters, and the raw
+facts would be lost; (b) store ``customer_id`` without the composite foreign
+key - rejected: attribution bugs are silent and poison every per-customer
+aggregate; (c) add anonymous ingestion with a shared token - rejected: no key
+rotation or scoping model exists, and a customer session already covers
+self-reporting; (d) bill from usage in the same phase - rejected: pricing
+needs its own decision on rounding, proration and overage, and an unintended
+invoice change is worse than a later feature; (e) make quantity decimal now -
+deferred: no price consumes it, and integer quantities match the platform's
+existing quantity semantics.
+
+---

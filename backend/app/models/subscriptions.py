@@ -16,6 +16,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
     text,
 )
@@ -54,6 +55,11 @@ class Subscription(Base):
             "'canceled', 'expired')",
             name="ck_subscriptions_status",
         ),
+        # Redundant with the primary key, but a composite foreign key needs a
+        # unique constraint covering exactly these columns. ``usage_events``
+        # uses it to guarantee a usage row's customer matches its subscription
+        # (Phase 63) instead of trusting the service layer alone.
+        UniqueConstraint("id", "customer_id", name="uq_subscriptions_id_customer"),
         Index("ix_subscriptions_customer_created", "customer_id", "created_at"),
         Index(
             "ix_subscriptions_active_period_end",
