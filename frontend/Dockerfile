@@ -1,7 +1,7 @@
 # Demo/dev image: runs the Vite dev server so the container stack mirrors
 # the developer workflow (same proxy behavior). A production static build
 # behind nginx is a later phase.
-FROM node:20-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 COPY package.json package-lock.json ./
