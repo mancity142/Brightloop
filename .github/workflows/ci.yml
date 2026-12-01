@@ -15,7 +15,7 @@ jobs:
   secrets-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Scan tracked files for secret-shaped content
         run: python scripts/check_secrets.py
 
@@ -42,8 +42,8 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - name: Install
@@ -85,8 +85,8 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - name: Install with the ML extra
@@ -102,8 +102,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -129,7 +129,7 @@ jobs:
       METRICS_SCRAPE_TOKEN: ci-placeholder-metrics-token
       CORS_ORIGINS: https://ci.example.invalid
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate compose files
         working-directory: infra
         run: |
@@ -192,8 +192,8 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql+psycopg://brightloop:brightloop@localhost:5432/brightloop_e2e
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - name: Install backend
@@ -205,7 +205,7 @@ jobs:
       - name: Seed a small deterministic dataset (~3k rows)
         working-directory: backend
         run: uv run python -m app.scripts.seed --rows 3000 --yes
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -224,7 +224,7 @@ jobs:
       # a reporting product.
       - name: Upload Playwright artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-artifacts
           path: |
