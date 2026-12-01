@@ -2,8 +2,8 @@
 
 Export: the data subject's personal data as one structured JSON document
 (profile, subscriptions, invoices with line items, payments, refunds,
-dunning attempts). Self-service for the authenticated user; admins can
-export any user's data for a handled request.
+dunning attempts, metered usage). Self-service for the authenticated user;
+admins can export any user's data for a handled request.
 
 Erasure: honest **anonymization, not deletion**. Financial records
 (invoices, payments, refunds) must be retained for tax/accounting
@@ -36,6 +36,7 @@ from app.models.dunning import DunningAttempt
 from app.models.invoices import Invoice, InvoiceLineItem
 from app.models.payments import Payment, Refund
 from app.models.subscriptions import Subscription
+from app.models.usage import UsageEvent
 from app.models.user import PasswordResetToken, User, UserRole
 from app.models.webhooks import WebhookDelivery, WebhookEndpoint, WebhookEvent
 from app.services.consents import consent_history
@@ -115,6 +116,11 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
         .where(DunningAttempt.customer_id == user.id)
         .order_by(DunningAttempt.created_at)
     ).all()
+    usage = session.scalars(
+        select(UsageEvent)
+        .where(UsageEvent.customer_id == user.id)
+        .order_by(UsageEvent.occurred_at)
+    ).all()
     return {
         "subject": _serialize_user(user),
         "generated_at_note": "Amounts are integer minor units of the stated ISO currency.",
@@ -168,6 +174,19 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
                 "created_at": a.created_at.isoformat() if a.created_at else None,
             }
             for a in attempts
+        ],
+        # Metered usage (Phase 63) is the subject's data too: the raw
+        # measurements behind any future usage-based charge.
+        "usage": [
+            {
+                "subscription_id": str(u.subscription_id),
+                "metric_key": u.metric_key,
+                "quantity": u.quantity,
+                "occurred_at": u.occurred_at.isoformat(),
+                "recorded_at": u.recorded_at.isoformat() if u.recorded_at else None,
+                "source": u.source,
+            }
+            for u in usage
         ],
         # Consent history is personal data too (Phase 36): the subject's
         # grant/withdraw events, in the same append-only form the ledger
@@ -233,6 +252,10 @@ def erase_customer(
     session.execute(
         delete(WebhookEndpoint).where(WebhookEndpoint.customer_id == user.id)
     )
+    # Metered usage survives erasure for the same reason invoices do: once
+    # usage-based billing ships, those rows are the evidence behind a charge.
+    # They carry no identity beyond the subscription/customer link, which now
+    # points at the anonymized account.
     # The original email never appears in logs: only its domain is kept.
     previous_email_domain = user.email.rsplit("@", 1)[-1]
     user.email = anonymized_email(user)
