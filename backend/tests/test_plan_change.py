@@ -16,8 +16,10 @@ from fastapi.testclient import TestClient
 
 from app.core.db import get_session_factory
 from app.core.money import round_half_up
+from app.core.periods import add_interval
+from app.core.proration import prorate_minor
 from app.core.security import hash_password
-from app.models.catalog import Price
+from app.models.catalog import IntervalUnit, Price
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.billing_engine import run_billing_cycle
@@ -171,14 +173,28 @@ def test_upgrade_preview_is_read_only_and_commit_invoices_the_difference(
     p = preview.json()
 
     assert p["effective"] == "immediate"
-    # A third of the month remains; old value Rs 999 -> ~33,300 minor units.
+    # A third of the 30-day period remains; old value Rs 999 -> ~33,300 minor units.
     assert 32_000 < p["old_remaining_value_minor"] < 34_500
-    assert 98_000 < p["new_remaining_value_minor"] < 101_000
+    # The new plan is prorated against its OWN calendar month (28-31 days,
+    # Phase 48), so the expectation must be derived, not hardcoded: a
+    # hardcoded 30-day month fails every 31-day month (e.g. December).
+    new_subtotal = p["new_unit_amount_minor"] * p["new_quantity"]
+    period_end = datetime.fromisoformat(p["period_end"])
+    proration_now = period_end - timedelta(seconds=p["remaining_seconds"])
+    new_period_seconds = int(
+        (add_interval(proration_now, IntervalUnit.month, 1) - proration_now).total_seconds()
+    )
+    expected_new_remaining = prorate_minor(
+        new_subtotal,
+        remaining_seconds=p["remaining_seconds"],
+        period_seconds=new_period_seconds,
+    )
+    assert p["new_remaining_value_minor"] == expected_new_remaining
     assert (
         p["charge_today"]["subtotal_minor"]
         == p["new_remaining_value_minor"] - p["old_remaining_value_minor"]
     )
-    assert 64_000 < p["charge_today"]["subtotal_minor"] < 69_000
+    assert p["charge_today"]["subtotal_minor"] > 0
     net = p["charge_today"]["subtotal_minor"]
     assert p["charge_today"]["tax_minor"] == round_half_up(net, 1800)
     assert p["charge_today"]["total_minor"] == net + p["charge_today"]["tax_minor"]
