@@ -51,7 +51,7 @@ path.
   and CI need no model and no API key; an OpenAI-compatible endpoint is
   optional and falls back to the deterministic path on any failure. What
   is *not* present: churn prediction, dynamic or optimised pricing,
-  usage-based metering, ML retry timing, and payment-fraud scoring.
+  usage-based pricing, ML retry timing, and payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
