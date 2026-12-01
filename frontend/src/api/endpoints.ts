@@ -2,13 +2,16 @@
 
 import { api } from "./client";
 import type {
+  AnomalyReport,
   AuditLogPage,
   AvailablePlan,
   BankStatement,
   CheckoutResponse,
+  CopilotAnswer,
   CustomerOverview,
   Discount,
   ErasureResult,
+  ForecastReport,
   Invoice,
   Payment,
   Plan,
@@ -155,4 +158,13 @@ export const auditApi = {
     }
     return api.getWithQuery<AuditLogPage>("/admin/audit-logs", query);
   },
+};
+
+/** Billing Intelligence (Phase 62): staff/admin reads and the read-only
+ * copilot. The copilot endpoint answers from committed figures only. */
+export const intelligenceApi = {
+  anomalies: () => api.get<AnomalyReport>("/admin/anomalies"),
+  forecast: () => api.get<ForecastReport>("/admin/forecast"),
+  ask: (question: string) =>
+    api.post<CopilotAnswer>("/admin/copilot/ask", { question }),
 };

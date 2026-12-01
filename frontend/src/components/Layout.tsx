@@ -28,6 +28,7 @@ export function Layout() {
           { to: "/admin/invoices", label: "Invoices" },
           { to: "/admin/discounts", label: "Discounts" },
           { to: "/admin/reconciliation", label: "Reconciliation" },
+          { to: "/admin/intelligence", label: "Intelligence" },
         ]
       : []),
     // Users page is admin-only end to end (Phase 32): the backend refuses

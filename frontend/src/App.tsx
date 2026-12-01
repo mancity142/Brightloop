@@ -12,6 +12,7 @@ import { AdminCustomer360 } from "./pages/admin/AdminCustomer360";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
 import { AdminInvoices } from "./pages/admin/AdminInvoices";
+import { AdminIntelligence } from "./pages/admin/AdminIntelligence";
 import { AdminQuotes } from "./pages/admin/AdminQuotes";
 import { AdminReconciliation } from "./pages/admin/AdminReconciliation";
 import { AdminSubscriptions } from "./pages/admin/AdminSubscriptions";
@@ -126,6 +127,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin"]}>
               <AdminAudit />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/intelligence"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminIntelligence />
             </RequireRole>
           }
         />

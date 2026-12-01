@@ -317,3 +317,62 @@ export interface ApiErrorBody {
     request_id: string | null;
   };
 }
+
+/* --- Billing Intelligence (Phase 62) ---------------------------------- */
+
+export interface Amount {
+  currency: string;
+  amount_minor: number;
+}
+
+export interface AnomalyFlag {
+  kind: string;
+  severity: string;
+  subject: string;
+  observed: number;
+  expected: number;
+  detail: string;
+}
+
+export interface AnomalyReport {
+  as_of: string;
+  lookback_days: number;
+  flags: AnomalyFlag[];
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface ForecastHorizon {
+  days: number;
+  projected_mrr_by_currency: Amount[];
+  scheduled_drops_by_currency: Amount[];
+  expected_recovery_by_currency: Amount[];
+}
+
+export interface ForecastBasis {
+  billable_subscriptions: number;
+  scheduled_cancellations: number;
+  past_due_invoices: number;
+  recovery_window_days: number;
+  method: string;
+}
+
+export interface ForecastReport {
+  as_of: string;
+  horizons: ForecastHorizon[];
+  current_mrr_by_currency: Amount[];
+  dunning_recovery_rates: Record<string, number>;
+  basis: ForecastBasis;
+}
+
+export interface CopilotToolCall {
+  tool: string;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown>;
+}
+
+export interface CopilotAnswer {
+  answer: string;
+  provider: string;
+  tool_calls: CopilotToolCall[];
+}
