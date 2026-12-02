@@ -61,7 +61,12 @@ def test_staff_reads_forecast_report(client: TestClient) -> None:
         "scheduled_cancellations",
         "past_due_invoices",
         "method",
+        "plan_change_history",
     }
+    assert body["plan_change_activity"]["changes_in_window"] == 0
+    assert body["plan_change_activity"]["run_rate"]["available"] is False
+    for horizon in body["horizons"]:
+        assert horizon["run_rate_scenario_by_currency"] is None
 
 
 def test_copilot_answers_with_read_only_tools(client: TestClient) -> None:
