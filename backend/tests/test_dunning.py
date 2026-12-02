@@ -7,6 +7,7 @@ plus recovery (payment mid-ladder), idempotent re-runs, and the admin API.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
+from app.models.payments import Payment, PaymentStatus
+from app.services.declines import classify_decline
 from app.services.dunning import DUNNING_LOCK_KEY, parse_schedule, run_dunning_ladder
 
 ADMIN = "admin@example.com"
@@ -131,6 +134,33 @@ def _attempts(client: TestClient, invoice_id: str) -> list[dict]:
 
 def _subscription_status(client: TestClient, sub_id: str) -> str:
     return client.get(f"/api/v1/subscriptions/{sub_id}").json()["status"]
+
+
+def _add_decline(
+    sub: dict, invoice: dict, code: str, *, message: str | None = None
+) -> None:
+    """Record a failed gateway attempt with a reason, before the ladder runs."""
+    factory = get_session_factory()
+    session = factory()
+    try:
+        session.add(
+            Payment(
+                invoice_id=uuid.UUID(invoice["id"]),
+                customer_id=uuid.UUID(sub["customer_id"]),
+                gateway="mock",
+                gateway_payment_id=f"decline-{uuid.uuid4()}",
+                amount_minor=int(invoice["total_minor"]),
+                currency=str(invoice["currency"]),
+                status=PaymentStatus.failed,
+                decline_code=code,
+                decline_class=classify_decline(code, message),
+                decline_message=message,
+                created_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -367,3 +397,81 @@ def test_dunning_email_formats_minor_units_without_floats(
         if "Payment reminder" in message["subject"]
     )
     assert "499.00 USD" in reminder["body"]
+
+
+# --------------------------------------------------------------------------- #
+# Decline-aware notices (Phase 65)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("code", "guidance"),
+    [
+        ("insufficient_funds", "temporary reason"),
+        ("card_declined", "update your payment method"),
+        ("stolen_card", "contact support"),
+    ],
+)
+def test_reminder_carries_guidance_for_the_decline_class(
+    client: TestClient, email_sender, code: str, guidance: str
+) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(1))
+    _add_decline(sub, invoice, code)
+
+    _run_ladder(email_sender)
+    reminder = next(
+        message
+        for message in email_sender.sent
+        if "Payment reminder" in message["subject"]
+    )
+    assert guidance in reminder["body"]
+    # The ladder cadence is unchanged: only the copy is class-aware.
+    assert len(_attempts(client, invoice["id"])) == 1
+
+
+def test_final_notice_carries_guidance_but_suspension_does_not(
+    client: TestClient, email_sender
+) -> None:
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(10))
+    _add_decline(sub, invoice, "card_declined")
+
+    _run_ladder(email_sender)
+    final = next(
+        message
+        for message in email_sender.sent
+        if "Final notice" in message["subject"]
+    )
+    assert "update your payment method" in final["body"]
+
+    # Suspension is about access ending, not a retry: promising a resumption
+    # here would contradict the state machine (Phase 49 consistency review).
+    suspension = next(
+        message
+        for message in email_sender.sent
+        if "suspended" in message["subject"]
+    )
+    assert "update your payment method" not in suspension["body"]
+    assert "does not restart" in suspension["body"]
+
+
+def test_decline_notice_counter_is_exposed(
+    client: TestClient, email_sender
+) -> None:
+    from app.core.metrics import render_domain_counters, reset_metrics
+
+    reset_metrics()
+    sub = _create_subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _set_due_date(invoice["id"], _overdue(1))
+    _add_decline(sub, invoice, "insufficient_funds")
+
+    _run_ladder(email_sender)
+    text = render_domain_counters()
+    assert (
+        'bl_dunning_decline_notices_total{decline_class="soft",'
+        'kind="reminder"} 1'
+    ) in text

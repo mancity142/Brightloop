@@ -25,6 +25,7 @@ See DECISIONS-039 (ladder) and DECISIONS-054 (outbox).
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from itertools import pairwise
 from typing import Any
@@ -39,9 +40,11 @@ from app.core.metrics import increment_counter
 from app.core.state_machine import assert_subscription_transition
 from app.models.dunning import DunningAttempt, DunningKind
 from app.models.invoices import Invoice, InvoiceStatus
+from app.models.payments import Payment
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
 from app.services.billing_engine import emit_subscription_status
+from app.services.declines import RetryPolicy, policy_for
 from app.services.invoice_pdf import format_minor
 from app.services.outbox import enqueue_email
 
@@ -89,24 +92,38 @@ def _kind_for_step(index: int, total: int) -> DunningKind:
     return kind if kind is not None else DunningKind.reminder
 
 
-def _email_body(*, kind: DunningKind, invoice: Invoice, days_overdue: int) -> str:
+def _email_body(
+    *,
+    kind: DunningKind,
+    invoice: Invoice,
+    days_overdue: int,
+    policy: RetryPolicy | None = None,
+) -> str:
     # Integer minor units, formatted without ever using a float.
     amount = format_minor(invoice.total_minor, invoice.currency)
     common = (
         f"Invoice {invoice.number} for {amount} has been unpaid for "
         f"{days_overdue} day(s) past its due date."
     )
+    # A suspension notice is about access ending; mixing in "retry your card"
+    # would promise a resumption the state machine does not perform. Earlier
+    # steps carry the class-specific next action instead.
+    guidance = (
+        f"\n\n{policy.customer_guidance}"
+        if policy is not None and kind != DunningKind.suspend
+        else ""
+    )
     if kind == DunningKind.reminder:
         return (
             f"Hello,\n\n{common}\n\nThis is a payment reminder. If you have "
             "already paid, please ignore this email; your access continues "
-            "unchanged.\n\n- Brightloop Billing\n"
+            f"unchanged.{guidance}\n\n- Brightloop Billing\n"
         )
     if kind == DunningKind.final_notice:
         return (
             f"Hello,\n\n{common}\n\nThis is a final notice: without payment, "
-            "the subscription will be suspended and access will end.\n\n"
-            "- Brightloop Billing\n"
+            f"the subscription will be suspended and access will end.{guidance}"
+            "\n\n- Brightloop Billing\n"
         )
     return (
         f"Hello,\n\n{common}\n\nThe subscription has now been suspended and "
@@ -121,6 +138,35 @@ _SUBJECTS = {
     DunningKind.final_notice: "Final notice before suspension",
     DunningKind.suspend: "Subscription suspended - action needed",
 }
+
+
+def _latest_decline_policies(
+    session: Any, invoice_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, RetryPolicy]:
+    """One query for the newest decline reason per invoice.
+
+    Set-based on purpose: the ladder may hold thousands of invoices and a
+    per-invoice lookup would add a query each. Only payments that recorded a
+    reason qualify; an expired link is not a card decline.
+    """
+    if not invoice_ids:
+        return {}
+    rows = session.scalars(
+        select(Payment)
+        .where(
+            Payment.invoice_id.in_(invoice_ids),
+            Payment.decline_code.is_not(None),
+        )
+        .order_by(Payment.invoice_id, Payment.created_at.desc())
+    ).all()
+    policies: dict[uuid.UUID, RetryPolicy] = {}
+    for payment in rows:
+        if payment.invoice_id in policies:
+            continue
+        policy = policy_for(payment.decline_code, payment.decline_message)
+        if policy is not None:
+            policies[payment.invoice_id] = policy
+    return policies
 
 
 def run_dunning_ladder(
@@ -160,6 +206,9 @@ def run_dunning_ladder(
         .with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)
     ).all()
+    decline_policies = _latest_decline_policies(
+        session, [invoice.id for invoice in invoices]
+    )
     for invoice in invoices:
         if invoice.due_date is None:
             continue
@@ -197,6 +246,7 @@ def run_dunning_ladder(
             email_queued = False
             customer = session.get(User, invoice.customer_id)
             customer_email = customer.email if customer is not None else None
+            policy = decline_policies.get(invoice.id)
             if customer_email:
                 # Same transaction as the attempt row: the email exists iff
                 # the recorded step does. Delivery/retries are the outbox's
@@ -206,11 +256,22 @@ def run_dunning_ladder(
                     to=str(customer_email),
                     subject=f"{_SUBJECTS[kind]}: invoice {invoice.number}",
                     body=_email_body(
-                        kind=kind, invoice=invoice, days_overdue=days_overdue
+                        kind=kind,
+                        invoice=invoice,
+                        days_overdue=days_overdue,
+                        policy=policy,
                     ),
                 )
                 email_queued = True
                 stats["emails_queued"] += 1
+                if policy is not None and kind != DunningKind.suspend:
+                    increment_counter(
+                        "bl_dunning_decline_notices_total",
+                        doc="Dunning notices that carried decline-specific "
+                        "guidance, by decline class and step.",
+                        decline_class=policy.decline_class.value,
+                        kind=kind.value,
+                    )
 
             increment_counter(
                 "bl_dunning_total",
