@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { intelligenceApi } from "../../api/endpoints";
 import type {
   AnomalyReport,
+  ChurnRiskReport,
   CopilotAnswer,
   ForecastReport,
 } from "../../api/types";
@@ -20,6 +21,7 @@ import { amountsText, describeError, formatRate } from "../../lib/intelligence";
 export function AdminIntelligence() {
   const [anomalies, setAnomalies] = useState<AnomalyReport | null>(null);
   const [forecast, setForecast] = useState<ForecastReport | null>(null);
+  const [churn, setChurn] = useState<ChurnRiskReport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [question, setQuestion] = useState("");
@@ -29,11 +31,16 @@ export function AdminIntelligence() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([intelligenceApi.anomalies(), intelligenceApi.forecast()])
-      .then(([anomalyReport, forecastReport]) => {
+    Promise.all([
+      intelligenceApi.anomalies(),
+      intelligenceApi.forecast(),
+      intelligenceApi.churnRisk(),
+    ])
+      .then(([anomalyReport, forecastReport, churnReport]) => {
         if (cancelled) return;
         setAnomalies(anomalyReport);
         setForecast(forecastReport);
+        setChurn(churnReport);
       })
       .catch((error: unknown) => {
         if (!cancelled) setLoadError(describeError(error));
@@ -60,7 +67,9 @@ export function AdminIntelligence() {
   }
 
   if (loadError !== null) return <ErrorNote message={loadError} />;
-  if (anomalies === null || forecast === null) return <Skeleton rows={5} />;
+  if (anomalies === null || forecast === null || churn === null) {
+    return <Skeleton rows={5} />;
+  }
 
   const recoveryEntries = Object.entries(forecast.dunning_recovery_rates);
 
@@ -128,6 +137,40 @@ export function AdminIntelligence() {
               .map(([step, rate]) => `step ${step} ${formatRate(rate)}`)
               .join(" · ")}
           </p>
+        )}
+      </Section>
+
+      <Section title="Churn risk">
+        <p className="muted">
+          {churn.scored_customers} customer(s) scored ·{" "}
+          {churn.counts.critical ?? 0} critical · {churn.counts.at_risk ?? 0} at
+          risk · as of {formatDate(churn.as_of)}.
+        </p>
+        {churn.risks.length === 0 ? (
+          <EmptyState
+            title="No customers at risk"
+            hint="A scheduled cancellation, overdue bill, failed payment or usage drop will appear here."
+          />
+        ) : (
+          <ul className="flag-list">
+            {churn.risks.map((risk) => (
+              <li key={risk.customer_id}>
+                <div>
+                  <StatusBadge value={risk.tier} />{" "}
+                  <strong>{risk.customer_email}</strong>{" "}
+                  <span className="muted">score {risk.score}</span>
+                </div>
+                <div>{risk.action}</div>
+                <div className="muted">
+                  {risk.factors.length === 0
+                    ? "No signals"
+                    : risk.factors
+                        .map((factor) => `${factor.label} +${factor.points}`)
+                        .join(" · ")}
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </Section>
 

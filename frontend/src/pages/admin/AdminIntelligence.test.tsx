@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type {
   AnomalyReport,
+  ChurnRiskReport,
   CopilotAnswer,
   ForecastReport,
 } from "../../api/types";
@@ -58,12 +59,36 @@ const ANSWER: CopilotAnswer = {
   tool_calls: [{ tool: "forecast", arguments: {}, result: {} }],
 };
 
+const CHURN: ChurnRiskReport = {
+  as_of: "2026-12-01T00:00:00+00:00",
+  scored_customers: 1,
+  counts: { low: 0, watch: 0, at_risk: 1, critical: 0 },
+  risks: [
+    {
+      customer_id: "cust-1",
+      customer_email: "customer@example.com",
+      score: 55,
+      tier: "at_risk",
+      factors: [
+        {
+          code: "scheduled_cancellation",
+          label: "Scheduled cancellation",
+          points: 55,
+          detail: "1 live subscription scheduled to cancel at period end.",
+        },
+      ],
+      action: "Confirm the cancellation date and ask for the reason.",
+    },
+  ],
+};
+
 function stubApi() {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/admin/anomalies")) return jsonResponse(ANOMALIES);
       if (url.endsWith("/admin/forecast")) return jsonResponse(FORECAST);
+      if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
       if (url.endsWith("/admin/copilot/ask")) return jsonResponse(ANSWER);
       throw new Error(`Unexpected request: ${url}`);
     },
@@ -89,6 +114,18 @@ describe("AdminIntelligence", () => {
     expect(screen.getByText("30-day MRR")).toBeTruthy();
     expect(screen.getByText("60-day MRR")).toBeTruthy();
     expect(screen.getByText("90-day MRR")).toBeTruthy();
+  });
+
+  it("shows churn risk with its score, reason and suggested action", async () => {
+    stubApi();
+    render(<AdminIntelligence />);
+
+    expect(await screen.findByText("customer@example.com")).toBeTruthy();
+    expect(screen.getByText("score 55")).toBeTruthy();
+    expect(screen.getByText("Scheduled cancellation +55")).toBeTruthy();
+    expect(
+      screen.getByText("Confirm the cancellation date and ask for the reason."),
+    ).toBeTruthy();
   });
 
   it("asks the copilot and shows the read-only answer", async () => {
@@ -119,6 +156,7 @@ describe("AdminIntelligence", () => {
         if (url.endsWith("/admin/anomalies")) {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
         }
+        if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
         return jsonResponse(FORECAST);
       }),
     );

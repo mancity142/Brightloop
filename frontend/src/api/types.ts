@@ -365,6 +365,29 @@ export interface ForecastReport {
   basis: ForecastBasis;
 }
 
+export interface ChurnRiskFactor {
+  code: string;
+  label: string;
+  points: number;
+  detail: string;
+}
+
+export interface ChurnRisk {
+  customer_id: string;
+  customer_email: string;
+  score: number;
+  tier: "low" | "watch" | "at_risk" | "critical";
+  factors: ChurnRiskFactor[];
+  action: string;
+}
+
+export interface ChurnRiskReport {
+  as_of: string;
+  scored_customers: number;
+  counts: Record<string, number>;
+  risks: ChurnRisk[];
+}
+
 export interface CopilotToolCall {
   tool: string;
   arguments: Record<string, unknown>;
