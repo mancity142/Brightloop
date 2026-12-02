@@ -92,6 +92,39 @@ class ForecastReportOut(BaseModel):
     basis: ForecastBasisOut
 
 
+class BacktestStepOut(BaseModel):
+    step: str
+    train_attempts: int
+    train_rate: float
+    test_attempts: int
+    test_recovered: int
+    test_rate: float
+    absolute_error: float
+
+
+class ForecastBacktestOut(BaseModel):
+    as_of: datetime
+    train_days: int
+    test_days: int
+    recovery_window_days: int
+    train_window_start: datetime
+    train_window_end: datetime
+    test_window_start: datetime
+    test_window_end: datetime
+    train_attempts: int
+    test_attempts: int
+    insufficient_data: bool
+    reasons: list[str]
+    overall_train_rate: float | None
+    brier_score: float | None
+    baseline_brier_score: float | None
+    brier_improvement: float | None
+    predicted_recoveries: float | None
+    actual_recoveries: int | None
+    steps: list[BacktestStepOut]
+    note: str
+
+
 class CopilotQuestionIn(BaseModel):
     question: str = Field(min_length=1, max_length=1_000)
 
