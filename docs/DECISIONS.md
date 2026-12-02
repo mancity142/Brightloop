@@ -2763,3 +2763,89 @@ set - rejected: four signals already produce an actionable, explainable list,
 and the snapshots make the next iteration possible.
 
 ---
+
+## DECISIONS-074 - Decline classes drive advice and measurement, not automatic retries (Phase 65)
+
+**Context**: Until Phase 65 a failed gateway charge was only
+`payments.status = 'failed'`. The gateway's reason was discarded at the
+webhook boundary, so dunning sent the same four-step ladder regardless of
+whether the card had insufficient funds or had been reported stolen, and the
+platform could not say whether any recovery happened. Smart dunning was the
+weakest of the six target use cases.
+
+**Decision**:
+
+1. **Store the reason and a stable class.** Payments keep
+   `decline_code` (raw, bounded), `decline_message` (bounded) and
+   `decline_class` (`soft | hard | no_retry`). The class is captured at
+   decline time and stored, so changing the classification table never
+   rewrites history. A later success keeps the decline fields.
+2. **Classify conservatively.** Known gateway codes map through a versioned
+   code table; generic Razorpay envelopes additionally inspect the
+   description text. Any present but unrecognised reason is **hard**, never
+   soft. Any missing reason is **no class**: an expired Payment Link is a
+   failed status, not a card decline.
+3. **Policy is advice, not action.** `soft` recommends a retry in 2 days and a
+   different method if it fails again; `hard` asks for a new payment method
+   before any retry; `no_retry` says stop and contact support. The platform
+   stores no card credentials and never charges off-session, so no retry is
+   executed automatically.
+4. **Copy is class-aware; cadence is not.** Reminder and final-notice emails
+   carry the guidance for the newest decline on the invoice. The suspension
+   notice is excluded - it is about access ending and must not promise a
+   retry. `DUNNING_SCHEDULE_DAYS` and the state transitions are unchanged.
+5. **Recovery is measured, event-level, and labelled observational.** A
+   decline is recovered when the same invoice has a succeeded payment inside
+   the recovery window. Failures with no reason are reported as `unknown`, not
+   dropped. The dunning split (after a notice vs not) is reported as a signal
+   with an explicit non-causal note; there is no control group.
+6. **Human-in-the-loop only.** The report and the copilot tool are read-only;
+   neither can retry, refund, suspend or change a payment method.
+
+**Why**: A retry is a money decision. Retrying a stolen card, or guessing
+"retry" on an unknown decline, repeats a charge the issuer already refused;
+asking for a new method only costs the customer one extra step. Keeping the
+raw code next to the class means a later, better table can be evaluated
+against what actually happened. Measuring recovery per class is the only way
+to know whether the advice works, and stating that the comparison is
+observational prevents a plausible-looking number from being sold as lift. No
+automatic retries ship because the platform has nowhere safe to keep card
+credentials; pretending otherwise would be the dishonest version of this
+feature.
+
+**Rules**:
+- Never retry a `no_retry` instrument; never retry any instrument
+  automatically.
+- Unknown but present reasons classify as `hard`; missing reasons classify as
+  nothing.
+- Stored decline evidence is append-only history: duplicate notifications may
+  fill a missing code but must not overwrite an existing reason.
+- Do not change the dunning cadence or state machine from a decline class.
+- Recovery is event-level and observational; never present the dunning split
+  as causal lift.
+- Prometheus labels use known codes plus `other`; never label by raw gateway
+  strings.
+
+**Verification (2026-12-02, measured)**: 527 backend tests pass with 94.24%
+coverage against the 92% gate; `ruff` and `mypy` clean (124 source files);
+frontend `tsc -b` clean and vitest 31/31. Migration `0022_payment_declines`
+applies, reverts and re-applies cleanly on a scratch Postgres 16 database.
+Tests cover every code family, generic-code message resolution, the
+conservative default, duplicate-failure history, success after a decline,
+in-place and separate-payment recovery, the recovery window, legacy unknown
+failures, class-aware notice copy and the gauges/counters.
+
+**Alternatives**: (a) retry soft declines automatically off-session -
+rejected: the platform stores no card credentials, and a real retry needs
+gateway subscriptions or a vault; (b) treat every failure the same and keep
+the fixed ladder - rejected: the customer is told nothing useful and recovery
+cannot be measured; (c) default unknown codes to soft so more money is
+retried - rejected: a wrong retry repeats a refused charge, which is worse
+than asking once for a new method; (d) store only the class and drop the raw
+code - rejected: history would be rewritten by every table change and the raw
+reason is the audit evidence; (e) accelerate suspension for hard declines -
+rejected: that is a money/state decision disguised as a copy tweak; (f) ship a
+learned retry-timing model - rejected: there is no outcome history yet and
+DECISIONS-071 forbids serving an unvalidated model.
+
+---

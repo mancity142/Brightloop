@@ -58,9 +58,13 @@ path.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
-  UI. Usage events now exist (Phase 63), but product-engagement signals,
-  gateway decline codes and chargeback history are still not captured; the
-  churn rule reads billing state and usage, not feature adoption.
+  UI. Usage events now exist (Phase 63) and gateway decline reasons are
+  captured with a stable `soft | hard | no_retry` class (Phase 65), which
+  drives dunning notice guidance and a recovery report; chargeback history
+  and product-engagement signals are still not captured, so the churn rule
+  reads billing state and usage, not feature adoption. The Phase 65 policy is
+  advisory and recovery is measured observationally; it does not retry
+  charges automatically.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
@@ -124,8 +128,10 @@ path.
   Failed gateway charges are not re-attempted automatically (no stored
   payment methods to charge); the ladder notifies the customer
   (`DUNNING_SCHEDULE_DAYS=0,3,7,10`) and expires the subscription on the
-  final step. Real automated card retries need gateway-side subscription
-  features.
+  final step. Phase 65 records the gateway decline reason and class, makes
+  the reminder/final copy class-aware, and reports recovery per class, but
+  the cadence is unchanged and nothing is retried. Real automated card
+  retries need gateway-side subscription features or a card vault.
 - **The billing worker is a single APScheduler process** with no leader
   election. The cycle itself is now guarded by
   `pg_try_advisory_xact_lock` (Phase 56): a second worker or an
@@ -250,6 +256,15 @@ path.
   score never changes a plan, sends an offer or applies a discount; it is
   advice to a human. Erasure deletes snapshots (profiling data, no
   retention duty) while the subject export includes them.
+- **Retry policy is advisory and recovery is observational (Phase 65).**
+  Decline codes and a soft/hard/no_retry class are stored, and reminder/final
+  notices carry class-specific guidance, but the platform never retries a
+  charge: it stores no card credentials. The recovery report is event-level;
+  two declines on one invoice can both be followed by a single success, and
+  the dunning split has no control group, so it is a signal, never lift. The
+  code-to-class table is hand-set and versioned, unknown reasons default to
+  `hard`, and there is no chargeback or fraud linkage and no learned
+  retry-timing model (DECISIONS-071, DECISIONS-074).
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
@@ -339,3 +354,15 @@ path.
 - Migrations `0020_usage_events` and `0021_churn_risk` apply and revert
   cleanly on a scratch Postgres 16 database.
 - Phase 64 added 43 tests (churn service, API, metrics, copilot, GDPR).
+
+### Phase 65 update (measured, 2026-12-02)
+
+- Backend: **527 tests passed**, `ruff` clean, `mypy` clean (124 source
+  files), coverage **94.24%** against the 92% gate (measured locally).
+- Frontend: **31 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- Migration `0022_payment_declines` applies, reverts to `0021_churn_risk` and
+  re-applies cleanly on a scratch Postgres 16 database.
+- Phase 65 added decline classification/policy, webhook reason persistence,
+  recovery reporting, class-aware dunning copy and copilot/UI exposure; the
+  suite grew from 475 to 527 tests.
