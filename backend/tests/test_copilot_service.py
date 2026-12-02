@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
+from app.models.payments import DeclineClass, Payment, PaymentStatus
 from app.models.subscriptions import Subscription
 from app.services.copilot_service import (
     CopilotService,
@@ -102,6 +103,74 @@ def test_churn_question_can_name_one_customer(client: TestClient) -> None:
     assert call["tool"] == "churn_risk"
     assert call["arguments"] == {"customer_id": sub["customer_id"]}
     assert "score 55" in answer["answer"]
+
+
+def _add_recovered_decline(sub: dict) -> None:
+    session = get_session_factory()()
+    try:
+        invoice_id = session.scalars(
+            select(Invoice.id).where(
+                Invoice.subscription_id == uuid.UUID(sub["id"])
+            )
+        ).first()
+        assert invoice_id is not None
+        failed_at = datetime.now(UTC) - timedelta(days=4)
+        session.add(
+            Payment(
+                invoice_id=invoice_id,
+                customer_id=uuid.UUID(sub["customer_id"]),
+                gateway="mock",
+                gateway_payment_id="copilot-decline",
+                amount_minor=1000,
+                currency="USD",
+                status=PaymentStatus.failed,
+                decline_code="insufficient_funds",
+                decline_class=DeclineClass.soft,
+                created_at=failed_at,
+            )
+        )
+        session.add(
+            Payment(
+                invoice_id=invoice_id,
+                customer_id=uuid.UUID(sub["customer_id"]),
+                gateway="mock",
+                gateway_payment_id="copilot-success",
+                amount_minor=1000,
+                currency="USD",
+                status=PaymentStatus.succeeded,
+                created_at=failed_at + timedelta(days=1),
+                succeeded_at=failed_at + timedelta(days=1),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_decline_question_routes_to_recovery(client: TestClient) -> None:
+    sub = _create_subscription(client)
+    _add_recovered_decline(sub)
+
+    answer = CopilotService(provider=DeterministicProvider()).ask(
+        "How are declined payments recovering?"
+    )
+    assert [call["tool"] for call in answer["tool_calls"]] == [
+        "decline_recovery"
+    ]
+    assert "1 of 1" in answer["answer"]
+    assert "100%" in answer["answer"]
+    assert "not causal" in answer["answer"]
+
+
+def test_dunning_question_routes_to_recovery(client: TestClient) -> None:
+    _create_subscription(client)
+    answer = CopilotService(provider=DeterministicProvider()).ask(
+        "How is dunning working?"
+    )
+    assert [call["tool"] for call in answer["tool_calls"]] == [
+        "decline_recovery"
+    ]
+    assert "No payment declines" in answer["answer"]
 
 
 def test_unknown_question_uses_the_default_read_only_tools(client: TestClient) -> None:

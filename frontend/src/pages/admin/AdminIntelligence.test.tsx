@@ -6,6 +6,7 @@ import type {
   AnomalyReport,
   ChurnRiskReport,
   CopilotAnswer,
+  DeclineRecoveryReport,
   ForecastReport,
 } from "../../api/types";
 import { AdminIntelligence } from "./AdminIntelligence";
@@ -82,6 +83,66 @@ const CHURN: ChurnRiskReport = {
   ],
 };
 
+const EMPTY_STATS = {
+  declines: 0,
+  recovered: 0,
+  recovery_rate: 0,
+  median_days_to_recovery: null,
+};
+
+const RECOVERY: DeclineRecoveryReport = {
+  as_of: "2026-12-01T00:00:00+00:00",
+  window_days: 30,
+  recovery_window_days: 30,
+  policy_version: "2026-12-dunning-1",
+  totals: {
+    declines: 1,
+    recovered: 1,
+    recovery_rate: 1,
+    median_days_to_recovery: 2,
+  },
+  by_class: [
+    {
+      decline_class: "soft",
+      label: "Temporary decline",
+      retryable: true,
+      next_retry_days: 2,
+      recommended_action:
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      declines: 1,
+      recovered: 1,
+      recovery_rate: 1,
+      median_days_to_recovery: 2,
+    },
+  ],
+  by_code: [
+    {
+      code: "insufficient_funds",
+      decline_class: "soft",
+      declines: 1,
+      recovered: 1,
+      recovery_rate: 1,
+      median_days_to_recovery: 2,
+    },
+  ],
+  dunning_observed: {
+    after_attempt: { ...EMPTY_STATS, declines: 1, recovered: 1, recovery_rate: 1 },
+    no_attempt: EMPTY_STATS,
+  },
+  policies: [
+    {
+      decline_class: "soft",
+      label: "Temporary decline",
+      retryable: true,
+      next_retry_days: 2,
+      recommended_action:
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      customer_guidance: "Your last payment was declined for a temporary reason.",
+    },
+  ],
+  note: "Event-level and observational; not causal.",
+};
+
 function stubApi() {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -89,6 +150,9 @@ function stubApi() {
       if (url.endsWith("/admin/anomalies")) return jsonResponse(ANOMALIES);
       if (url.endsWith("/admin/forecast")) return jsonResponse(FORECAST);
       if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
+      if (url.endsWith("/admin/payments/decline-recovery")) {
+        return jsonResponse(RECOVERY);
+      }
       if (url.endsWith("/admin/copilot/ask")) return jsonResponse(ANSWER);
       throw new Error(`Unexpected request: ${url}`);
     },
@@ -128,6 +192,20 @@ describe("AdminIntelligence", () => {
     ).toBeTruthy();
   });
 
+  it("shows decline recovery with the class policy and observed split", async () => {
+    stubApi();
+    render(<AdminIntelligence />);
+
+    expect(await screen.findByText("Temporary decline")).toBeTruthy();
+    expect(screen.getByText(/1\/1 recovered ·/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/not causal/)).toBeTruthy();
+  });
+
   it("asks the copilot and shows the read-only answer", async () => {
     const fetchMock = stubApi();
     render(<AdminIntelligence />);
@@ -157,6 +235,13 @@ describe("AdminIntelligence", () => {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
         }
         if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
+        if (url.endsWith("/admin/payments/decline-recovery")) {
+          return jsonResponse({
+            ...RECOVERY,
+            totals: { ...EMPTY_STATS },
+            by_class: [],
+          });
+        }
         return jsonResponse(FORECAST);
       }),
     );

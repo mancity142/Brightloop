@@ -5,6 +5,7 @@ import type {
   AnomalyReport,
   ChurnRiskReport,
   CopilotAnswer,
+  DeclineRecoveryReport,
   ForecastReport,
 } from "../../api/types";
 import {
@@ -22,6 +23,7 @@ export function AdminIntelligence() {
   const [anomalies, setAnomalies] = useState<AnomalyReport | null>(null);
   const [forecast, setForecast] = useState<ForecastReport | null>(null);
   const [churn, setChurn] = useState<ChurnRiskReport | null>(null);
+  const [recovery, setRecovery] = useState<DeclineRecoveryReport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [question, setQuestion] = useState("");
@@ -35,13 +37,17 @@ export function AdminIntelligence() {
       intelligenceApi.anomalies(),
       intelligenceApi.forecast(),
       intelligenceApi.churnRisk(),
+      intelligenceApi.declineRecovery(),
     ])
-      .then(([anomalyReport, forecastReport, churnReport]) => {
-        if (cancelled) return;
-        setAnomalies(anomalyReport);
-        setForecast(forecastReport);
-        setChurn(churnReport);
-      })
+      .then(
+        ([anomalyReport, forecastReport, churnReport, recoveryReport]) => {
+          if (cancelled) return;
+          setAnomalies(anomalyReport);
+          setForecast(forecastReport);
+          setChurn(churnReport);
+          setRecovery(recoveryReport);
+        },
+      )
       .catch((error: unknown) => {
         if (!cancelled) setLoadError(describeError(error));
       });
@@ -67,7 +73,12 @@ export function AdminIntelligence() {
   }
 
   if (loadError !== null) return <ErrorNote message={loadError} />;
-  if (anomalies === null || forecast === null || churn === null) {
+  if (
+    anomalies === null ||
+    forecast === null ||
+    churn === null ||
+    recovery === null
+  ) {
     return <Skeleton rows={5} />;
   }
 
@@ -138,6 +149,51 @@ export function AdminIntelligence() {
               .join(" · ")}
           </p>
         )}
+      </Section>
+
+      <Section title="Decline recovery">
+        <p className="muted">
+          Last {recovery.window_days} days · {recovery.totals.recovered} of{" "}
+          {recovery.totals.declines} decline(s) recovered (
+          {formatRate(recovery.totals.recovery_rate)}) · as of{" "}
+          {formatDate(recovery.as_of)}.
+        </p>
+        {recovery.totals.declines === 0 ? (
+          <EmptyState
+            title="No payment declines recorded"
+            hint="Declines are grouped by soft, hard and no-retry reasons as soon as a gateway reports one."
+          />
+        ) : (
+          <ul className="flag-list">
+            {recovery.by_class
+              .filter((row) => row.declines > 0)
+              .map((row) => (
+                <li key={row.decline_class}>
+                  <div>
+                    <StatusBadge value={row.decline_class} />{" "}
+                    <strong>{row.label}</strong>{" "}
+                    <span className="muted">
+                      {row.recovered}/{row.declines} recovered ·{" "}
+                      {formatRate(row.recovery_rate)}
+                    </span>
+                  </div>
+                  <div>{row.recommended_action}</div>
+                  <div className="muted">
+                    {row.median_days_to_recovery === null
+                      ? "No recovery measured yet"
+                      : `Median ${row.median_days_to_recovery} day(s) to recovery`}
+                  </div>
+                </li>
+              ))}
+          </ul>
+        )}
+        <p className="muted">
+          Observed: {recovery.dunning_observed.after_attempt.recovered}/
+          {recovery.dunning_observed.after_attempt.declines} recovered after a
+          dunning notice vs {recovery.dunning_observed.no_attempt.recovered}/
+          {recovery.dunning_observed.no_attempt.declines} without.{" "}
+          {recovery.note}
+        </p>
       </Section>
 
       <Section title="Churn risk">

@@ -388,6 +388,51 @@ export interface ChurnRiskReport {
   risks: ChurnRisk[];
 }
 
+export interface RecoveryStats {
+  declines: number;
+  recovered: number;
+  recovery_rate: number;
+  median_days_to_recovery: number | null;
+}
+
+export interface ClassRecovery extends RecoveryStats {
+  decline_class: string;
+  label: string;
+  retryable: boolean;
+  next_retry_days: number | null;
+  recommended_action: string;
+}
+
+export interface CodeRecovery extends RecoveryStats {
+  code: string;
+  decline_class: string;
+}
+
+export interface DeclinePolicy {
+  decline_class: string;
+  label: string;
+  retryable: boolean;
+  next_retry_days: number | null;
+  recommended_action: string;
+  customer_guidance: string;
+}
+
+export interface DeclineRecoveryReport {
+  as_of: string;
+  window_days: number;
+  recovery_window_days: number;
+  policy_version: string;
+  totals: RecoveryStats;
+  by_class: ClassRecovery[];
+  by_code: CodeRecovery[];
+  dunning_observed: {
+    after_attempt: RecoveryStats;
+    no_attempt: RecoveryStats;
+  };
+  policies: DeclinePolicy[];
+  note: string;
+}
+
 export interface CopilotToolCall {
   tool: string;
   arguments: Record<string, unknown>;
