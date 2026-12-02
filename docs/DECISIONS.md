@@ -2689,3 +2689,77 @@ deferred: no price consumes it, and integer quantities match the platform's
 existing quantity semantics.
 
 ---
+
+## DECISIONS-073 - Churn risk is an explainable rule with persisted snapshots, not a served model (Phase 64)
+
+**Context**: Churn prediction was the weakest intelligence cell. The platform
+had no usage signal until Phase 63 and no record of what it believed about a
+customer over time. DECISIONS-071 is explicit that no trained model is served;
+the Phase 9 logistic spike scored at chance (ROC AUC 0.5526). Shipping a model
+now would be decoration, but leaving the cell empty gives account owners
+nothing to act on and leaves no dataset for a future model.
+
+**Decision**:
+
+1. **Score churn with a documented rule**, currency-free so plans compare:
+   scheduled cancellation 55; past-due age 3/day capped 25; failed payments in
+   90 days 5 each capped 15; usage drop up to 25 over two 7-day windows, only
+   with a real baseline (at least 50 units across at least 3 events). The total
+   caps at 100.
+2. **Tiers**: `critical` >= 70, `at_risk` >= 45, `watch` >= 20, else `low`.
+3. **Every score carries its factors** (code, label, points, human detail) and
+   one deterministic suggested action naming the highest contributor.
+4. **Persist one snapshot per customer per UTC day** in
+   `churn_risk_snapshots`, with the factor JSONB stored rather than
+   recomputed. `(customer_id, snapshot_date)` is unique; the daily job is
+   idempotent unless explicitly forced.
+5. **Reads are live and read-only**; snapshots are written by the worker and
+   by an admin-only endpoint. Staff can read risk; only admins can persist.
+6. **The copilot may report risk, never act on it.** The tool runs in the same
+   Postgres `READ ONLY` transaction as every other tool.
+7. **Erasure deletes snapshots.** They are profiling data, not a financial
+   record with a retention duty; they appear in the subject export first.
+
+**Why**: A rule is the only honest thing to serve before the data exists to
+validate a model, and an unexplained score is not actionable. Storing the
+factors means a later rule change cannot rewrite history, which matters both
+for audits and for training. Persisting daily snapshots is the point: a model
+needs prior beliefs plus outcomes, not just churn labels, and the table starts
+accumulating that history now. Keeping the score out of the write path means a
+false positive can never change a plan, send an offer or move money. The
+weights are hand-set and stated as such; they are a baseline to beat, not a
+claim of predictive accuracy.
+
+**Rules**:
+- The score never changes a plan, sends a retention offer, or applies a
+  discount. Those are human decisions.
+- Snapshot factors are immutable history: never recompute a past day with new
+  rules.
+- A future model must be compared with this rule on a **time-based split** and
+  must beat it on precision@k before it is served; shadow scoring comes first.
+- Do not zero-fill a missing usage window; a gap is missing data, not a drop.
+- Keep the score currency-free. Revenue at risk is a separate, currency-
+  partitioned calculation.
+- Erasure removes snapshots; export includes them.
+
+**Verification (2026-12-02, measured)**: 43 new tests across the scoring
+service, API, metrics, copilot and GDPR; full backend suite green with
+coverage above the 92% gate; `ruff` and `mypy` clean (120 source files);
+frontend `tsc -b` clean and vitest 30/30. Migration `0021_churn_risk` applies
+and reverts cleanly on a scratch Postgres 16 database. A snapshot is written
+once per UTC day, a forced refresh updates the same row, and an anonymized
+customer is excluded from scoring.
+
+**Alternatives**: (a) train and serve a model now - rejected: the inputs and
+outcome history do not exist, so it would score at chance and mislead; (b)
+compute the score live and never persist it - rejected: no training set, and
+no way to show what was believed last month; (c) auto-apply a retention
+discount above a threshold - rejected: a false positive spends money without
+approval; (d) include revenue at risk in the score - rejected: mixing
+currencies makes scores incomparable and hides the behavioural signal; (e)
+score canceled customers for win-back in the same feature - rejected: that is
+a different population and a different model; (f) wait for a perfect feature
+set - rejected: four signals already produce an actionable, explainable list,
+and the snapshots make the next iteration possible.
+
+---

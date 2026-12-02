@@ -3200,3 +3200,80 @@ consumed, not only what they were charged. Rationale in DECISIONS-072.
   (Phase 64), then a forecast that consumes plan-change history.
 - Deterministic usage rows in the seed so the demo and E2E stack show
   trends without manual reporting.
+
+---
+
+## Phase 64 - Explainable churn risk and daily snapshots (2026-12-02)
+
+**Status**: Done. Churn moves from absent to a working, explainable rule. The
+score is not a model and is not claimed to be one; the daily snapshots are the
+training set a later model must beat. Rationale in DECISIONS-073.
+
+**Done**
+
+- **`churn_risk_snapshots`** (migration `0021_churn_risk`): one row per
+  customer per UTC day with score (CHECK 0-100), tier, the factor breakdown as
+  JSONB and a suggested action. `(customer_id, snapshot_date)` is unique, so
+  the daily job is idempotent; `factors` is stored, not recomputed.
+- **Rule-based scoring** (`services/churn_service.py`), currency-free:
+  scheduled cancellation 55; past-due age 3/day capped 25; failed payments in
+  90 days 5 each capped 15; usage drop up to 25 over two 7-day windows, only
+  with a real baseline (50 units across 3 events). Total caps at 100; tiers
+  `critical` >= 70, `at_risk` >= 45, `watch` >= 20, else `low`.
+- **Every score is explainable**: the response carries each factor's code,
+  label, points and a human detail string, plus one deterministic next action
+  naming the highest contributing signal.
+- **Reads are set-based**: four aggregate queries for the whole population,
+  merged in Python, rather than four per customer.
+- **API**: `GET /admin/churn-risk` (tier/min_score/limit; counts always cover
+  the whole scored population), `GET /admin/customers/{id}/churn-risk`
+  (current score plus persisted history, `current=null` when no live
+  subscription), `POST /admin/churn-risk/snapshot` (admin-only, idempotent per
+  day, `force=true` refreshes).
+- **Worker**: writes the daily snapshot once per UTC day; later cycles are a
+  no-op before the full scan.
+- **Metrics**: `bl_db_churn_risk_customers{tier}` with a zero series for every
+  tier, read from the latest snapshot in its own failure-isolated block.
+- **Copilot**: a sixth read-only tool, `churn_risk`, routed by "churn",
+  "at risk", "retention" and "cancel", with an optional customer id. It still
+  runs inside the `READ ONLY` transaction.
+- **Admin UI**: the intelligence page shows tier, email, score, action and
+  factor contributions, with an explicit empty state.
+- **Data-subject rights**: snapshots appear in `GET /me/export`; erasure
+  deletes them (profiling data has no retention duty, unlike invoices and
+  metered usage).
+
+**Verification (measured)**
+
+- **43 new tests** across service, API, metrics, copilot and GDPR.
+- Full backend suite green at **93.91%** coverage against the 92% gate;
+  `ruff` clean; `mypy` clean (120 source files).
+- Frontend `tsc -b` clean and vitest **30/30**.
+- Migration `0021_churn_risk` applies and reverts cleanly on a scratch
+  Postgres 16 database.
+
+**Known issues**
+
+- **Not validated against realised churn.** There is no backtest and no
+  precision@k measurement yet, because the snapshots only start accumulating
+  now. The Phase 9 logistic spike remains at chance (DECISIONS-071).
+- **The weights are hand-set.** 55/3/5/30 are judgement calls, not fitted
+  parameters. They are documented so they can be challenged and replaced.
+- **No downgrade or plan-change signal.** The platform does not yet record a
+  plan-change history, so the score cannot see contraction revenue.
+- **One usage window shape.** A 7-day window against the prior 7 days reacts
+  quickly but is noisy for weekly or monthly products; a longer window and a
+  seasonality-aware baseline are future work.
+- **Only live relationships are scored.** A customer whose last subscription
+  was canceled is not "at risk" - they have already churned. Win-back is a
+  different feature.
+- **No automated action.** The score never changes a plan, sends an offer or
+  applies a discount; that remains a human decision.
+
+**Next**
+
+- Phase 65: persist gateway decline codes and measure retry recovery against
+  the fixed ladder.
+- Phase 66: forecast v2 with plan-change history and a backtest harness.
+- Phase 69: train on these snapshots plus outcomes, require a time-based
+  split and a precision@k win over this rule before serving.
