@@ -38,6 +38,7 @@ from app.core.db import get_session_factory
 from app.models.invoices import Invoice, InvoiceStatus
 from app.services.analytics_service import AnalyticsService
 from app.services.anomaly_service import AnomalyService
+from app.services.churn_service import ChurnService
 from app.services.customer360_service import Customer360Service
 from app.services.forecast_service import ForecastService
 
@@ -85,6 +86,11 @@ class ForecastArgs(BaseModel):
 
 class CustomerArgs(BaseModel):
     customer_id: uuid.UUID
+
+
+class ChurnArgs(BaseModel):
+    limit: int = Field(default=5, ge=1, le=20)
+    customer_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +211,26 @@ def _customer_summary(session: Session, args: CustomerArgs) -> dict[str, Any]:
     }
 
 
+def _churn_risk(session: Session, args: ChurnArgs) -> dict[str, Any]:
+    service = ChurnService(session)
+    if args.customer_id is not None:
+        risk = service.risk_for_customer(args.customer_id)
+        risk_rows = [] if risk is None else [risk.as_dict()]
+        counts = service.tier_counts([] if risk is None else [risk])
+        return {
+            "as_of": service.as_of.isoformat(),
+            "total": len(risk_rows),
+            "counts": counts,
+            "risks": risk_rows,
+        }
+    risks = service.score_all()
+    return {
+        "as_of": service.as_of.isoformat(),
+        "total": len(risks),
+        "counts": service.tier_counts(risks),
+        "risks": [risk.as_dict() for risk in risks[: args.limit]],
+    }
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="revenue_summary",
@@ -239,6 +265,15 @@ TOOLS: tuple[ToolSpec, ...] = (
         args_model=CustomerArgs,
         handler=_customer_summary,
     ),
+    ToolSpec(
+        name="churn_risk",
+        description=(
+            "Explainable churn risk: score 0-100, tier, contributing factors "
+            "and a suggested action, for all customers or one customer id."
+        ),
+        args_model=ChurnArgs,
+        handler=_churn_risk,
+    ),
 )
 
 _SPECS = {tool.name: tool for tool in TOOLS}
@@ -269,6 +304,17 @@ class DeterministicProvider:
             chosen.append("anomalies")
         if any(word in text_lower for word in ("overdue", "past due", "dun", "collect")):
             chosen.append("overdue_invoices")
+        if any(
+            word in text_lower
+            for word in ("churn", "at risk", "retention", "cancel")
+        ):
+            customer_id = _first_uuid(question)
+            arguments = (
+                {"customer_id": str(customer_id)}
+                if customer_id is not None
+                else {}
+            )
+            return [ToolInvocation("churn_risk", arguments)]
         if any(word in text_lower for word in ("customer", "account", "subscriber")):
             customer_id = _first_uuid(question)
             if customer_id is not None:
@@ -290,10 +336,12 @@ class DeterministicProvider:
                 lines.append(_describe_forecast(item.result))
             elif item.name == "customer_summary":
                 lines.append(_describe_customer(item.result))
+            elif item.name == "churn_risk":
+                lines.append(_describe_churn(item.result))
         if not lines:
             return (
-                "I can read revenue, overdue invoices, anomalies, forecasts and "
-                "one customer summary."
+                "I can read revenue, overdue invoices, anomalies, forecasts, "
+                "churn risk and one customer summary."
             )
         return " ".join(lines)
 
@@ -486,6 +534,17 @@ def _describe_customer(result: dict[str, Any]) -> str:
         + _format_amounts(totals.get("open_balance", []), "nothing")
         + "."
     )
+
+
+def _describe_churn(result: dict[str, Any]) -> str:
+    risks = result.get("risks", [])
+    if not risks:
+        return "No live customer currently carries a churn risk score."
+    return "Churn risk: " + "; ".join(
+        f"{row['customer_email']} score {row['score']} ({row['tier']}): "
+        f"{row['action']}"
+        for row in risks
+    ) + "."
 
 
 def _first_uuid(value: str) -> uuid.UUID | None:

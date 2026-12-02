@@ -2,8 +2,8 @@
 
 Export: the data subject's personal data as one structured JSON document
 (profile, subscriptions, invoices with line items, payments, refunds,
-dunning attempts, metered usage). Self-service for the authenticated user;
-admins can export any user's data for a handled request.
+dunning attempts, metered usage, churn risk snapshots). Self-service for the
+authenticated user; admins can export any user's data for a handled request.
 
 Erasure: honest **anonymization, not deletion**. Financial records
 (invoices, payments, refunds) must be retained for tax/accounting
@@ -32,6 +32,7 @@ from sqlalchemy import delete, select
 
 from app.core.errors import ConflictError, PermissionDeniedError, ValidationError
 from app.core.session_revocation import RevocationStore
+from app.models.churn import ChurnRiskSnapshot
 from app.models.dunning import DunningAttempt
 from app.models.invoices import Invoice, InvoiceLineItem
 from app.models.payments import Payment, Refund
@@ -121,6 +122,11 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
         .where(UsageEvent.customer_id == user.id)
         .order_by(UsageEvent.occurred_at)
     ).all()
+    churn_snapshots = session.scalars(
+        select(ChurnRiskSnapshot)
+        .where(ChurnRiskSnapshot.customer_id == user.id)
+        .order_by(ChurnRiskSnapshot.snapshot_date)
+    ).all()
     return {
         "subject": _serialize_user(user),
         "generated_at_note": "Amounts are integer minor units of the stated ISO currency.",
@@ -188,6 +194,18 @@ def export_customer_data(session: Any, user: User) -> dict[str, Any]:
             }
             for u in usage
         ],
+        # Churn profiling (Phase 64) is derived personal data: the subject is
+        # entitled to see the score and the factors that produced it.
+        "churn_risk": [
+            {
+                "snapshot_date": s.snapshot_date.isoformat(),
+                "score": s.score,
+                "tier": s.tier.value,
+                "factors": s.factors,
+                "action": s.action,
+            }
+            for s in churn_snapshots
+        ],
         # Consent history is personal data too (Phase 36): the subject's
         # grant/withdraw events, in the same append-only form the ledger
         # stores them.
@@ -251,6 +269,12 @@ def erase_customer(
     )
     session.execute(
         delete(WebhookEndpoint).where(WebhookEndpoint.customer_id == user.id)
+    )
+    # Churn risk is profiling data, not a financial record: unlike invoices and
+    # usage it has no retention duty, so erasure deletes it outright rather
+    # than keeping an anonymized trail.
+    session.execute(
+        delete(ChurnRiskSnapshot).where(ChurnRiskSnapshot.customer_id == user.id)
     )
     # Metered usage survives erasure for the same reason invoices do: once
     # usage-based billing ships, those rows are the evidence behind a charge.

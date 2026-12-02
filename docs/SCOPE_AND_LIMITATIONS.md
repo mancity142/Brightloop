@@ -49,16 +49,18 @@ path.
   copilot that answers from committed rows inside a `READ ONLY`
   transaction. The default copilot provider is keyword routing, so tests
   and CI need no model and no API key; an OpenAI-compatible endpoint is
-  optional and falls back to the deterministic path on any failure. What
-  is *not* present: churn prediction, dynamic or optimised pricing,
+  optional and falls back to the deterministic path on any failure.
+  Phase 64 adds a rule-based churn score (0-100 from four signals, with
+  tier, factor breakdown, a suggested action and a persisted daily
+  snapshot) and a sixth copilot tool that reports it. What is *not*
+  present: a trained churn model, dynamic or optimised pricing,
   usage-based pricing, ML retry timing, and payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
-  UI. The inputs those models need (usage events, engagement signals,
-  gateway decline codes, chargeback history) are deliberately not captured
-  yet; inventing them from a synthetic seed would be theatre, not
-  intelligence.
+  UI. Usage events now exist (Phase 63), but product-engagement signals,
+  gateway decline codes and chargeback history are still not captured; the
+  churn rule reads billing state and usage, not feature adoption.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
@@ -239,6 +241,15 @@ path.
   a rollup table - aggregates are computed at read time. Until a pricing
   decision lands, usage is a signal for trends and future churn work, not a
   billing input, and no invoice can change because of it.
+- **Churn risk is a rule, not a validated prediction (Phase 64).** The
+  score is 0-100 from scheduled cancellation, past-due age, failed payments
+  and a usage drop; the weights are hand-set (55/3/5/30), not fitted. No
+  backtest or precision@k measurement exists yet because snapshots only
+  start accumulating now, and the Phase 9 logistic model remains at chance.
+  There is no downgrade/plan-change signal and no engagement data. The
+  score never changes a plan, sends an offer or applies a discount; it is
+  advice to a human. Erasure deletes snapshots (profiling data, no
+  retention duty) while the subject export includes them.
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
@@ -318,3 +329,13 @@ path.
   claimed as a green workflow run. The Phase 60 `infra` job was added to
   the workflow and validated locally with the same commands, but its
   first remote run was not observed in this session.
+
+### Phase 63-64 update (measured, 2026-12-02)
+
+- Backend: **475 tests passed**, `ruff` clean, `mypy` clean (120 source
+  files), coverage **93.91%** against the 92% gate (measured locally).
+- Frontend: **30 vitest tests passed**, `tsc -b` clean. `vite build` was
+  not re-run in this session; the last recorded build was clean.
+- Migrations `0020_usage_events` and `0021_churn_risk` apply and revert
+  cleanly on a scratch Postgres 16 database.
+- Phase 64 added 43 tests (churn service, API, metrics, copilot, GDPR).

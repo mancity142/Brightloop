@@ -18,6 +18,7 @@ from app.api import (
     audit,
     auth,
     catalog,
+    churn,
     consents,
     discounts,
     entitlements,
@@ -96,6 +97,7 @@ def create_app() -> FastAPI:
     app.include_router(audit.router, prefix="/api/v1")
     app.include_router(analytics.router, prefix="/api/v1")
     app.include_router(intelligence.router, prefix="/api/v1")
+    app.include_router(churn.router, prefix="/api/v1")
     app.include_router(catalog.router, prefix="/api/v1")
     app.include_router(entitlements.router, prefix="/api/v1")
     app.include_router(taxes.router, prefix="/api/v1")
