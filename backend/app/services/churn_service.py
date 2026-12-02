@@ -164,6 +164,10 @@ class ChurnService:
         self._session = session
         self._now = now or utcnow()
 
+    @property
+    def as_of(self) -> datetime:
+        return self._now
+
     # -- Scoring ----------------------------------------------------------
 
     def score_all(self) -> list[ChurnRisk]:

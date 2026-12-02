@@ -23,6 +23,7 @@ from app.core.db import dispose_engine, get_session_factory
 from app.core.logging import configure_logging
 from app.services.audit_context import SOURCE_WORKER, set_audit_context
 from app.services.billing_engine import run_billing_cycle
+from app.services.churn_service import ChurnService
 from app.services.dunning import run_dunning_ladder
 from app.services.email import build_email_sender
 from app.services.idempotency import purge_idempotency_keys
@@ -67,6 +68,9 @@ def run_once(*, clock: Clock | None = None) -> None:
             outbox_purged = purge_outbox(session)
             webhook_purged = purge_webhook_history(session)
             idempotency_purged = purge_idempotency_keys(session)
+            # Daily churn snapshot: the service is a no-op after the first
+            # cycle of a UTC day, so calling it every minute stays cheap.
+            churn_stats = ChurnService(session).snapshot()
             session.commit()
             # Delivery runs only after the business writes are durable
             # (Phases 47 and 52); failures are retried by the next cycle.
@@ -80,6 +84,10 @@ def run_once(*, clock: Clock | None = None) -> None:
                 reset_tokens_purged=purged,
                 outbox_rows_purged=outbox_purged,
                 idempotency_keys_purged=idempotency_purged,
+                **_prefixed(
+                    "churn",
+                    {"written": churn_stats.written, "skipped": churn_stats.skipped},
+                ),
                 **_prefixed("webhook_purged", webhook_purged),
                 **_prefixed("email", email_stats),
                 **_prefixed("webhook_delivery", webhook_stats),

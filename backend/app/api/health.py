@@ -22,6 +22,7 @@ from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.webhooks import WebhookDelivery, WebhookDeliveryStatus
 from app.services.anomaly_service import AnomalyService
+from app.services.churn_service import ChurnService
 from app.services.forecast_service import ForecastService
 from app.services.ledger_invariants import check_ledger_invariants
 
@@ -180,6 +181,17 @@ def _render_db_gauges(session: Session) -> str:
         structlog.get_logger(__name__).warning(
             "metrics_intelligence_gauges_unavailable"
         )
+    # Churn risk is a third, independently failing query. It reads the last
+    # persisted snapshot rather than rescoring every customer at scrape time.
+    churn_counts: dict[str, int] | None = None
+    try:
+        churn_counts = ChurnService(session, now=now).latest_tier_counts()
+    except Exception:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "metrics_churn_gauges_unavailable"
+        )
     lines = [
         "# HELP bl_db_invoices_open Open invoices in the database.",
         "# TYPE bl_db_invoices_open gauge",
@@ -316,6 +328,21 @@ def _render_db_gauges(session: Session) -> str:
                     f'currency="{currency}"}} '
                     f'{recovery_by_currency.get(currency, 0)}'
                 )
+    if churn_counts is not None:
+        lines.extend(
+            [
+                "# HELP bl_db_churn_risk_customers Customers in the latest churn "
+                "risk snapshot, by tier.",
+                "# TYPE bl_db_churn_risk_customers gauge",
+            ]
+        )
+        # Emit every tier, including zeros, so an alert can reference a tier
+        # before the first customer lands in it.
+        for tier in ("low", "watch", "at_risk", "critical"):
+            lines.append(
+                f'bl_db_churn_risk_customers{{tier="{tier}"}} '
+                f'{churn_counts.get(tier, 0)}'
+            )
     return "\n".join(lines)
 
 

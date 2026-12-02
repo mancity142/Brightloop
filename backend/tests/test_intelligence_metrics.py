@@ -12,6 +12,8 @@ from app.api.health import reset_db_gauge_cache
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
 from app.models.payments import Payment, PaymentStatus
+from app.models.subscriptions import Subscription
+from app.services.churn_service import ChurnService
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
     _create_subscription,
     _seed_billing_users,
@@ -105,3 +107,31 @@ def test_clean_ledger_has_zero_anomaly_gauges(client: TestClient) -> None:
         "refund_ratio",
     ):
         assert f'bl_db_billing_anomalies{{kind="{kind}"}} 0' in text
+
+
+def test_metrics_expose_every_churn_tier_even_before_a_snapshot(
+    client: TestClient,
+) -> None:
+    _create_subscription(client)
+    text = _metrics(client)
+
+    for tier in ("low", "watch", "at_risk", "critical"):
+        assert f'bl_db_churn_risk_customers{{tier="{tier}"}} 0' in text
+
+
+def test_metrics_reflect_the_latest_churn_snapshot(client: TestClient) -> None:
+    sub = _create_subscription(client)
+    session = get_session_factory()()
+    try:
+        subscription = session.get(Subscription, uuid.UUID(sub["id"]))
+        assert subscription is not None
+        subscription.cancel_at_period_end = True
+        session.commit()
+        ChurnService(session).snapshot()
+        session.commit()
+    finally:
+        session.close()
+
+    text = _metrics(client)
+    assert 'bl_db_churn_risk_customers{tier="at_risk"} 1' in text
+    assert 'bl_db_churn_risk_customers{tier="low"} 0' in text

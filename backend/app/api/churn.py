@@ -1,0 +1,119 @@
+"""Churn risk routes (Phase 64).
+
+Staff and admins can read risk; only admins can persist a snapshot. Reading
+computes today's live score from committed rows, so the page is useful before
+the first worker run; the snapshot endpoint and the worker fill the history
+that a later model will train on.
+
+There is deliberately no route that changes a customer's plan, sends a
+retention offer, or applies a discount. Risk is advice to a human, not an
+automation trigger.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_roles
+from app.core.db import get_db
+from app.core.errors import NotFoundError
+from app.models.churn import ChurnTier
+from app.models.user import User, UserRole
+from app.schemas.churn import (
+    ChurnRiskReportOut,
+    ChurnSnapshotOut,
+    CustomerChurnRiskOut,
+)
+from app.services.churn_service import ChurnService
+
+router = APIRouter(prefix="/admin", tags=["churn"])
+
+_STAFF = require_roles(UserRole.admin, UserRole.staff)
+_ADMIN = require_roles(UserRole.admin)
+
+
+@router.get("/churn-risk", response_model=ChurnRiskReportOut)
+def list_churn_risk(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(_STAFF)],
+    tier: ChurnTier | None = None,
+    min_score: int = Query(default=0, ge=0, le=100),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, object]:
+    """Current risk for every customer with a live subscription.
+
+    ``counts`` always describes the whole scored population; the ``risks``
+    list is what the filters narrowed. A page that says "3 critical" must not
+    change when the viewer filters to one tier.
+    """
+    service = ChurnService(session)
+    risks = service.score_all()
+    counts = service.tier_counts(risks)
+    filtered = [
+        risk
+        for risk in risks
+        if (tier is None or risk.tier is tier) and risk.score >= min_score
+    ][:limit]
+    return {
+        "as_of": service.as_of,
+        "scored_customers": len(risks),
+        "counts": counts,
+        "risks": [risk.as_dict() for risk in filtered],
+    }
+
+
+@router.get(
+    "/customers/{customer_id}/churn-risk", response_model=CustomerChurnRiskOut
+)
+def customer_churn_risk(
+    customer_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(_STAFF)],
+) -> dict[str, object]:
+    """One customer's current score plus the persisted daily history."""
+    customer = session.get(User, customer_id)
+    if customer is None or customer.role != UserRole.customer:
+        raise NotFoundError("Customer not found.")
+    service = ChurnService(session)
+    current = service.risk_for_customer(customer_id)
+    history = service.history(customer_id)
+    return {
+        "customer_id": customer.id,
+        "customer_email": customer.email,
+        "as_of": service.as_of,
+        "current": current.as_dict() if current is not None else None,
+        "history": [
+            {
+                "snapshot_date": row.snapshot_date,
+                "score": row.score,
+                "tier": row.tier.value,
+                "factors": row.factors,
+                "action": row.action,
+            }
+            for row in history
+        ],
+    }
+
+
+@router.post("/churn-risk/snapshot", response_model=ChurnSnapshotOut)
+def write_churn_snapshot(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(_ADMIN)],
+    force: bool = False,
+) -> dict[str, object]:
+    """Persist today's scores once; ``force`` refreshes the same day.
+
+    The worker calls the same service every cycle; the idempotency check lives
+    in the service, so a manual call cannot create a second row per customer
+    per day unless an operator explicitly asks for a refresh.
+    """
+    result = ChurnService(session).snapshot(force=force)
+    return {
+        "as_of": result.as_of,
+        "written": result.written,
+        "skipped": result.skipped,
+    }
