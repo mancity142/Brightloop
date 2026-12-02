@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -151,7 +151,7 @@ class ForecastService:
         recovered: dict[int, int] = {}
         for attempt_number, created_at, paid_at in rows:
             totals[attempt_number] = totals.get(attempt_number, 0) + 1
-            created = cast(datetime, created_at) if created_at is not None else None
+            created = created_at
             if (
                 paid_at is not None
                 and created is not None

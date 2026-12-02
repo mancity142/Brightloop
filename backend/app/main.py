@@ -29,6 +29,7 @@ from app.api import (
     payments,
     quotes,
     reconciliation,
+    recovery,
     subscriptions,
     taxes,
     usage,
@@ -98,6 +99,7 @@ def create_app() -> FastAPI:
     app.include_router(analytics.router, prefix="/api/v1")
     app.include_router(intelligence.router, prefix="/api/v1")
     app.include_router(churn.router, prefix="/api/v1")
+    app.include_router(recovery.router, prefix="/api/v1")
     app.include_router(catalog.router, prefix="/api/v1")
     app.include_router(entitlements.router, prefix="/api/v1")
     app.include_router(taxes.router, prefix="/api/v1")

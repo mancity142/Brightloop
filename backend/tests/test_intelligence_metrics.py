@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from app.api.health import reset_db_gauge_cache
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
-from app.models.payments import Payment, PaymentStatus
+from app.models.payments import DeclineClass, Payment, PaymentStatus
 from app.models.subscriptions import Subscription
 from app.services.churn_service import ChurnService
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
@@ -135,3 +136,67 @@ def test_metrics_reflect_the_latest_churn_snapshot(client: TestClient) -> None:
     text = _metrics(client)
     assert 'bl_db_churn_risk_customers{tier="at_risk"} 1' in text
     assert 'bl_db_churn_risk_customers{tier="low"} 0' in text
+
+
+def test_metrics_expose_recovery_rate_for_every_decline_class(
+    client: TestClient,
+) -> None:
+    _create_subscription(client)
+    text = _metrics(client)
+
+    for decline_class in ("soft", "hard", "no_retry", "unknown"):
+        assert (
+            f'bl_decline_recovery_rate{{window="30d",'
+            f'decline_class="{decline_class}"}} 0.0'
+        ) in text
+
+
+def test_recovery_gauge_reflects_a_recovered_decline(
+    client: TestClient,
+) -> None:
+    sub = _create_subscription(client)
+    session = get_session_factory()()
+    try:
+        invoice_id = session.scalars(
+            select(Invoice.id).where(
+                Invoice.subscription_id == uuid.UUID(sub["id"])
+            )
+        ).first()
+        assert invoice_id is not None
+        failed_at = datetime.now(UTC) - timedelta(days=4)
+        session.add(
+            Payment(
+                invoice_id=invoice_id,
+                customer_id=uuid.UUID(sub["customer_id"]),
+                gateway="mock",
+                gateway_payment_id="metric-decline",
+                amount_minor=1000,
+                currency="USD",
+                status=PaymentStatus.failed,
+                decline_code="insufficient_funds",
+                decline_class=DeclineClass.soft,
+                created_at=failed_at,
+            )
+        )
+        session.add(
+            Payment(
+                invoice_id=invoice_id,
+                customer_id=uuid.UUID(sub["customer_id"]),
+                gateway="mock",
+                gateway_payment_id="metric-success",
+                amount_minor=1000,
+                currency="USD",
+                status=PaymentStatus.succeeded,
+                created_at=failed_at + timedelta(days=1),
+                succeeded_at=failed_at + timedelta(days=1),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    text = _metrics(client)
+    assert (
+        'bl_decline_recovery_rate{window="30d",decline_class="soft"} 1.0'
+        in text
+    )
