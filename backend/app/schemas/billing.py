@@ -154,6 +154,30 @@ class PlanChangeOut(BaseModel):
     preview: PlanChangePreviewOut
 
 
+class PlanChangeHistoryOut(BaseModel):
+    """One committed plan change (Phase 66). Append-only history."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    subscription_id: uuid.UUID
+    customer_id: uuid.UUID
+    from_plan_id: uuid.UUID | None
+    from_price_id: uuid.UUID | None
+    to_plan_id: uuid.UUID
+    to_price_id: uuid.UUID
+    from_unit_amount_minor: int
+    from_quantity: int
+    to_unit_amount_minor: int
+    to_quantity: int
+    currency: str
+    mrr_delta_minor: int
+    change_kind: str
+    proration_invoice_id: uuid.UUID | None
+    actor_id: uuid.UUID | None
+    created_at: datetime
+
+
 class CancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
     # Keep service until the end of the paid period (trial end for a trial).

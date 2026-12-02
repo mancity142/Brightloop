@@ -33,6 +33,7 @@ from app.services.billing_engine import (
     issue_proration_invoice,
 )
 from app.services.discount_service import DiscountService
+from app.services.plan_changes import record_plan_change
 from app.services.webhooks import emit_event
 
 _LIVE_SUBSCRIPTION_CONFLICT = (
@@ -644,6 +645,10 @@ class SubscriptionService:
             subscription, plan=plan, price=price, quantity=new_quantity, now=now
         )
         old_plan = self.catalog.get_plan(subscription.plan_id)
+        assert old_plan is not None  # FK guarantees it; narrows the type
+        old_price_id = subscription.price_id
+        old_unit_amount_minor = subscription.unit_amount_minor
+        old_quantity = subscription.quantity
         invoice = None
         if preview.charge_today.subtotal_minor > 0:
             old_name = old_plan.name if old_plan is not None else "current plan"
@@ -663,6 +668,21 @@ class SubscriptionService:
         subscription.price_id = price.id
         subscription.unit_amount_minor = price.unit_amount_minor
         subscription.quantity = new_quantity
+        # Durable history: written unconditionally, unlike the webhook event,
+        # which is skipped when the customer has no endpoint (Phase 66).
+        record_plan_change(
+            self._session,
+            subscription=subscription,
+            old_plan=old_plan,
+            old_price_id=old_price_id,
+            old_unit_amount_minor=old_unit_amount_minor,
+            old_quantity=old_quantity,
+            new_plan=plan,
+            new_price=price,
+            new_quantity=new_quantity,
+            proration_invoice=invoice,
+            actor_id=actor.id,
+        )
         try:
             # The service pre-check is not atomic: two concurrent changes of
             # DIFFERENT subscriptions onto the same plan can both pass it.
