@@ -221,7 +221,13 @@ def test_completed_paid_session_normalizes_to_succeeded() -> None:
         amount_total=499_00,
         payment_status="paid",
     )
-    assert parse_stripe_webhook(body) == ("plink_123", 499_00, "succeeded")
+    assert parse_stripe_webhook(body) == (
+        "plink_123",
+        499_00,
+        "succeeded",
+        None,
+        None,
+    )
 
 
 def test_completed_unpaid_session_normalizes_to_failed() -> None:
@@ -231,14 +237,46 @@ def test_completed_unpaid_session_normalizes_to_failed() -> None:
         amount_total=499_00,
         payment_status="unpaid",
     )
-    assert parse_stripe_webhook(body) == ("plink_123", 499_00, "failed")
+    assert parse_stripe_webhook(body) == (
+        "plink_123",
+        499_00,
+        "failed",
+        None,
+        None,
+    )
 
 
 def test_expired_session_normalizes_to_failed() -> None:
     body = _session_body(
         "checkout.session.expired", payment_link="plink_123", amount_total=499_00
     )
-    assert parse_stripe_webhook(body) == ("plink_123", 499_00, "failed")
+    assert parse_stripe_webhook(body) == (
+        "plink_123",
+        499_00,
+        "failed",
+        None,
+        None,
+    )
+
+
+def test_failed_session_keeps_a_nested_decline_reason() -> None:
+    body = _session_body(
+        "checkout.session.completed",
+        payment_link="plink_123",
+        amount_total=499_00,
+        payment_status="unpaid",
+        last_payment_error={
+            "code": "card_declined",
+            "message": "Your card was declined.",
+        },
+    )
+    assert parse_stripe_webhook(body) == (
+        "plink_123",
+        499_00,
+        "failed",
+        "card_declined",
+        "Your card was declined.",
+    )
 
 
 def test_unsupported_event_is_rejected() -> None:

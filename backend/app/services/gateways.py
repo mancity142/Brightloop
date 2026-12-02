@@ -300,9 +300,16 @@ def verify_razorpay_signature(body: bytes, signature: str) -> None:
         )
 
 
-def parse_razorpay_webhook(body: bytes) -> tuple[str, int, str]:
-    """Normalize a Razorpay webhook to ``(gateway_payment_id, amount_minor,
-    status)`` for :meth:`PaymentService.process_webhook`.
+def parse_razorpay_webhook(
+    body: bytes,
+) -> tuple[str, int, str, str | None, str | None]:
+    """Normalize a Razorpay webhook for :meth:`PaymentService.process_webhook`.
+
+    Returns ``(gateway_payment_id, amount_minor, status, decline_code,
+    decline_message)``. The decline pair is populated only for
+    ``payment.failed``, from the payment entity's ``error_code`` /
+    ``error_reason`` and ``error_description``; it is ``None`` for an expired
+    link, which is not a card decline.
 
     Supported events (the ones a Payment Links integration produces):
     ``payment_link.paid`` / ``payment_link.expired`` (entity is the link) and
@@ -339,7 +346,14 @@ def parse_razorpay_webhook(body: bytes) -> tuple[str, int, str]:
         raise ValidationError(
             f"Unsupported Razorpay event {event!r}.", details={"field": "event"}
         )
-    return str(ref), int(amount), status
+    decline_code: str | None = None
+    decline_message: str | None = None
+    if event == "payment.failed":
+        raw_code = entity.get("error_code") or entity.get("error_reason")
+        raw_message = entity.get("error_description") or entity.get("error_reason")
+        decline_code = str(raw_code) if raw_code else None
+        decline_message = str(raw_message) if raw_message else None
+    return str(ref), int(amount), status, decline_code, decline_message
 
 
 def verify_stripe_signature(
@@ -401,9 +415,15 @@ def verify_stripe_signature(
         )
 
 
-def parse_stripe_webhook(body: bytes) -> tuple[str, int, str]:
-    """Normalize a Stripe webhook to ``(gateway_payment_id, amount_minor,
-    status)`` for :meth:`PaymentService.process_webhook`.
+def parse_stripe_webhook(
+    body: bytes,
+) -> tuple[str, int, str, str | None, str | None]:
+    """Normalize a Stripe webhook for :meth:`PaymentService.process_webhook`.
+
+    Returns ``(gateway_payment_id, amount_minor, status, decline_code,
+    decline_message)``. The decline pair is read from ``failure_code`` /
+    ``failure_message`` or a nested ``last_payment_error`` when the session
+    provides one; an expired session carries no card-decline reason.
 
     Supported events (the ones a Payment Links integration produces):
     ``checkout.session.completed`` (ref = the session's ``payment_link`` id,
@@ -433,4 +453,12 @@ def parse_stripe_webhook(body: bytes) -> tuple[str, int, str]:
         raise ValidationError(
             f"Unsupported Stripe event {event!r}.", details={"field": "event"}
         )
-    return str(ref), int(amount), status
+    decline_code: str | None = None
+    decline_message: str | None = None
+    if status == "failed":
+        error = obj.get("last_payment_error") or {}
+        raw_code = obj.get("failure_code") or error.get("code")
+        raw_message = obj.get("failure_message") or error.get("message")
+        decline_code = str(raw_code) if raw_code else None
+        decline_message = str(raw_message) if raw_message else None
+    return str(ref), int(amount), status, decline_code, decline_message

@@ -61,7 +61,9 @@ def _authenticate_and_apply(
                 details={"field": "X-Razorpay-Signature"},
             )
         verify_razorpay_signature(body, x_razorpay_signature)
-        ref, amount_minor, status = parse_razorpay_webhook(body)
+        ref, amount_minor, status, decline_code, decline_message = (
+            parse_razorpay_webhook(body)
+        )
     elif gateway_name == "stripe":
         if not stripe_signature:
             raise ValidationError(
@@ -69,7 +71,9 @@ def _authenticate_and_apply(
                 details={"field": "Stripe-Signature"},
             )
         verify_stripe_signature(body, stripe_signature)
-        ref, amount_minor, status = parse_stripe_webhook(body)
+        ref, amount_minor, status, decline_code, decline_message = (
+            parse_stripe_webhook(body)
+        )
     else:
         if not x_signature:
             raise ValidationError(
@@ -83,12 +87,16 @@ def _authenticate_and_apply(
             payload.amount_minor,
             payload.status,
         )
+        decline_code = payload.decline_code
+        decline_message = payload.decline_message
     service = PaymentService(session)
     return service.process_webhook(
         gateway_name=gateway_name,
         gateway_payment_id=ref,
         amount_minor=amount_minor,
         status=status,
+        decline_code=decline_code,
+        decline_message=decline_message,
     )
 
 

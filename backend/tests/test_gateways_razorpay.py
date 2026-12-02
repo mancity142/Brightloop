@@ -166,7 +166,13 @@ def test_parse_payment_link_paid() -> None:
             },
         }
     ).encode()
-    assert parse_razorpay_webhook(body) == ("plink_abc", 99900, "succeeded")
+    assert parse_razorpay_webhook(body) == (
+        "plink_abc",
+        99900,
+        "succeeded",
+        None,
+        None,
+    )
 
 
 def test_parse_payment_captured_via_link_reference() -> None:
@@ -184,7 +190,13 @@ def test_parse_payment_captured_via_link_reference() -> None:
             },
         }
     ).encode()
-    assert parse_razorpay_webhook(body) == ("plink_abc", 99900, "succeeded")
+    assert parse_razorpay_webhook(body) == (
+        "plink_abc",
+        99900,
+        "succeeded",
+        None,
+        None,
+    )
 
 
 def test_parse_failed_and_expired_events() -> None:
@@ -196,7 +208,13 @@ def test_parse_failed_and_expired_events() -> None:
             },
         }
     ).encode()
-    assert parse_razorpay_webhook(failed)[2] == "failed"
+    assert parse_razorpay_webhook(failed) == (
+        "plink_abc",
+        1,
+        "failed",
+        None,
+        None,
+    )
     expired = json.dumps(
         {
             "event": "payment_link.expired",
@@ -205,7 +223,39 @@ def test_parse_failed_and_expired_events() -> None:
             },
         }
     ).encode()
-    assert parse_razorpay_webhook(expired)[2] == "failed"
+    assert parse_razorpay_webhook(expired) == (
+        "plink_abc",
+        1,
+        "failed",
+        None,
+        None,
+    )
+
+
+def test_parse_failed_event_keeps_the_decline_reason() -> None:
+    body = json.dumps(
+        {
+            "event": "payment.failed",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "payment_link": "plink_abc",
+                        "amount": 99900,
+                        "error_code": "BAD_REQUEST_ERROR",
+                        "error_reason": "payment_failed",
+                        "error_description": "Insufficient funds in account",
+                    }
+                }
+            },
+        }
+    ).encode()
+    assert parse_razorpay_webhook(body) == (
+        "plink_abc",
+        99900,
+        "failed",
+        "BAD_REQUEST_ERROR",
+        "Insufficient funds in account",
+    )
 
 
 def test_parse_rejects_unknown_events_and_malformed_bodies() -> None:
