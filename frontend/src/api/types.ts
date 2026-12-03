@@ -476,3 +476,20 @@ export interface CopilotAnswer {
   provider: string;
   tool_calls: CopilotToolCall[];
 }
+
+/** A propose -> human-confirm workflow; proposing never mutates. */
+export interface CopilotActionProposal {
+  id: string;
+  action: "pause_subscription" | "resume_subscription";
+  arguments: Record<string, unknown>;
+  summary: string;
+  status: "proposed" | "confirmed" | "cancelled" | "expired";
+  proposed_by_id: string;
+  proposed_by_email: string | null;
+  proposed_at: string;
+  expires_at: string;
+  decided_by_id: string | null;
+  decided_by_email: string | null;
+  decided_at: string | null;
+  result: Record<string, unknown> | null;
+}

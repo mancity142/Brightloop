@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type {
   AnomalyReport,
   ChurnRiskReport,
+  CopilotActionProposal,
   CopilotAnswer,
   DeclineRecoveryReport,
   ForecastReport,
@@ -93,6 +94,23 @@ const ANSWER: CopilotAnswer = {
   answer: "MRR is healthy.",
   provider: "deterministic",
   tool_calls: [{ tool: "forecast", arguments: {}, result: {} }],
+};
+
+const PROPOSAL: CopilotActionProposal = {
+  id: "proposal-1",
+  action: "pause_subscription",
+  arguments: { subscription_id: "sub-1" },
+  summary:
+    "Pause subscription sub-1 for customer@example.com (Pro); active -> paused.",
+  status: "proposed",
+  proposed_by_id: "staff-1",
+  proposed_by_email: "staff@example.com",
+  proposed_at: "2026-12-01T00:00:00+00:00",
+  expires_at: "2026-12-01T00:15:00+00:00",
+  decided_by_id: null,
+  decided_by_email: null,
+  decided_at: null,
+  result: null,
 };
 
 const CHURN: ChurnRiskReport = {
@@ -189,6 +207,31 @@ function stubApi(forecast: ForecastReport = FORECAST) {
         return jsonResponse(RECOVERY);
       }
       if (url.endsWith("/admin/copilot/ask")) return jsonResponse(ANSWER);
+      if (url.endsWith("/admin/copilot/actions")) {
+        return jsonResponse([PROPOSAL]);
+      }
+      if (url.endsWith("/admin/copilot/actions/propose")) {
+        return jsonResponse(PROPOSAL);
+      }
+      if (url.endsWith("/confirm")) {
+        return jsonResponse({
+          ...PROPOSAL,
+          status: "confirmed",
+          decided_by_id: "staff-1",
+          decided_by_email: "staff@example.com",
+          decided_at: "2026-12-01T00:05:00+00:00",
+          result: { status: "paused" },
+        });
+      }
+      if (url.endsWith("/cancel")) {
+        return jsonResponse({
+          ...PROPOSAL,
+          status: "cancelled",
+          decided_by_id: "staff-1",
+          decided_by_email: "staff@example.com",
+          decided_at: "2026-12-01T00:05:00+00:00",
+        });
+      }
       throw new Error(`Unexpected request: ${url}`);
     },
   );
@@ -329,6 +372,51 @@ describe("AdminIntelligence", () => {
     );
   });
 
+  it("confirms a proposed action and records the decision", async () => {
+    const fetchMock = stubApi();
+    render(<AdminIntelligence />);
+    expect(await screen.findByText(/Pause subscription sub-1/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByText("Confirmed")).toBeTruthy();
+    expect(screen.getByText(/decided by staff@example.com/)).toBeTruthy();
+    const post = fetchMock.mock.calls.find(([input]) =>
+      String(input).endsWith(
+        "/admin/copilot/actions/proposal-1/confirm",
+      ),
+    );
+    expect(post).toBeTruthy();
+  });
+
+  it("proposes a resume for a subscription id", async () => {
+    const fetchMock = stubApi();
+    render(<AdminIntelligence />);
+    await screen.findByText(/Pause subscription sub-1/);
+
+    fireEvent.change(screen.getByLabelText("Subscription id"), {
+      target: { value: "sub-9" },
+    });
+    fireEvent.change(screen.getByLabelText("Action"), {
+      target: { value: "resume_subscription" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Propose" }));
+
+    const post = await vi.waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input]) =>
+        String(input).endsWith("/admin/copilot/actions/propose"),
+      );
+      expect(call).toBeTruthy();
+      return call;
+    });
+    expect((post?.[1] as RequestInit).body).toBe(
+      JSON.stringify({
+        action: "resume_subscription",
+        arguments: { subscription_id: "sub-9" },
+      }),
+    );
+  });
+
   it("shows an empty state when nothing is flagged", async () => {
     vi.stubGlobal(
       "fetch",
@@ -338,6 +426,7 @@ describe("AdminIntelligence", () => {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
         }
         if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
+        if (url.endsWith("/admin/copilot/actions")) return jsonResponse([]);
         if (url.endsWith("/admin/payments/decline-recovery")) {
           return jsonResponse({
             ...RECOVERY,
