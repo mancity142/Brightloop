@@ -26,7 +26,15 @@ from app.models.invoices import (  # noqa: F401
     InvoiceStatus,
 )
 from app.models.outbox import OutboxEmail, OutboxStatus  # noqa: F401
-from app.models.payments import Payment, PaymentStatus  # noqa: F401
+from app.models.payments import (  # noqa: F401
+    DeclineClass,
+    Payment,
+    PaymentStatus,
+)
+from app.models.plan_changes import (  # noqa: F401
+    PlanChangeKind,
+    SubscriptionPlanChange,
+)
 from app.models.quotes import Quote, QuoteStatus  # noqa: F401
 from app.models.reconciliation import (  # noqa: F401
     BankStatement,

@@ -2763,3 +2763,177 @@ set - rejected: four signals already produce an actionable, explainable list,
 and the snapshots make the next iteration possible.
 
 ---
+
+## DECISIONS-074 - Decline classes drive advice and measurement, not automatic retries (Phase 65)
+
+**Context**: Until Phase 65 a failed gateway charge was only
+`payments.status = 'failed'`. The gateway's reason was discarded at the
+webhook boundary, so dunning sent the same four-step ladder regardless of
+whether the card had insufficient funds or had been reported stolen, and the
+platform could not say whether any recovery happened. Smart dunning was the
+weakest of the six target use cases.
+
+**Decision**:
+
+1. **Store the reason and a stable class.** Payments keep
+   `decline_code` (raw, bounded), `decline_message` (bounded) and
+   `decline_class` (`soft | hard | no_retry`). The class is captured at
+   decline time and stored, so changing the classification table never
+   rewrites history. A later success keeps the decline fields.
+2. **Classify conservatively.** Known gateway codes map through a versioned
+   code table; generic Razorpay envelopes additionally inspect the
+   description text. Any present but unrecognised reason is **hard**, never
+   soft. Any missing reason is **no class**: an expired Payment Link is a
+   failed status, not a card decline.
+3. **Policy is advice, not action.** `soft` recommends a retry in 2 days and a
+   different method if it fails again; `hard` asks for a new payment method
+   before any retry; `no_retry` says stop and contact support. The platform
+   stores no card credentials and never charges off-session, so no retry is
+   executed automatically.
+4. **Copy is class-aware; cadence is not.** Reminder and final-notice emails
+   carry the guidance for the newest decline on the invoice. The suspension
+   notice is excluded - it is about access ending and must not promise a
+   retry. `DUNNING_SCHEDULE_DAYS` and the state transitions are unchanged.
+5. **Recovery is measured, event-level, and labelled observational.** A
+   decline is recovered when the same invoice has a succeeded payment inside
+   the recovery window. Failures with no reason are reported as `unknown`, not
+   dropped. The dunning split (after a notice vs not) is reported as a signal
+   with an explicit non-causal note; there is no control group.
+6. **Human-in-the-loop only.** The report and the copilot tool are read-only;
+   neither can retry, refund, suspend or change a payment method.
+
+**Why**: A retry is a money decision. Retrying a stolen card, or guessing
+"retry" on an unknown decline, repeats a charge the issuer already refused;
+asking for a new method only costs the customer one extra step. Keeping the
+raw code next to the class means a later, better table can be evaluated
+against what actually happened. Measuring recovery per class is the only way
+to know whether the advice works, and stating that the comparison is
+observational prevents a plausible-looking number from being sold as lift. No
+automatic retries ship because the platform has nowhere safe to keep card
+credentials; pretending otherwise would be the dishonest version of this
+feature.
+
+**Rules**:
+- Never retry a `no_retry` instrument; never retry any instrument
+  automatically.
+- Unknown but present reasons classify as `hard`; missing reasons classify as
+  nothing.
+- Stored decline evidence is append-only history: duplicate notifications may
+  fill a missing code but must not overwrite an existing reason.
+- Do not change the dunning cadence or state machine from a decline class.
+- Recovery is event-level and observational; never present the dunning split
+  as causal lift.
+- Prometheus labels use known codes plus `other`; never label by raw gateway
+  strings.
+
+**Verification (2026-12-02, measured)**: 527 backend tests pass with 94.24%
+coverage against the 92% gate; `ruff` and `mypy` clean (124 source files);
+frontend `tsc -b` clean and vitest 31/31. Migration `0022_payment_declines`
+applies, reverts and re-applies cleanly on a scratch Postgres 16 database.
+Tests cover every code family, generic-code message resolution, the
+conservative default, duplicate-failure history, success after a decline,
+in-place and separate-payment recovery, the recovery window, legacy unknown
+failures, class-aware notice copy and the gauges/counters.
+
+**Alternatives**: (a) retry soft declines automatically off-session -
+rejected: the platform stores no card credentials, and a real retry needs
+gateway subscriptions or a vault; (b) treat every failure the same and keep
+the fixed ladder - rejected: the customer is told nothing useful and recovery
+cannot be measured; (c) default unknown codes to soft so more money is
+retried - rejected: a wrong retry repeats a refused charge, which is worse
+than asking once for a new method; (d) store only the class and drop the raw
+code - rejected: history would be rewritten by every table change and the raw
+reason is the audit evidence; (e) accelerate suspension for hard declines -
+rejected: that is a money/state decision disguised as a copy tweak; (f) ship a
+learned retry-timing model - rejected: there is no outcome history yet and
+DECISIONS-071 forbids serving an unvalidated model.
+
+---
+
+## DECISIONS-075 - Plan changes are durable history; the forecast stays mechanical and the backtest is scoped (Phase 66)
+
+**Context**: The forecast could only subtract known cancellations from
+current MRR. Expansion and contraction were invisible: `subscriptions` keeps
+only the current plan, and the `subscription.plan_changed` webhook event is
+dropped entirely when the customer has no active endpoint. Nothing the
+forecast produced was ever stored, so the projection itself could not be
+scored later. Forecasting was the weakest remaining intelligence cell.
+
+**Decision**:
+
+1. **Record every committed plan change unconditionally** in an append-only
+   `subscription_plan_changes` table, in the same transaction as the
+   subscription update. Store the from/to plan, price, amount and quantity,
+   the currency, the monthly-normalised delta, the change kind, the proration
+   invoice and the actor. `subscriptions` stays the audited source of truth;
+   this is derived history, like the churn snapshots.
+2. **Keep the base projection mechanical.** A plan change is already reflected
+   in current MRR; extrapolating it into the base as well would double count.
+   No trend is invented.
+3. **Offer the run-rate as a separate, gated scenario.** It repeats the
+   observed 90-day net delta once per month, per horizon, and only after 90
+   days of history and 10 changes. Below that it is absent with a reason. It
+   is labelled an assumption, never the base forecast, uses the unrounded net
+   so rounding cannot accumulate, and floors at zero MRR.
+4. **Backtest only what can be backtested honestly.** The per-step
+   dunning-recovery rate is fitted on an older train window and scored on a
+   later test window whose outcome is fully resolved, using the Brier score
+   against an overall-rate baseline. Scores are withheld below 20 train and
+   10 test attempts. An unseen test step falls back to the overall train rate.
+5. **State the inference limits in the response.** The backtest note says the
+   dunning step is not randomised, so the result is association, not lift, and
+   that the MRR projection is not what is scored. No model is served
+   (DECISIONS-071).
+
+**Why**: The forecast needs history to say anything about expansion, and the
+webhook event was the wrong place to get it because it is conditional on a
+subscriber existing. Writing history in the same transaction makes a
+rolled-back change leave no row and a committed change impossible to miss.
+Gating the run-rate keeps a handful of early changes from being presented as a
+trend; making it a separate scenario means the base number stays defensible
+even when the scenario is wrong. Backtesting the recovery input is the only
+honest validation available today - the MRR projection has no stored past
+versions - and the Brier comparison answers a real question: did the step
+split add information beyond a single average rate? Saying "association, not
+lift" prevents a plausible number from being sold as causal.
+
+**Rules**:
+- Plan-change rows are append-only; never update or delete one. Corrections
+  are new rows.
+- Never write a plan-change row for a preview or a rejected change; write it
+  in the same transaction as the commit.
+- Normalise every delta to a monthly amount before storing or comparing it.
+- Never add the run-rate scenario to `projected_mrr_by_currency`; it is a
+  separate field with its own gate and assumption text.
+- Withhold backtest scores below the sample guards; never fill a missing step
+  rate with zero.
+- Never describe the backtest as lift, and never claim the MRR projection is
+  validated.
+
+**Verification (2026-12-03, measured)**: 546 backend tests pass with 94.45%
+coverage against the 92% gate; `ruff` and `mypy` clean (127 source files);
+frontend `tsc -b` clean and vitest 32/32. Migration
+`0023_plan_change_history` applies, reverts and re-applies cleanly on a
+scratch Postgres 16 database. Tests cover upgrade/downgrade deltas, proration
+linkage, preview and rejected no-ops, ordering, the no-webhook case, the
+empty/sparse/available run-rate paths with hand-computed 30/60/90 scenarios,
+and a hand-computed Brier comparison (0.195 vs 0.2225) with the unseen-step
+fallback.
+
+**Alternatives**: (a) reconstruct history from `audit_logs` JSONB - rejected:
+it is an audit trail, not a typed history, and the normalisation and actor
+semantics would be re-derived on every read; (b) rely on the
+`subscription.plan_changed` webhook event - rejected: it is dropped when no
+endpoint is subscribed, which is the common case; (c) extrapolate plan changes
+into the base projection - rejected: double counting and an invented trend;
+(d) show the run-rate immediately - rejected: a handful of changes is noise,
+and the UI would imply a confidence the data cannot support; (e) backtest the
+MRR projection against current state - rejected: there are no stored past
+projections, so any score would be fabricated; (f) train a model on the new
+history - rejected: 90 days of one-sided data cannot support one, and
+DECISIONS-071 forbids serving an unvalidated model; (g) record quantity-only
+changes in the same table now - deferred: they take effect at renewal with no
+proration, and mixing them with immediate plan changes would muddy the delta
+semantics.
+
+---

@@ -3277,3 +3277,195 @@ training set a later model must beat. Rationale in DECISIONS-073.
 - Phase 66: forecast v2 with plan-change history and a backtest harness.
 - Phase 69: train on these snapshots plus outcomes, require a time-based
   split and a precision@k win over this rule before serving.
+
+---
+
+## Phase 65 - Gateway decline codes, class-aware dunning and measured recovery (2026-12-02)
+
+**Status**: Done. A failed charge now keeps the gateway's reason and a
+soft/hard/no_retry classification; dunning copy reflects it and recovery is
+measured per class. Automated retries are still deliberately absent. Smart
+dunning moves from ~4/10 to ~7/10; the copilot and workflow surface move up
+slightly. Rationale in DECISIONS-074.
+
+**Done**
+
+- **Decline evidence on `payments`** (migration `0022_payment_declines`):
+  `decline_code` (raw gateway code, bounded to 50), `decline_class`
+  (`soft | hard | no_retry`) and `decline_message` (bounded to 500), with a
+  CHECK constraint and `(decline_class, created_at)` index. The class is stored
+  separately from the code so a later policy change cannot rewrite history.
+- **Classification and policy table** (`services/declines.py`): known
+  Stripe/Razorpay codes map to a class; when Razorpay reports a generic
+  `BAD_REQUEST_ERROR`/`payment_failed`, the description text is scanned for
+  hints. Unrecognised but present reasons are **hard**, never soft; a missing
+  reason (for example an expired Payment Link) is not a decline and gets no
+  class. `POLICY_VERSION` marks the table; soft retries in 2 days, hard asks
+  for a new method first, no_retry stops and routes to support.
+- **Webhook normalisation carries the reason**: Razorpay from
+  `error_code`/`error_reason`/`error_description`, Stripe from
+  `failure_code`/`failure_message` or a nested `last_payment_error`. The
+  mock/chaos schema accepts the fields optionally, so existing drivers are
+  unchanged.
+- **Faithful persistence**: the reason is recorded once. A duplicate failure
+  may fill a missing code but never overwrites the first; a later success
+  keeps the decline fields as recovery evidence.
+- **Recovery report** (`services/recovery.py`,
+  `GET /admin/payments/decline-recovery`): declines grouped by class and top
+  code, recovered attempts, rate, median days, and an explicitly
+  observational dunning split (after a notice vs not). Measurement is
+  event-level; legacy failures with no reason are reported as `unknown`, not
+  dropped. The response carries `policy_version` and a non-causal note.
+- **Class-aware notices** (`services/dunning.py`): reminder and final notice
+  carry the guidance for the newest decline reason on the invoice, fetched in
+  one set-based query per run. Suspension is excluded because it is about
+  access ending. The ladder cadence (`0,3,7,10`) is unchanged: only copy is
+  class-aware.
+- **Observability**: `bl_payment_declines_total{gateway,decline_class,code}`
+  (known codes only, else `other`),
+  `bl_dunning_decline_notices_total{decline_class,kind}`, and
+  `bl_decline_recovery_rate{window,decline_class}` with a zero series for
+  every class, each in its own failure-isolated block.
+- **Copilot and UI**: a seventh read-only tool `decline_recovery`, routed by
+  "declin", "retry", "dunning" and "recover", plus a "Decline recovery"
+  section on the admin intelligence page showing class rate, median days and
+  the observed split. The note is rendered verbatim.
+- **Typing cleanup**: `DunningAttempt.created_at` is now `Mapped[datetime]`,
+  which removed a cast in the forecast service.
+
+**Verification (measured)**
+
+- **527 backend tests pass** (up from 475 at the Phase 64 close), coverage
+  **94.24%** against the 92% gate; `ruff` clean; `mypy` clean (124 source
+  files).
+- Frontend `tsc -b` clean and vitest **31/31**.
+- Migration `0022_payment_declines` applies, reverts to `0021_churn_risk` and
+  re-applies cleanly on a scratch Postgres 16 database.
+- Recovery was exercised with in-place recovery (failed then succeeded on the
+  same link), a separate later payment, a recovery outside the window, a
+  no-retry decline with no recovery, and a legacy failure with no reason.
+
+**Known issues**
+
+- **No automatic retries.** The platform stores no card credentials, so it
+  cannot charge off-session. The policy is advisory plus message selection
+  plus measurement; real automated retries need gateway-side subscriptions or
+  a card vault.
+- **Recovery is observational, not causal.** There is no control group; the
+  dunning split is a signal, never lift. Event-level counting means two
+  declines on one invoice can both be followed by a single success.
+- **The mapping is hand-set and versioned, not learned.** Unknown reasons are
+  hard by design, which may ask some customers for a new method unnecessarily.
+  Generic gateway codes depend on the message text hint list.
+- **The ladder cadence is unchanged.** Only the copy is class-aware; a soft
+  decline does not accelerate or add a step.
+- **No chargeback or fraud linkage.** Decline codes are not reconciled with
+  disputes, and there is no fraud scoring (DECISIONS-071).
+- **No retry-timing model.** The 2-day soft retry is a fixed policy, not a
+  learned optimum; timing optimisation remains future work.
+
+**Next**
+
+- Phase 66: forecast v2 with plan-change history and a backtest harness.
+- Phase 67: copilot actions with explicit confirmation and an audit trail.
+- Phase 68: usage-based pricing on the Phase 63 facts.
+- Phase 69: train on the churn snapshots plus outcomes, require a time-based
+  split and a precision@k win over the Phase 64 rule before serving.
+
+---
+
+## Phase 66 - Plan-change history, forecast v2 and a measured backtest (2026-12-03)
+
+**Status**: Done. The forecast keeps its mechanical base but can now show what
+actually changed, offer a separately-labelled run-rate scenario once the
+history is worth reading, and score its dunning-recovery input on a later
+window. Forecasting moves from ~5/10 to ~6.5/10: the projection itself is
+still mechanical and still not backtested, and no model is served. Rationale
+in DECISIONS-075.
+
+**Done**
+
+- **`subscription_plan_changes`** (migration `0023_plan_change_history`): one
+  immutable row per committed plan change, written in the same transaction as
+  the subscription update. It stores the from/to plan, price, unit amount and
+  quantity, the currency, the **monthly-normalised** MRR delta, the change
+  kind (`upgrade | downgrade | lateral`), the proration invoice and the actor.
+  The monthly normalisation means a monthly <-> yearly move cannot masquerade
+  as a giant upgrade. Rows are append-only with no update/delete path;
+  `subscriptions` remains the audited source of truth.
+- **Unconditional write**: the existing `subscription.plan_changed` webhook
+  event is skipped entirely when the customer has no active endpoint, so it
+  was never a history. The new row is written regardless; a test asserts the
+  table is populated while zero webhook events exist.
+- **`GET /subscriptions/{id}/plan-changes`**: oldest-first history behind the
+  existing subscription access check, so owners see their own and staff see
+  all, and another customer gets a 404/403 rather than data.
+- **Forecast v2** (`services/forecast_service.py`): the report gains
+  `plan_change_activity` with 30- and 90-day windows (upgrade, downgrade and
+  lateral counts plus the net MRR delta per currency), the history coverage in
+  days and the first change timestamp.
+- **Gated run-rate scenario**: a separate `run_rate_scenario_by_currency` per
+  horizon repeats the observed 90-day net delta. It is `null` until there are
+  at least **90 days** of history and **10 changes**, and the reason is
+  returned instead. It is explicitly not part of the base projection; the
+  unrounded net is used so display rounding cannot accumulate across horizons,
+  and a negative run-rate is floored at zero MRR.
+- **Backtest harness** (`services/forecast_backtest.py`,
+  `GET /admin/forecast/backtest`): fits the per-step dunning-recovery rate on
+  an older train window, scores it on a later test window whose 30-day outcome
+  is fully resolved, and reports the Brier score next to a baseline that
+  always predicts the overall train rate. A step unseen in train falls back to
+  that overall rate rather than a fake zero. Scores are withheld below **20
+  train** and **10 test** attempts, with the reason returned; windows are
+  bounded query parameters. The report states that dunning step is not
+  randomised, so a lower Brier score is association, not lift, and that the
+  MRR projection is not what is being scored.
+- **Typed schemas and UI**: the response models cover the new blocks; the admin
+  intelligence page prints the 30-day plan-change counts and net delta, shows
+  the run-rate scenario with its assumption when available, and otherwise
+  states that it is withheld with the reason.
+
+**Verification (measured)**
+
+- **546 backend tests pass** (up from 527 at the Phase 65 close), coverage
+  **94.45%** against the 92% gate; `ruff` clean; `mypy` clean (127 source
+  files).
+- Frontend `tsc -b` clean and vitest **32/32** (a new test covers the
+  available run-rate path; the existing forecast test asserts the withheld
+  reason).
+- Migration `0023_plan_change_history` applies, reverts to
+  `0022_payment_declines` and re-applies cleanly on a scratch Postgres 16
+  database.
+- 19 new backend tests: 7 plan-change history (upgrade/downgrade deltas,
+  proration linkage, preview and rejected no-ops, ordering, no-webhook
+  independence), 3 forecast v2 (empty, gated-available with hand-computed
+  30/60/90 scenarios, long-but-sparse), and 9 backtest (insufficient path, a
+  hand-computed 20/12 matrix at Brier 0.195 vs baseline 0.2225, unseen-step
+  fallback, auth and window validation).
+
+**Known issues**
+
+- **History starts now.** Rows written before `0023` are gone except the
+  current plan, so the run-rate gate stays closed for 90 days after deploy.
+  There is no backfill from audit logs, and no synthetic history is invented.
+- **Quantity-only changes are not recorded.** `PATCH /subscriptions/{id}`
+  changes quantity without a proration or a history row; only plan changes
+  through `POST /subscriptions/{id}/plan-change` are captured.
+- **The MRR projection is not backtested.** The platform never stored past
+  projections and `cancel_at_period_end` is current state, not a historical
+  schedule. Only the dunning-recovery input is scored.
+- **The backtest is association, not lift.** Dunning step is not randomised;
+  later steps select older, harder invoices. It is one time-based split, not
+  walk-forward, and Brier score is a probability metric, not a decision-
+  threshold metric.
+- **The run-rate assumes stationarity.** It repeats one 90-day net delta; it
+  has no seasonality, no per-plan hazard and no contraction model.
+- **Still no trained model** (DECISIONS-071). The scenario and the rule remain
+  deterministic, explainable arithmetic.
+
+**Next**
+
+- Phase 67: copilot actions with explicit confirmation and an audit trail.
+- Phase 68: usage-based pricing on the Phase 63 facts.
+- Phase 69: train on the churn snapshots plus outcomes, require a time-based
+  split and a precision@k win over the Phase 64 rule before serving.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import enum
 import uuid
+from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
@@ -58,6 +59,6 @@ class DunningAttempt(Base):
     # outbox's job and may happen seconds later or be retried for hours;
     # true here means "durably queued", never "the recipient received it".
     email_queued: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_at: Mapped[object] = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()", nullable=False
     )

@@ -6,6 +6,7 @@ import type {
   AnomalyReport,
   ChurnRiskReport,
   CopilotAnswer,
+  DeclineRecoveryReport,
   ForecastReport,
 } from "../../api/types";
 import { AdminIntelligence } from "./AdminIntelligence";
@@ -41,14 +42,49 @@ const FORECAST: ForecastReport = {
     projected_mrr_by_currency: [{ currency: "INR", amount_minor: 99_900 }],
     scheduled_drops_by_currency: [],
     expected_recovery_by_currency: [],
+    run_rate_scenario_by_currency: null,
   })),
   current_mrr_by_currency: [{ currency: "INR", amount_minor: 99_900 }],
   dunning_recovery_rates: { "1": 0.5 },
+  plan_change_activity: {
+    first_change_at: null,
+    coverage_days: 0,
+    lookback_days: 90,
+    changes_in_window: 0,
+    windows: [
+      {
+        days: 30,
+        upgrades: 0,
+        downgrades: 0,
+        lateral: 0,
+        net_mrr_delta_by_currency: [],
+      },
+      {
+        days: 90,
+        upgrades: 0,
+        downgrades: 0,
+        lateral: 0,
+        net_mrr_delta_by_currency: [],
+      },
+    ],
+    run_rate: {
+      available: false,
+      reason: "Only 0 day(s) of plan-change history; need 90.",
+      observed_days: 0,
+      monthly_net_delta_by_currency: [],
+      assumption: "Repeats the net plan-change delta once per month.",
+    },
+  },
   basis: {
     billable_subscriptions: 1,
     scheduled_cancellations: 0,
     past_due_invoices: 0,
     recovery_window_days: 30,
+    plan_change_history: {
+      lookback_days: 90,
+      changes_in_window: 0,
+      run_rate_available: false,
+    },
     method: "Mechanical projection from committed rows.",
   },
 };
@@ -82,13 +118,76 @@ const CHURN: ChurnRiskReport = {
   ],
 };
 
-function stubApi() {
+const EMPTY_STATS = {
+  declines: 0,
+  recovered: 0,
+  recovery_rate: 0,
+  median_days_to_recovery: null,
+};
+
+const RECOVERY: DeclineRecoveryReport = {
+  as_of: "2026-12-01T00:00:00+00:00",
+  window_days: 30,
+  recovery_window_days: 30,
+  policy_version: "2026-12-dunning-1",
+  totals: {
+    declines: 1,
+    recovered: 1,
+    recovery_rate: 1,
+    median_days_to_recovery: 2,
+  },
+  by_class: [
+    {
+      decline_class: "soft",
+      label: "Temporary decline",
+      retryable: true,
+      next_retry_days: 2,
+      recommended_action:
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      declines: 1,
+      recovered: 1,
+      recovery_rate: 1,
+      median_days_to_recovery: 2,
+    },
+  ],
+  by_code: [
+    {
+      code: "insufficient_funds",
+      decline_class: "soft",
+      declines: 1,
+      recovered: 1,
+      recovery_rate: 1,
+      median_days_to_recovery: 2,
+    },
+  ],
+  dunning_observed: {
+    after_attempt: { ...EMPTY_STATS, declines: 1, recovered: 1, recovery_rate: 1 },
+    no_attempt: EMPTY_STATS,
+  },
+  policies: [
+    {
+      decline_class: "soft",
+      label: "Temporary decline",
+      retryable: true,
+      next_retry_days: 2,
+      recommended_action:
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      customer_guidance: "Your last payment was declined for a temporary reason.",
+    },
+  ],
+  note: "Event-level and observational; not causal.",
+};
+
+function stubApi(forecast: ForecastReport = FORECAST) {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/admin/anomalies")) return jsonResponse(ANOMALIES);
-      if (url.endsWith("/admin/forecast")) return jsonResponse(FORECAST);
+      if (url.endsWith("/admin/forecast")) return jsonResponse(forecast);
       if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
+      if (url.endsWith("/admin/payments/decline-recovery")) {
+        return jsonResponse(RECOVERY);
+      }
       if (url.endsWith("/admin/copilot/ask")) return jsonResponse(ANSWER);
       throw new Error(`Unexpected request: ${url}`);
     },
@@ -114,6 +213,74 @@ describe("AdminIntelligence", () => {
     expect(screen.getByText("30-day MRR")).toBeTruthy();
     expect(screen.getByText("60-day MRR")).toBeTruthy();
     expect(screen.getByText("90-day MRR")).toBeTruthy();
+    // No plan-change history: activity is shown as zero, the run-rate
+    // scenario is explicitly withheld with its reason.
+    expect(screen.getByText(/Plan changes \(last 30 days\)/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Run-rate scenario withheld: Only 0 day\(s\) of plan-change history/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows plan-change activity and the gated run-rate scenario", async () => {
+    stubApi({
+      ...FORECAST,
+      horizons: FORECAST.horizons.map((horizon) => ({
+        ...horizon,
+        run_rate_scenario_by_currency: [
+          { currency: "INR", amount_minor: 103_900 },
+        ],
+      })),
+      plan_change_activity: {
+        first_change_at: "2026-09-01T00:00:00+00:00",
+        coverage_days: 90,
+        lookback_days: 90,
+        changes_in_window: 10,
+        windows: [
+          {
+            days: 30,
+            upgrades: 2,
+            downgrades: 1,
+            lateral: 0,
+            net_mrr_delta_by_currency: [{ currency: "INR", amount_minor: 4_000 }],
+          },
+          {
+            days: 90,
+            upgrades: 6,
+            downgrades: 4,
+            lateral: 0,
+            net_mrr_delta_by_currency: [{ currency: "INR", amount_minor: 4_000 }],
+          },
+        ],
+        run_rate: {
+          available: true,
+          reason: null,
+          observed_days: 90,
+          monthly_net_delta_by_currency: [
+            { currency: "INR", amount_minor: 1_333 },
+          ],
+          assumption: "Repeats the net plan-change delta once per month.",
+        },
+      },
+      basis: {
+        ...FORECAST.basis,
+        plan_change_history: {
+          lookback_days: 90,
+          changes_in_window: 10,
+          run_rate_available: true,
+        },
+      },
+    });
+    render(<AdminIntelligence />);
+
+    expect(
+      await screen.findByText(/2 upgrade\(s\), 1 downgrade\(s\), 0 lateral/),
+    ).toBeTruthy();
+    expect(screen.getByText(/Run-rate scenario \(30 days\):/)).toBeTruthy();
+    expect(
+      screen.getByText(/Repeats the net plan-change delta once per month/),
+    ).toBeTruthy();
   });
 
   it("shows churn risk with its score, reason and suggested action", async () => {
@@ -126,6 +293,20 @@ describe("AdminIntelligence", () => {
     expect(
       screen.getByText("Confirm the cancellation date and ask for the reason."),
     ).toBeTruthy();
+  });
+
+  it("shows decline recovery with the class policy and observed split", async () => {
+    stubApi();
+    render(<AdminIntelligence />);
+
+    expect(await screen.findByText("Temporary decline")).toBeTruthy();
+    expect(screen.getByText(/1\/1 recovered ·/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Retry in 2 days; if it fails again, ask for a different payment method.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/not causal/)).toBeTruthy();
   });
 
   it("asks the copilot and shows the read-only answer", async () => {
@@ -157,6 +338,13 @@ describe("AdminIntelligence", () => {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
         }
         if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
+        if (url.endsWith("/admin/payments/decline-recovery")) {
+          return jsonResponse({
+            ...RECOVERY,
+            totals: { ...EMPTY_STATS },
+            by_class: [],
+          });
+        }
         return jsonResponse(FORECAST);
       }),
     );

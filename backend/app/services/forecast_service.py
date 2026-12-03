@@ -17,9 +17,10 @@ The service is read-only and aggregate-only.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -28,11 +29,15 @@ from app.core.clock import utcnow
 from app.models.catalog import IntervalUnit, Plan
 from app.models.dunning import DunningAttempt
 from app.models.invoices import Invoice, InvoiceStatus
+from app.models.plan_changes import SubscriptionPlanChange
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.services.analytics_service import normalize_to_month
 
 HORIZONS = (30, 60, 90)
 RECOVERY_WINDOW_DAYS = 30
+PLAN_CHANGE_LOOKBACK_DAYS = 90
+PLAN_CHANGE_MIN_EVENTS = 10
+PLAN_CHANGE_MIN_COVERAGE_DAYS = 90
 BILLABLE_STATUSES = (SubscriptionStatus.active, SubscriptionStatus.past_due)
 
 
@@ -72,6 +77,7 @@ class ForecastService:
 
         rates = self._recovery_rates()
         recoverable = self._recoverable_exposure(rates)
+        plan_changes = self._plan_change_activity()
 
         horizons: list[dict[str, Any]] = []
         for days in HORIZONS:
@@ -90,6 +96,13 @@ class ForecastService:
                     "projected_mrr_by_currency": _amounts(projected),
                     "scheduled_drops_by_currency": _amounts(drops),
                     "expected_recovery_by_currency": _amounts(recoverable),
+                    "run_rate_scenario_by_currency": (
+                        self._run_rate_scenario(
+                            projected,
+                            plan_changes,
+                            horizon_days=days,
+                        )
+                    ),
                 }
             )
 
@@ -98,18 +111,60 @@ class ForecastService:
             "horizons": horizons,
             "current_mrr_by_currency": _amounts(current_mrr),
             "dunning_recovery_rates": rates,
+            "plan_change_activity": plan_changes,
             "basis": {
                 "billable_subscriptions": len(subscriptions),
                 "scheduled_cancellations": len(scheduled),
                 "past_due_invoices": self._past_due_count(),
                 "recovery_window_days": RECOVERY_WINDOW_DAYS,
+                "plan_change_history": {
+                    "lookback_days": PLAN_CHANGE_LOOKBACK_DAYS,
+                    "changes_in_window": plan_changes["changes_in_window"],
+                    "run_rate_available": plan_changes["run_rate"]["available"],
+                },
                 "method": (
                     "Mechanical: current MRR minus scheduled cancellations; "
                     "dunning recovery is the historical paid-after-attempt rate, "
-                    "applied to today's overdue balances. No trend is extrapolated."
+                    "applied to today's overdue balances. No trend is extrapolated "
+                    "into the base projection. The optional run-rate scenario "
+                    "repeats the observed net plan-change delta, and is absent "
+                    "until the history is long and large enough."
                 ),
             },
         }
+
+    def _run_rate_scenario(
+        self,
+        projected: dict[str, int],
+        activity: dict[str, Any],
+        *,
+        horizon_days: int,
+    ) -> list[dict[str, object]] | None:
+        """Repeat the observed net plan-change delta; never invent one.
+
+        This is a separate scenario, not the base projection. It is absent
+        until there are at least 90 days of history and 10 changes, because a
+        run-rate fitted to a handful of events is noise dressed as a forecast.
+        A negative run-rate can never make MRR negative.
+        """
+        run_rate = activity["run_rate"]
+        if not run_rate["available"]:
+            return None
+        # Use the unrounded 90-day net so rounding the displayed monthly
+        # figure does not accumulate drift across horizons.
+        net = {
+            row["currency"]: int(row["amount_minor"])
+            for row in activity["windows"][-1]["net_mrr_delta_by_currency"]
+        }
+        scenario: dict[str, int] = {}
+        for currency, amount in projected.items():
+            delta = round(
+                net.get(currency, 0)
+                * horizon_days
+                / PLAN_CHANGE_LOOKBACK_DAYS
+            )
+            scenario[currency] = max(0, amount + delta)
+        return _amounts(scenario)
 
     # -- inputs ------------------------------------------------------------
 
@@ -138,6 +193,109 @@ class ForecastService:
             for currency, unit, amount, quantity, cancel, end in rows
         ]
 
+    def _plan_change_activity(self) -> dict[str, Any]:
+        """Recent upgrades/downgrades and a gated run-rate.
+
+        The base forecast never extrapolates. This block exposes what actually
+        changed and offers a clearly-labelled run-rate scenario only once the
+        history is long enough to be worth reading.
+        """
+        first = self._session.scalar(
+            select(func.min(SubscriptionPlanChange.created_at))
+        )
+        since = self._now - timedelta(days=PLAN_CHANGE_LOOKBACK_DAYS)
+        rows = self._session.execute(
+            select(
+                SubscriptionPlanChange.currency,
+                SubscriptionPlanChange.mrr_delta_minor,
+                SubscriptionPlanChange.change_kind,
+                SubscriptionPlanChange.created_at,
+            )
+            .where(
+                SubscriptionPlanChange.created_at >= since,
+                SubscriptionPlanChange.created_at <= self._now,
+            )
+            .order_by(SubscriptionPlanChange.created_at)
+        ).all()
+        coverage_days = (
+            max(0, int((self._now - first).total_seconds() // 86400))
+            if first is not None
+            else 0
+        )
+        total = len(rows)
+        reason: str | None = None
+        if coverage_days < PLAN_CHANGE_MIN_COVERAGE_DAYS:
+            reason = (
+                f"Only {coverage_days} day(s) of plan-change history; "
+                f"need {PLAN_CHANGE_MIN_COVERAGE_DAYS}."
+            )
+        elif total < PLAN_CHANGE_MIN_EVENTS:
+            reason = (
+                f"Only {total} plan change(s) in the last "
+                f"{PLAN_CHANGE_LOOKBACK_DAYS} days; need "
+                f"{PLAN_CHANGE_MIN_EVENTS}."
+            )
+        available = reason is None
+
+        monthly: list[dict[str, object]] = []
+        if available:
+            net: dict[str, int] = {}
+            for currency, delta, _kind, _created in rows:
+                net[currency] = net.get(currency, 0) + int(delta)
+            monthly = _amounts(
+                {
+                    currency: round(
+                        amount * 30 / PLAN_CHANGE_LOOKBACK_DAYS
+                    )
+                    for currency, amount in net.items()
+                }
+            )
+
+        return {
+            "first_change_at": first.isoformat() if first is not None else None,
+            "coverage_days": coverage_days,
+            "lookback_days": PLAN_CHANGE_LOOKBACK_DAYS,
+            "changes_in_window": total,
+            "windows": [
+                self._plan_change_window(rows, days=30),
+                self._plan_change_window(rows, days=90),
+            ],
+            "run_rate": {
+                "available": available,
+                "reason": reason,
+                "observed_days": min(
+                    PLAN_CHANGE_LOOKBACK_DAYS, coverage_days
+                ),
+                "monthly_net_delta_by_currency": monthly,
+                "assumption": (
+                    "Repeats the net plan-change delta observed over the last "
+                    f"{PLAN_CHANGE_LOOKBACK_DAYS} days once per month. It is a "
+                    "scenario, not a prediction and not part of the base "
+                    "projection."
+                ),
+            },
+        }
+
+    def _plan_change_window(
+        self, rows: Sequence[Any], *, days: int
+    ) -> dict[str, Any]:
+        cutoff = self._now - timedelta(days=days)
+        selected = [row for row in rows if row.created_at >= cutoff]
+        counts = {"upgrade": 0, "downgrade": 0, "lateral": 0}
+        net: dict[str, int] = {}
+        for currency, delta, kind, _created in selected:
+            key = getattr(kind, "value", str(kind))
+            if key in counts:
+                counts[key] += 1
+            net[currency] = net.get(currency, 0) + int(delta)
+        return {
+            "days": days,
+            "upgrades": counts["upgrade"],
+            "downgrades": counts["downgrade"],
+            "lateral": counts["lateral"],
+            "net_mrr_delta_by_currency": _amounts(net),
+        }
+
     def _recovery_rates(self) -> dict[str, float]:
         """Per dunning step: share of attempts followed by payment in 30 days."""
         rows = self._session.execute(
@@ -151,7 +309,7 @@ class ForecastService:
         recovered: dict[int, int] = {}
         for attempt_number, created_at, paid_at in rows:
             totals[attempt_number] = totals.get(attempt_number, 0) + 1
-            created = cast(datetime, created_at) if created_at is not None else None
+            created = created_at
             if (
                 paid_at is not None
                 and created is not None

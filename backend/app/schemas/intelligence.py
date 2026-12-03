@@ -39,6 +39,39 @@ class ForecastHorizonOut(BaseModel):
     projected_mrr_by_currency: list[AmountOut]
     scheduled_drops_by_currency: list[AmountOut]
     expected_recovery_by_currency: list[AmountOut]
+    # None until plan-change history is long and large enough (Phase 66).
+    run_rate_scenario_by_currency: list[AmountOut] | None = None
+
+
+class PlanChangeWindowOut(BaseModel):
+    days: int
+    upgrades: int
+    downgrades: int
+    lateral: int
+    net_mrr_delta_by_currency: list[AmountOut]
+
+
+class PlanChangeRunRateOut(BaseModel):
+    available: bool
+    reason: str | None
+    observed_days: int
+    monthly_net_delta_by_currency: list[AmountOut]
+    assumption: str
+
+
+class PlanChangeActivityOut(BaseModel):
+    first_change_at: datetime | None
+    coverage_days: int
+    lookback_days: int
+    changes_in_window: int
+    windows: list[PlanChangeWindowOut]
+    run_rate: PlanChangeRunRateOut
+
+
+class PlanChangeHistoryBasisOut(BaseModel):
+    lookback_days: int
+    changes_in_window: int
+    run_rate_available: bool
 
 
 class ForecastBasisOut(BaseModel):
@@ -46,6 +79,7 @@ class ForecastBasisOut(BaseModel):
     scheduled_cancellations: int
     past_due_invoices: int
     recovery_window_days: int
+    plan_change_history: PlanChangeHistoryBasisOut
     method: str
 
 
@@ -54,7 +88,41 @@ class ForecastReportOut(BaseModel):
     horizons: list[ForecastHorizonOut]
     current_mrr_by_currency: list[AmountOut]
     dunning_recovery_rates: dict[str, float]
+    plan_change_activity: PlanChangeActivityOut
     basis: ForecastBasisOut
+
+
+class BacktestStepOut(BaseModel):
+    step: str
+    train_attempts: int
+    train_rate: float
+    test_attempts: int
+    test_recovered: int
+    test_rate: float
+    absolute_error: float
+
+
+class ForecastBacktestOut(BaseModel):
+    as_of: datetime
+    train_days: int
+    test_days: int
+    recovery_window_days: int
+    train_window_start: datetime
+    train_window_end: datetime
+    test_window_start: datetime
+    test_window_end: datetime
+    train_attempts: int
+    test_attempts: int
+    insufficient_data: bool
+    reasons: list[str]
+    overall_train_rate: float | None
+    brier_score: float | None
+    baseline_brier_score: float | None
+    brier_improvement: float | None
+    predicted_recoveries: float | None
+    actual_recoveries: int | None
+    steps: list[BacktestStepOut]
+    note: str
 
 
 class CopilotQuestionIn(BaseModel):

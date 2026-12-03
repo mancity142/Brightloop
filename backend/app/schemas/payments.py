@@ -23,6 +23,9 @@ class PaymentOut(BaseModel):
     currency: str
     status: PaymentStatus
     note: str | None
+    decline_code: str | None
+    decline_class: str | None
+    decline_message: str | None
     created_at: datetime
     succeeded_at: datetime | None
 
@@ -45,6 +48,11 @@ class WebhookPayload(BaseModel):
     gateway_payment_id: str = Field(min_length=1, max_length=255)
     amount_minor: int = Field(gt=0)
     status: Literal["succeeded", "failed"] = "succeeded"
+    # Phase 65: the gateway's reason for a failed charge. Optional so existing
+    # integrations and the chaos driver keep working; the service classifies
+    # it and bounds the stored length.
+    decline_code: str | None = Field(default=None, max_length=50)
+    decline_message: str | None = Field(default=None, max_length=500)
 
 
 class RefundCreate(BaseModel):

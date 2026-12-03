@@ -10,6 +10,7 @@ import type {
   ChurnRiskReport,
   CopilotAnswer,
   CustomerOverview,
+  DeclineRecoveryReport,
   Discount,
   ErasureResult,
   ForecastReport,
@@ -167,6 +168,8 @@ export const intelligenceApi = {
   anomalies: () => api.get<AnomalyReport>("/admin/anomalies"),
   forecast: () => api.get<ForecastReport>("/admin/forecast"),
   churnRisk: () => api.get<ChurnRiskReport>("/admin/churn-risk"),
+  declineRecovery: () =>
+    api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>
     api.post<CopilotAnswer>("/admin/copilot/ask", { question }),
 };

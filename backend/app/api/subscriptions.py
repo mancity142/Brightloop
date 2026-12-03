@@ -14,6 +14,7 @@ from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.schemas.billing import (
     CancelRequest,
+    PlanChangeHistoryOut,
     PlanChangeOut,
     PlanChangePreviewOut,
     PlanChangeRequest,
@@ -21,6 +22,7 @@ from app.schemas.billing import (
     SubscriptionOut,
     SubscriptionUpdate,
 )
+from app.services.plan_changes import list_plan_changes
 from app.services.subscription_service import SubscriptionService
 
 router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
@@ -70,6 +72,21 @@ def get_subscription(
     actor: Annotated[User, Depends(get_current_user)],
 ) -> Subscription:
     return SubscriptionService(session).get_subscription(subscription_id, actor=actor)
+
+
+@router.get(
+    "/{subscription_id}/plan-changes",
+    response_model=list[PlanChangeHistoryOut],
+)
+def list_subscription_plan_changes(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> list:
+    """Committed plan changes for one subscription, oldest first."""
+    service = SubscriptionService(session)
+    service.get_subscription(subscription_id, actor=actor)
+    return list_plan_changes(session, subscription_id)
 
 
 @router.patch("/{subscription_id}", response_model=SubscriptionOut)

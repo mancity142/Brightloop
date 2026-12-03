@@ -25,6 +25,7 @@ from app.services.anomaly_service import AnomalyService
 from app.services.churn_service import ChurnService
 from app.services.forecast_service import ForecastService
 from app.services.ledger_invariants import check_ledger_invariants
+from app.services.recovery import RecoveryService
 
 router = APIRouter(tags=["health"])
 
@@ -342,6 +343,37 @@ def _render_db_gauges(session: Session) -> str:
             lines.append(
                 f'bl_db_churn_risk_customers{{tier="{tier}"}} '
                 f'{churn_counts.get(tier, 0)}'
+            )
+    # Decline recovery is another independently failing query (Phase 65). The
+    # 30-day window matches the default report; it is a trend gauge, not a
+    # ledger figure.
+    recovery_rates: dict[str, float] | None = None
+    try:
+        report = RecoveryService(session, now=now).report(
+            window_days=30, recovery_window_days=30
+        )
+        recovery_rates = {
+            row.decline_class: row.stats.recovery_rate for row in report.by_class
+        }
+    except Exception:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "metrics_decline_recovery_unavailable"
+        )
+    if recovery_rates is not None:
+        lines.extend(
+            [
+                "# HELP bl_decline_recovery_rate Share of decline events followed "
+                "by a succeeded payment within 30 days, by class.",
+                "# TYPE bl_decline_recovery_rate gauge",
+            ]
+        )
+        for decline_class in ("soft", "hard", "no_retry", "unknown"):
+            lines.append(
+                f'bl_decline_recovery_rate{{window="30d",'
+                f'decline_class="{decline_class}"}} '
+                f'{recovery_rates.get(decline_class, 0.0)}'
             )
     return "\n".join(lines)
 

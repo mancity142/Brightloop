@@ -37,6 +37,21 @@ class PaymentStatus(enum.StrEnum):
     unapplied = "unapplied"
 
 
+class DeclineClass(enum.StrEnum):
+    """What a gateway decline means for collection strategy (Phase 65).
+
+    ``soft`` declines are transient: asking the customer to retry is
+    reasonable. ``hard`` declines need a different instrument before a retry
+    can succeed. ``no_retry`` declines must never be retried on the same
+    instrument (lost, stolen, fraudulent). The class is stored on the payment
+    so history is not rewritten when the classification table changes.
+    """
+
+    soft = "soft"
+    hard = "hard"
+    no_retry = "no_retry"
+
+
 class Payment(Base):
     __tablename__ = "payments"
     __table_args__ = (
@@ -53,6 +68,12 @@ class Payment(Base):
             postgresql_where=None,
         ),
         Index("ix_payments_status_succeeded", "status", "succeeded_at"),
+        Index("ix_payments_decline_class_created", "decline_class", "created_at"),
+        CheckConstraint(
+            "decline_class IS NULL OR decline_class IN "
+            "('soft', 'hard', 'no_retry')",
+            name="ck_payments_decline_class",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -70,6 +91,23 @@ class Payment(Base):
         default=PaymentStatus.pending, index=True, nullable=False,
     )
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Decline evidence (Phase 65). All three are NULL for a payment that was
+    # never declined and for manual payments. ``decline_code`` keeps the raw
+    # gateway code verbatim (bounded), while ``decline_class`` is the
+    # decision-relevant classification captured at the time of the decline.
+    decline_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    decline_class: Mapped[DeclineClass | None] = mapped_column(
+        Enum(
+            DeclineClass,
+            native_enum=False,
+            length=20,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=True,
+    )
+    decline_message: Mapped[str | None] = mapped_column(
+        String(500), nullable=True
+    )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id"), nullable=True
     )

@@ -50,6 +50,7 @@ from app.services.billing_engine import (
     has_other_overdue_invoice,
     invoice_event_data,
 )
+from app.services.declines import CODE_TO_CLASS, classify_decline
 from app.services.gateways import MANUAL_GATEWAY, get_gateway
 from app.services.webhooks import emit_event
 
@@ -244,12 +245,18 @@ class PaymentService:
         gateway_payment_id: str,
         amount_minor: int,
         status: str,
+        decline_code: str | None = None,
+        decline_message: str | None = None,
     ) -> Payment:
         """Apply a gateway callback.
 
         Replays (payments already succeeded) return the payment without
         applying anything again; the unique index on
-        ``(gateway, gateway_payment_id)`` is the DB-level backstop.
+        ``(gateway, gateway_payment_id)`` is the DB-level backstop. A decline
+        reason is recorded once: a duplicate failure notification never
+        overwrites the first code, so the row stays a faithful account of the
+        attempt. A later success on the same link keeps the decline fields as
+        history.
         """
         if gateway_name == MANUAL_GATEWAY:
             raise ValidationError(
@@ -305,11 +312,27 @@ class PaymentService:
 
         if status != "succeeded":
             if payment.status == PaymentStatus.failed:
+                # A duplicate failure notification may be the first time we
+                # see the reason (some gateways send a bare failure first), so
+                # fill a missing code but never rewrite an existing one.
+                if payment.decline_code is None and decline_code:
+                    self._record_decline(
+                        payment,
+                        gateway_name=gateway_name,
+                        decline_code=decline_code,
+                        decline_message=decline_message,
+                    )
                 increment_counter(
                     "bl_webhooks_total", gateway=gateway_name, result="replay"
                 )
                 return payment  # duplicate failure notification
             payment.status = PaymentStatus.failed
+            self._record_decline(
+                payment,
+                gateway_name=gateway_name,
+                decline_code=decline_code,
+                decline_message=decline_message,
+            )
             increment_counter("bl_webhooks_total", gateway=gateway_name, result="failed")
             increment_counter("bl_payments_total", gateway=gateway_name, result="failed")
             return payment
@@ -363,6 +386,36 @@ class PaymentService:
             "bl_payments_total", gateway=gateway_name, result="applied"
         )
         return payment
+
+    def _record_decline(
+        self,
+        payment: Payment,
+        *,
+        gateway_name: str,
+        decline_code: str | None,
+        decline_message: str | None,
+    ) -> None:
+        """Persist the gateway's reason once, bounded and classified.
+
+        The code label on the counter is restricted to known codes so an
+        arbitrary gateway string cannot create unbounded Prometheus series.
+        """
+        code = decline_code.strip()[:50] if decline_code else None
+        message = decline_message.strip()[:500] if decline_message else None
+        decline_class = classify_decline(code, message)
+        if code is None and message is None and decline_class is None:
+            return
+        payment.decline_code = code
+        payment.decline_message = message
+        payment.decline_class = decline_class
+        increment_counter(
+            "bl_payment_declines_total",
+            doc="Payment declines by gateway, class and known gateway code "
+            "(unknown codes are labelled 'other').",
+            gateway=gateway_name,
+            decline_class=decline_class.value if decline_class else "unknown",
+            code=code if code in CODE_TO_CLASS else "other",
+        )
 
     # -- Application ----------------------------------------------------------------
 

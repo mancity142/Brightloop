@@ -41,6 +41,7 @@ from app.services.anomaly_service import AnomalyService
 from app.services.churn_service import ChurnService
 from app.services.customer360_service import Customer360Service
 from app.services.forecast_service import ForecastService
+from app.services.recovery import RecoveryService
 
 logger = structlog.get_logger(__name__)
 
@@ -91,6 +92,11 @@ class CustomerArgs(BaseModel):
 class ChurnArgs(BaseModel):
     limit: int = Field(default=5, ge=1, le=20)
     customer_id: uuid.UUID | None = None
+
+
+class DeclineRecoveryArgs(BaseModel):
+    window_days: int = Field(default=30, ge=1, le=365)
+    recovery_window_days: int = Field(default=30, ge=1, le=180)
 
 
 @dataclass(frozen=True)
@@ -231,6 +237,16 @@ def _churn_risk(session: Session, args: ChurnArgs) -> dict[str, Any]:
         "risks": [risk.as_dict() for risk in risks[: args.limit]],
     }
 
+
+def _decline_recovery(
+    session: Session, args: DeclineRecoveryArgs
+) -> dict[str, Any]:
+    return RecoveryService(session).report(
+        window_days=args.window_days,
+        recovery_window_days=args.recovery_window_days,
+    ).as_dict()
+
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="revenue_summary",
@@ -274,6 +290,16 @@ TOOLS: tuple[ToolSpec, ...] = (
         args_model=ChurnArgs,
         handler=_churn_risk,
     ),
+    ToolSpec(
+        name="decline_recovery",
+        description=(
+            "Payment decline recovery by class (soft/hard/no_retry) and code: "
+            "declines, recovered attempts, recovery rate and median days, plus "
+            "the observed dunning comparison."
+        ),
+        args_model=DeclineRecoveryArgs,
+        handler=_decline_recovery,
+    ),
 )
 
 _SPECS = {tool.name: tool for tool in TOOLS}
@@ -302,6 +328,11 @@ class DeterministicProvider:
             chosen.append("forecast")
         if any(word in text_lower for word in ("anomal", "duplicate", "spike", "fraud")):
             chosen.append("anomalies")
+        if any(
+            word in text_lower
+            for word in ("declin", "recover", "retry", "dunning")
+        ):
+            return [ToolInvocation("decline_recovery", {})]
         if any(word in text_lower for word in ("overdue", "past due", "dun", "collect")):
             chosen.append("overdue_invoices")
         if any(
@@ -338,10 +369,12 @@ class DeterministicProvider:
                 lines.append(_describe_customer(item.result))
             elif item.name == "churn_risk":
                 lines.append(_describe_churn(item.result))
+            elif item.name == "decline_recovery":
+                lines.append(_describe_decline_recovery(item.result))
         if not lines:
             return (
                 "I can read revenue, overdue invoices, anomalies, forecasts, "
-                "churn risk and one customer summary."
+                "churn risk, decline recovery and one customer summary."
             )
         return " ".join(lines)
 
@@ -545,6 +578,26 @@ def _describe_churn(result: dict[str, Any]) -> str:
         f"{row['action']}"
         for row in risks
     ) + "."
+
+
+def _describe_decline_recovery(result: dict[str, Any]) -> str:
+    totals = result.get("totals", {})
+    declines = int(totals.get("declines", 0))
+    if not declines:
+        return "No payment declines were recorded in the selected window."
+    recovered = int(totals.get("recovered", 0))
+    rate = round(float(totals.get("recovery_rate", 0.0)) * 100)
+    classes = "; ".join(
+        f"{row['decline_class']} {row['recovered']}/{row['declines']}"
+        for row in result.get("by_class", [])
+        if int(row.get("declines", 0)) > 0
+    )
+    detail = f" ({classes})" if classes else ""
+    return (
+        f"Decline recovery over {result.get('window_days')} days: "
+        f"{recovered} of {declines} attempts recovered ({rate}%){detail}. "
+        "Observational, not causal."
+    )
 
 
 def _first_uuid(value: str) -> uuid.UUID | None:
