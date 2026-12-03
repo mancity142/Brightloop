@@ -6,6 +6,7 @@ the OpenAPI document stay honest about what a flag or projection contains.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -139,3 +140,33 @@ class CopilotAnswerOut(BaseModel):
     answer: str
     provider: str
     tool_calls: list[CopilotToolCallOut]
+
+
+class CopilotActionProposeIn(BaseModel):
+    """A request to prepare, never execute, a whitelisted action."""
+
+    action: str = Field(min_length=1, max_length=40)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    ttl_minutes: int = Field(default=15, ge=1, le=60)
+
+
+class CopilotActionProposalOut(BaseModel):
+    """One proposal and its effective status.
+
+    ``status`` is derived: a pending proposal past its TTL is reported as
+    ``expired`` while the stored row is left untouched.
+    """
+
+    id: uuid.UUID
+    action: str
+    arguments: dict[str, Any]
+    summary: str
+    status: str
+    proposed_by_id: uuid.UUID
+    proposed_by_email: str | None = None
+    proposed_at: datetime
+    expires_at: datetime
+    decided_by_id: uuid.UUID | None = None
+    decided_by_email: str | None = None
+    decided_at: datetime | None = None
+    result: dict[str, Any] | None = None
