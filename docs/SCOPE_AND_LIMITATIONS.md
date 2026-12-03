@@ -55,9 +55,10 @@ path.
   snapshot) and a sixth copilot tool that reports it. Phase 66 adds durable
   plan-change history, a gated run-rate scenario and a Brier-score backtest
   of the dunning-recovery input; the base MRR projection is still
-  mechanical. What is *not* present: a trained churn model, dynamic or
-  optimised pricing, usage-based pricing, ML retry timing, and
-  payment-fraud scoring.
+  mechanical. Phase 67 adds human-confirmed copilot actions (pause/resume)
+  with a recorded proposer, decider and result. What is *not* present: a
+  trained churn model, dynamic or optimised pricing, usage-based pricing, ML
+  retry timing, and payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
@@ -284,6 +285,18 @@ path.
   is not randomised, so that result is association, not lift, and the run-rate
   assumes stationarity with no seasonality or per-plan hazard
   (DECISIONS-071, DECISIONS-075).
+- **Copilot actions are two-step and narrow (Phase 67).** A staff member
+  proposes `pause_subscription` or `resume_subscription`, and a human must
+  confirm; proposing is inert. The confirm executes through the existing
+  service with the confirming actor, so permissions and the audit trigger
+  still apply, and the proposal row records proposer, decider, arguments and
+  result. What does not exist: any other action (refund, discount, retry,
+  cancel, invoice), a separate approver role, notifications, bulk actions,
+  scheduled or triggered automation, and an undo endpoint. The LLM provider
+  cannot create, confirm or execute a proposal; proposals are human-authored.
+  Expiry (15 minutes by default) is derived from the stored TTL and never
+  rewritten; a confirmation that fails because the state changed leaves the
+  proposal pending until expiry (DECISIONS-076).
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
@@ -398,3 +411,16 @@ path.
 - Phase 66 added durable plan-change history, forecast plan-change windows and
   a gated run-rate scenario, and a Brier-score backtest of the
   dunning-recovery input; the suite grew from 527 to 546 tests.
+
+### Phase 67 update (measured, 2026-12-03)
+
+- Backend: **556 tests passed**, `ruff` clean, `mypy` clean (129 source
+  files), coverage **94.59%** against the 92% gate (measured locally).
+- Frontend: **34 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- Migration `0024_copilot_actions` applies, reverts to
+  `0023_plan_change_history` and re-applies cleanly on a scratch Postgres 16
+  database.
+- Phase 67 added human-confirmed pause/resume proposals with a recorded
+  proposer, decider, arguments and result; the suite grew from 546 to 556
+  tests.

@@ -3469,3 +3469,101 @@ in DECISIONS-075.
 - Phase 68: usage-based pricing on the Phase 63 facts.
 - Phase 69: train on the churn snapshots plus outcomes, require a time-based
   split and a precision@k win over the Phase 64 rule before serving.
+
+---
+
+## Phase 67 - Human-confirmed copilot actions with a recorded decision (2026-12-03)
+
+**Status**: Done. The copilot feature area gains its first mutation path, and
+it is deliberately two-step: a staff member proposes a whitelisted action,
+then a human confirms it. The read-only copilot and its `READ ONLY`
+transaction are untouched. Workflow automation moves from ~3/10 to ~5/10:
+there is now an auditable human-in-the-loop action path, but the action set is
+two subscription lifecycle verbs and nothing is scheduled or triggered.
+Rationale in DECISIONS-076.
+
+**Done**
+
+- **`copilot_action_proposals`** (migration `0024_copilot_actions`): the
+  action, its validated JSONB arguments, a human-readable summary, the
+  status, the proposer, the TTL, the decider and the result. A CHECK limits
+  the action to `pause_subscription | resume_subscription` and the stored
+  status to `proposed | confirmed | cancelled`. Rows are never deleted.
+- **Propose is inert**: `POST /admin/copilot/actions/propose` validates the
+  action and its typed arguments, loads the subscription through the existing
+  access check, and fails early with the state machine's own rule if the
+  transition is impossible. It writes only the proposal; the subscription is
+  untouched.
+- **Confirm executes once**: `POST /admin/copilot/actions/{id}/confirm` locks
+  the proposal row, rejects anything that is not still pending and unexpired,
+  then calls the existing `SubscriptionService.pause`/`resume` with the
+  *confirming* actor. Every existing permission, state-machine, invoice and
+  audit rule therefore still applies. A second confirm is a 409.
+- **Cancel is inert**: `POST /admin/copilot/actions/{id}/cancel` closes the
+  proposal without touching the subscription; confirm after cancel is a 409.
+- **Expiry is derived, not rewritten**: an unconfirmed proposal past its TTL
+  (15 minutes by default, 1-60 configurable) is reported as `expired` and
+  cannot be confirmed. The stored row keeps its original status and
+  timestamps, so a cleanup path cannot rewrite the history.
+- **The summary states the consequence**: pause says service stops
+  immediately and can be resumed later; resume says either that the paid
+  period continues with no invoice, or that the period ended and resuming
+  starts a new period and issues an invoice now.
+- **Two audit records, deliberately separate**: the proposal row records who
+  proposed and who decided, when, with what arguments and result; the
+  subscription change itself is recorded by the existing database trigger in
+  `audit_logs` with the confirming actor. A test asserts the trigger row and
+  its actor.
+- **Metrics**: `bl_copilot_action_proposals_total{action}` and
+  `bl_copilot_action_decisions_total{action,decision}`.
+- **Admin UI**: an "Action proposals" section on the intelligence page with a
+  subscription-id input, a pause/resume selector, a Propose button, and
+  Confirm/Cancel buttons on pending rows. The page states that proposing is
+  inert and that proposals expire.
+
+**Verification (measured)**
+
+- **556 backend tests pass** (up from 546 at the Phase 66 close), coverage
+  **94.59%** against the 92% gate; `ruff` clean; `mypy` clean (129 source
+  files).
+- Frontend `tsc -b` clean and vitest **34/34** (two new tests: confirming a
+  proposal, and proposing a resume with the typed body).
+- Migration `0024_copilot_actions` applies, reverts to
+  `0023_plan_change_history` and re-applies cleanly on a scratch Postgres 16
+  database.
+- 10 new backend tests: auth/role gates, inert propose, confirm + audit row +
+  actor, single use, cancel terminality, derived expiry (including the stored
+  row staying `proposed`), unknown action/arguments/target, an invalid state
+  transition at propose time, resume with and without an elapsed period (the
+  latter asserting a new invoice).
+
+**Known issues**
+
+- **Only two actions.** Pause and resume ship; refunds, discounts, retries,
+  cancellations, invoice actions and bulk actions do not. The whitelist is the
+  product boundary, not a model's choice.
+- **Proposals are human-authored.** The LLM provider still only sees the
+  read-only tools; it cannot create, confirm or execute a proposal. The
+  endpoints are the only action path.
+- **No maker-checker separation.** Any staff member can confirm any proposal,
+  including their own; there is no separate approver role or amount threshold.
+- **No notification.** The proposer must return to the page; nothing emails or
+  pings an approver.
+- **A failed confirmation leaves the proposal pending.** If the subscription
+  changed state between propose and confirm, the 409 is returned and the row
+  stays `proposed` until expiry; no failure row is stored, because the request
+  transaction rolls back by design.
+- **Expiry is not a job.** There is no cleanup worker; an expired row is
+  simply reported as expired and refuses confirmation.
+- **The proposal table is not in `AUDITED_TABLES`.** Its own columns are the
+  proposal audit record; the mutation it causes is audited by the
+  business-table trigger. There is no trigger preventing a direct UPDATE of a
+  proposal row.
+- **No undo endpoint.** The inverse action can be proposed and confirmed, but
+  it is a new decision, not a revert.
+
+**Next**
+
+- Phase 68: usage-based pricing on the Phase 63 facts.
+- Phase 69: train on the churn snapshots plus outcomes, require a time-based
+  split and a precision@k win over the Phase 64 rule before serving.
