@@ -2937,3 +2937,85 @@ proration, and mixing them with immediate plan changes would muddy the delta
 semantics.
 
 ---
+
+## DECISIONS-076 - Copilot actions are proposed, never executed, and confirmed by a human (Phase 67)
+
+**Context**: The copilot answered questions but could not act, so workflow
+automation stopped at "a human reads the answer and does it by hand". Letting
+a model call a mutation tool directly would break the read-only guarantee that
+makes the copilot safe: a hallucinated subscription id or a misread question
+would change billing state. Yet leaving every action as a separate manual
+screen wastes the context the copilot already has.
+
+**Decision**:
+
+1. **Separate propose from execute.** A proposal is an inert row with typed,
+   validated arguments and a human-readable summary. Nothing changes until a
+   different request confirms it. The read-only copilot and its `READ ONLY`
+   transaction are unchanged.
+2. **Whitelist actions.** Only `pause_subscription` and `resume_subscription`
+   ship. The action name and stored status are CHECK-constrained; unknown
+   actions and invalid arguments are rejected before a row is written.
+3. **Confirm with the confirming actor's rights.** The confirm endpoint loads
+   the subscription through the existing access check and calls the existing
+   service method, so permissions, state transitions, invoices and audit
+   triggers are not reimplemented in the action layer.
+4. **Single use, short TTL.** A proposal can be confirmed once; a second
+   confirm is a conflict. It expires after 15 minutes by default (1-60
+   configurable) and cannot be confirmed afterwards.
+5. **Expiry is derived, not persisted.** An expired proposal is reported as
+   `expired` without editing the row, so history is never rewritten by a
+   cleanup path. The row keeps `proposed` and its original timestamps.
+6. **Two audit records, on purpose.** The proposal row is the decision record
+   (who proposed, who decided, when, arguments, result). The mutation itself
+   is recorded by the existing database trigger in `audit_logs` with the
+   confirming actor. The proposal table is not added to `AUDITED_TABLES`.
+7. **The summary states the consequence.** Pause says service stops now;
+   resume distinguishes a continuing period from an elapsed period that will
+   start a new one and issue an invoice now.
+
+**Why**: The dangerous part of an agentic action is the gap between "what the
+user meant" and "what the tool did". A proposal makes that gap visible and
+puts a human decision in it, while still letting the copilot carry the context
+and pre-fill the arguments. Confirming through the existing service keeps one
+implementation of every business rule. Deriving expiry avoids a background job
+and avoids rewriting a record just to mark it old. Splitting the two audit
+records keeps the decision and the mutation independently inspectable.
+
+**Rules**:
+- Never execute an action from a propose request; never let the LLM provider
+  call an action tool.
+- Never confirm a proposal that is not `proposed`, is expired, or was already
+  decided.
+- Always execute with the confirming actor, not the proposer.
+- Keep the action and status whitelists in the database CHECK constraints as
+  well as the service.
+- Report expired proposals without editing the stored row.
+- State the consequence in the summary, including the invoice risk on resume.
+- Do not add the proposal table to `AUDITED_TABLES`; the mutation it causes is
+  already audited, and the proposal row is its own record.
+
+**Verification (2026-12-03, measured)**: 556 backend tests pass with 94.59%
+coverage against the 92% gate; `ruff` and `mypy` clean (129 source files);
+frontend `tsc -b` clean and vitest 34/34. Migration
+`0024_copilot_actions` applies, reverts and re-applies cleanly on a scratch
+Postgres 16 database. Tests cover the role gates, inert propose, confirm plus
+the trigger-written audit row and actor, single use, cancel terminality,
+derived expiry with the stored row unchanged, unknown action/arguments/target,
+an invalid transition at propose time, and resume with and without an elapsed
+period.
+
+**Alternatives**: (a) let the LLM call mutation tools directly - rejected: one
+hallucinated id changes billing state, and the read-only guarantee disappears;
+(b) execute immediately on propose - rejected: that is the same as (a) with
+extra steps; (c) implement pause/resume inside the action layer - rejected:
+duplicated business rules, permissions and audit behaviour; (d) mark expiry by
+updating the row - rejected: history would be rewritten by a cleanup concern;
+(e) keep a separate approval role - deferred: useful, but the platform has one
+staff role today and inventing a role is a bigger product decision; (f) ship a
+broad action catalogue - rejected: each action is a new money/state risk and
+needs its own confirmation semantics; (g) add the proposal table to the audit
+trigger list - rejected: the proposal row is already the decision record and
+the mutation is audited separately, so it would duplicate the trail.
+
+---

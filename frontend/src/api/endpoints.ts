@@ -8,6 +8,7 @@ import type {
   BankStatement,
   CheckoutResponse,
   ChurnRiskReport,
+  CopilotActionProposal,
   CopilotAnswer,
   CustomerOverview,
   DeclineRecoveryReport,
@@ -172,4 +173,22 @@ export const intelligenceApi = {
     api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>
     api.post<CopilotAnswer>("/admin/copilot/ask", { question }),
+  listActions: () =>
+    api.get<CopilotActionProposal[]>("/admin/copilot/actions"),
+  proposeAction: (
+    action: CopilotActionProposal["action"],
+    subscriptionId: string,
+  ) =>
+    api.post<CopilotActionProposal>("/admin/copilot/actions/propose", {
+      action,
+      arguments: { subscription_id: subscriptionId },
+    }),
+  confirmAction: (proposalId: string) =>
+    api.post<CopilotActionProposal>(
+      `/admin/copilot/actions/${proposalId}/confirm`,
+    ),
+  cancelAction: (proposalId: string) =>
+    api.post<CopilotActionProposal>(
+      `/admin/copilot/actions/${proposalId}/cancel`,
+    ),
 };

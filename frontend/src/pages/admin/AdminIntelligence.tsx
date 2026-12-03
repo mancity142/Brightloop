@@ -4,6 +4,7 @@ import { intelligenceApi } from "../../api/endpoints";
 import type {
   AnomalyReport,
   ChurnRiskReport,
+  CopilotActionProposal,
   CopilotAnswer,
   DeclineRecoveryReport,
   ForecastReport,
@@ -31,6 +32,14 @@ export function AdminIntelligence() {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
 
+  const [actions, setActions] = useState<CopilotActionProposal[]>([]);
+  const [actionSubscription, setActionSubscription] = useState("");
+  const [actionKind, setActionKind] = useState<
+    CopilotActionProposal["action"]
+  >("pause_subscription");
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -38,14 +47,22 @@ export function AdminIntelligence() {
       intelligenceApi.forecast(),
       intelligenceApi.churnRisk(),
       intelligenceApi.declineRecovery(),
+      intelligenceApi.listActions(),
     ])
       .then(
-        ([anomalyReport, forecastReport, churnReport, recoveryReport]) => {
+        ([
+          anomalyReport,
+          forecastReport,
+          churnReport,
+          recoveryReport,
+          actionRows,
+        ]) => {
           if (cancelled) return;
           setAnomalies(anomalyReport);
           setForecast(forecastReport);
           setChurn(churnReport);
           setRecovery(recoveryReport);
+          setActions(actionRows);
         },
       )
       .catch((error: unknown) => {
@@ -69,6 +86,48 @@ export function AdminIntelligence() {
       setAskError(describeError(error));
     } finally {
       setAsking(false);
+    }
+  }
+
+  async function proposeAction(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const subscriptionId = actionSubscription.trim();
+    if (subscriptionId === "" || actionBusy !== null) return;
+    setActionBusy("propose");
+    setActionError(null);
+    try {
+      const created = await intelligenceApi.proposeAction(
+        actionKind,
+        subscriptionId,
+      );
+      setActions((rows) => [created, ...rows]);
+      setActionSubscription("");
+    } catch (error) {
+      setActionError(describeError(error));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function decideAction(
+    proposalId: string,
+    decision: "confirm" | "cancel",
+  ) {
+    if (actionBusy !== null) return;
+    setActionBusy(proposalId);
+    setActionError(null);
+    try {
+      const updated =
+        decision === "confirm"
+          ? await intelligenceApi.confirmAction(proposalId)
+          : await intelligenceApi.cancelAction(proposalId);
+      setActions((rows) =>
+        rows.map((row) => (row.id === proposalId ? updated : row)),
+      );
+    } catch (error) {
+      setActionError(describeError(error));
+    } finally {
+      setActionBusy(null);
     }
   }
 
@@ -279,6 +338,93 @@ export function AdminIntelligence() {
                   .join(", ")}`}
             </p>
           </div>
+        )}
+      </Section>
+
+      <Section title="Action proposals">
+        <p className="muted">
+          Proposing is inert. A staff member must confirm before the existing
+          service changes anything; the decision is recorded here and the
+          change is audited. Proposals expire after 15 minutes.
+        </p>
+        <form onSubmit={proposeAction}>
+          <label htmlFor="action-subscription">Subscription id</label>
+          <input
+            id="action-subscription"
+            aria-label="Subscription id"
+            value={actionSubscription}
+            onChange={(event) => setActionSubscription(event.target.value)}
+            placeholder="UUID"
+          />
+          <label htmlFor="action-kind">Action</label>
+          <select
+            id="action-kind"
+            aria-label="Action"
+            value={actionKind}
+            onChange={(event) =>
+              setActionKind(
+                event.target.value as CopilotActionProposal["action"],
+              )
+            }
+          >
+            <option value="pause_subscription">Pause</option>
+            <option value="resume_subscription">Resume</option>
+          </select>
+          <button
+            type="submit"
+            disabled={
+              actionBusy !== null || actionSubscription.trim() === ""
+            }
+          >
+            {actionBusy === "propose" ? "Proposing…" : "Propose"}
+          </button>
+        </form>
+        <ErrorNote message={actionError} />
+        {actions.length === 0 ? (
+          <EmptyState
+            title="No action proposals"
+            hint="Propose a pause or resume above; nothing happens until someone confirms it."
+          />
+        ) : (
+          <ul className="flag-list">
+            {actions.map((row) => (
+              <li key={row.id}>
+                <div>
+                  <StatusBadge value={row.status} />{" "}
+                  <strong>
+                    {row.action === "pause_subscription"
+                      ? "Pause subscription"
+                      : "Resume subscription"}
+                  </strong>
+                </div>
+                <div>{row.summary}</div>
+                <div className="muted">
+                  Proposed by {row.proposed_by_email ?? "unknown"} ·{" "}
+                  {formatDate(row.proposed_at)}
+                  {row.decided_by_email !== null &&
+                    ` · decided by ${row.decided_by_email}`}
+                </div>
+                {row.status === "proposed" && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => decideAction(row.id, "confirm")}
+                      disabled={actionBusy !== null}
+                    >
+                      Confirm
+                    </button>{" "}
+                    <button
+                      type="button"
+                      onClick={() => decideAction(row.id, "cancel")}
+                      disabled={actionBusy !== null}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </Section>
     </>
