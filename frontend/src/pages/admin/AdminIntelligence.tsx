@@ -83,6 +83,10 @@ export function AdminIntelligence() {
   }
 
   const recoveryEntries = Object.entries(forecast.dunning_recovery_rates);
+  const planActivity = forecast.plan_change_activity;
+  const plan30 = planActivity.windows[0];
+  const runRate = planActivity.run_rate;
+  const runRateAt30 = forecast.horizons[0].run_rate_scenario_by_currency;
 
   return (
     <>
@@ -141,6 +145,21 @@ export function AdminIntelligence() {
           cancellation(s), {forecast.basis.past_due_invoices} past-due
           invoice(s).
         </p>
+        <p className="muted">
+          Plan changes (last {plan30.days} days): {plan30.upgrades} upgrade(s),{" "}
+          {plan30.downgrades} downgrade(s), {plan30.lateral} lateral · net{" "}
+          {amountsText(plan30.net_mrr_delta_by_currency)}.
+        </p>
+        {runRate.available && runRateAt30 ? (
+          <p className="muted">
+            Run-rate scenario (30 days): {amountsText(runRateAt30)}.{" "}
+            {runRate.assumption}
+          </p>
+        ) : (
+          <p className="muted">
+            Run-rate scenario withheld: {runRate.reason}
+          </p>
+        )}
         {recoveryEntries.length > 0 && (
           <p className="muted">
             Historical dunning recovery:{" "}

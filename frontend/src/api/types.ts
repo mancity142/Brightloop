@@ -347,6 +347,32 @@ export interface ForecastHorizon {
   projected_mrr_by_currency: Amount[];
   scheduled_drops_by_currency: Amount[];
   expected_recovery_by_currency: Amount[];
+  run_rate_scenario_by_currency: Amount[] | null;
+}
+
+export interface PlanChangeWindow {
+  days: number;
+  upgrades: number;
+  downgrades: number;
+  lateral: number;
+  net_mrr_delta_by_currency: Amount[];
+}
+
+export interface PlanChangeRunRate {
+  available: boolean;
+  reason: string | null;
+  observed_days: number;
+  monthly_net_delta_by_currency: Amount[];
+  assumption: string;
+}
+
+export interface PlanChangeActivity {
+  first_change_at: string | null;
+  coverage_days: number;
+  lookback_days: number;
+  changes_in_window: number;
+  windows: PlanChangeWindow[];
+  run_rate: PlanChangeRunRate;
 }
 
 export interface ForecastBasis {
@@ -354,6 +380,11 @@ export interface ForecastBasis {
   scheduled_cancellations: number;
   past_due_invoices: number;
   recovery_window_days: number;
+  plan_change_history: {
+    lookback_days: number;
+    changes_in_window: number;
+    run_rate_available: boolean;
+  };
   method: string;
 }
 
@@ -362,6 +393,7 @@ export interface ForecastReport {
   horizons: ForecastHorizon[];
   current_mrr_by_currency: Amount[];
   dunning_recovery_rates: Record<string, number>;
+  plan_change_activity: PlanChangeActivity;
   basis: ForecastBasis;
 }
 
