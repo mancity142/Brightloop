@@ -2849,3 +2849,91 @@ learned retry-timing model - rejected: there is no outcome history yet and
 DECISIONS-071 forbids serving an unvalidated model.
 
 ---
+
+## DECISIONS-075 - Plan changes are durable history; the forecast stays mechanical and the backtest is scoped (Phase 66)
+
+**Context**: The forecast could only subtract known cancellations from
+current MRR. Expansion and contraction were invisible: `subscriptions` keeps
+only the current plan, and the `subscription.plan_changed` webhook event is
+dropped entirely when the customer has no active endpoint. Nothing the
+forecast produced was ever stored, so the projection itself could not be
+scored later. Forecasting was the weakest remaining intelligence cell.
+
+**Decision**:
+
+1. **Record every committed plan change unconditionally** in an append-only
+   `subscription_plan_changes` table, in the same transaction as the
+   subscription update. Store the from/to plan, price, amount and quantity,
+   the currency, the monthly-normalised delta, the change kind, the proration
+   invoice and the actor. `subscriptions` stays the audited source of truth;
+   this is derived history, like the churn snapshots.
+2. **Keep the base projection mechanical.** A plan change is already reflected
+   in current MRR; extrapolating it into the base as well would double count.
+   No trend is invented.
+3. **Offer the run-rate as a separate, gated scenario.** It repeats the
+   observed 90-day net delta once per month, per horizon, and only after 90
+   days of history and 10 changes. Below that it is absent with a reason. It
+   is labelled an assumption, never the base forecast, uses the unrounded net
+   so rounding cannot accumulate, and floors at zero MRR.
+4. **Backtest only what can be backtested honestly.** The per-step
+   dunning-recovery rate is fitted on an older train window and scored on a
+   later test window whose outcome is fully resolved, using the Brier score
+   against an overall-rate baseline. Scores are withheld below 20 train and
+   10 test attempts. An unseen test step falls back to the overall train rate.
+5. **State the inference limits in the response.** The backtest note says the
+   dunning step is not randomised, so the result is association, not lift, and
+   that the MRR projection is not what is scored. No model is served
+   (DECISIONS-071).
+
+**Why**: The forecast needs history to say anything about expansion, and the
+webhook event was the wrong place to get it because it is conditional on a
+subscriber existing. Writing history in the same transaction makes a
+rolled-back change leave no row and a committed change impossible to miss.
+Gating the run-rate keeps a handful of early changes from being presented as a
+trend; making it a separate scenario means the base number stays defensible
+even when the scenario is wrong. Backtesting the recovery input is the only
+honest validation available today - the MRR projection has no stored past
+versions - and the Brier comparison answers a real question: did the step
+split add information beyond a single average rate? Saying "association, not
+lift" prevents a plausible number from being sold as causal.
+
+**Rules**:
+- Plan-change rows are append-only; never update or delete one. Corrections
+  are new rows.
+- Never write a plan-change row for a preview or a rejected change; write it
+  in the same transaction as the commit.
+- Normalise every delta to a monthly amount before storing or comparing it.
+- Never add the run-rate scenario to `projected_mrr_by_currency`; it is a
+  separate field with its own gate and assumption text.
+- Withhold backtest scores below the sample guards; never fill a missing step
+  rate with zero.
+- Never describe the backtest as lift, and never claim the MRR projection is
+  validated.
+
+**Verification (2026-12-03, measured)**: 546 backend tests pass with 94.45%
+coverage against the 92% gate; `ruff` and `mypy` clean (127 source files);
+frontend `tsc -b` clean and vitest 32/32. Migration
+`0023_plan_change_history` applies, reverts and re-applies cleanly on a
+scratch Postgres 16 database. Tests cover upgrade/downgrade deltas, proration
+linkage, preview and rejected no-ops, ordering, the no-webhook case, the
+empty/sparse/available run-rate paths with hand-computed 30/60/90 scenarios,
+and a hand-computed Brier comparison (0.195 vs 0.2225) with the unseen-step
+fallback.
+
+**Alternatives**: (a) reconstruct history from `audit_logs` JSONB - rejected:
+it is an audit trail, not a typed history, and the normalisation and actor
+semantics would be re-derived on every read; (b) rely on the
+`subscription.plan_changed` webhook event - rejected: it is dropped when no
+endpoint is subscribed, which is the common case; (c) extrapolate plan changes
+into the base projection - rejected: double counting and an invented trend;
+(d) show the run-rate immediately - rejected: a handful of changes is noise,
+and the UI would imply a confidence the data cannot support; (e) backtest the
+MRR projection against current state - rejected: there are no stored past
+projections, so any score would be fabricated; (f) train a model on the new
+history - rejected: 90 days of one-sided data cannot support one, and
+DECISIONS-071 forbids serving an unvalidated model; (g) record quantity-only
+changes in the same table now - deferred: they take effect at renewal with no
+proration, and mixing them with immediate plan changes would muddy the delta
+semantics.
+
+---

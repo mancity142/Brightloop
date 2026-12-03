@@ -3371,3 +3371,101 @@ slightly. Rationale in DECISIONS-074.
 - Phase 68: usage-based pricing on the Phase 63 facts.
 - Phase 69: train on the churn snapshots plus outcomes, require a time-based
   split and a precision@k win over the Phase 64 rule before serving.
+
+---
+
+## Phase 66 - Plan-change history, forecast v2 and a measured backtest (2026-12-03)
+
+**Status**: Done. The forecast keeps its mechanical base but can now show what
+actually changed, offer a separately-labelled run-rate scenario once the
+history is worth reading, and score its dunning-recovery input on a later
+window. Forecasting moves from ~5/10 to ~6.5/10: the projection itself is
+still mechanical and still not backtested, and no model is served. Rationale
+in DECISIONS-075.
+
+**Done**
+
+- **`subscription_plan_changes`** (migration `0023_plan_change_history`): one
+  immutable row per committed plan change, written in the same transaction as
+  the subscription update. It stores the from/to plan, price, unit amount and
+  quantity, the currency, the **monthly-normalised** MRR delta, the change
+  kind (`upgrade | downgrade | lateral`), the proration invoice and the actor.
+  The monthly normalisation means a monthly <-> yearly move cannot masquerade
+  as a giant upgrade. Rows are append-only with no update/delete path;
+  `subscriptions` remains the audited source of truth.
+- **Unconditional write**: the existing `subscription.plan_changed` webhook
+  event is skipped entirely when the customer has no active endpoint, so it
+  was never a history. The new row is written regardless; a test asserts the
+  table is populated while zero webhook events exist.
+- **`GET /subscriptions/{id}/plan-changes`**: oldest-first history behind the
+  existing subscription access check, so owners see their own and staff see
+  all, and another customer gets a 404/403 rather than data.
+- **Forecast v2** (`services/forecast_service.py`): the report gains
+  `plan_change_activity` with 30- and 90-day windows (upgrade, downgrade and
+  lateral counts plus the net MRR delta per currency), the history coverage in
+  days and the first change timestamp.
+- **Gated run-rate scenario**: a separate `run_rate_scenario_by_currency` per
+  horizon repeats the observed 90-day net delta. It is `null` until there are
+  at least **90 days** of history and **10 changes**, and the reason is
+  returned instead. It is explicitly not part of the base projection; the
+  unrounded net is used so display rounding cannot accumulate across horizons,
+  and a negative run-rate is floored at zero MRR.
+- **Backtest harness** (`services/forecast_backtest.py`,
+  `GET /admin/forecast/backtest`): fits the per-step dunning-recovery rate on
+  an older train window, scores it on a later test window whose 30-day outcome
+  is fully resolved, and reports the Brier score next to a baseline that
+  always predicts the overall train rate. A step unseen in train falls back to
+  that overall rate rather than a fake zero. Scores are withheld below **20
+  train** and **10 test** attempts, with the reason returned; windows are
+  bounded query parameters. The report states that dunning step is not
+  randomised, so a lower Brier score is association, not lift, and that the
+  MRR projection is not what is being scored.
+- **Typed schemas and UI**: the response models cover the new blocks; the admin
+  intelligence page prints the 30-day plan-change counts and net delta, shows
+  the run-rate scenario with its assumption when available, and otherwise
+  states that it is withheld with the reason.
+
+**Verification (measured)**
+
+- **546 backend tests pass** (up from 527 at the Phase 65 close), coverage
+  **94.45%** against the 92% gate; `ruff` clean; `mypy` clean (127 source
+  files).
+- Frontend `tsc -b` clean and vitest **32/32** (a new test covers the
+  available run-rate path; the existing forecast test asserts the withheld
+  reason).
+- Migration `0023_plan_change_history` applies, reverts to
+  `0022_payment_declines` and re-applies cleanly on a scratch Postgres 16
+  database.
+- 19 new backend tests: 7 plan-change history (upgrade/downgrade deltas,
+  proration linkage, preview and rejected no-ops, ordering, no-webhook
+  independence), 3 forecast v2 (empty, gated-available with hand-computed
+  30/60/90 scenarios, long-but-sparse), and 9 backtest (insufficient path, a
+  hand-computed 20/12 matrix at Brier 0.195 vs baseline 0.2225, unseen-step
+  fallback, auth and window validation).
+
+**Known issues**
+
+- **History starts now.** Rows written before `0023` are gone except the
+  current plan, so the run-rate gate stays closed for 90 days after deploy.
+  There is no backfill from audit logs, and no synthetic history is invented.
+- **Quantity-only changes are not recorded.** `PATCH /subscriptions/{id}`
+  changes quantity without a proration or a history row; only plan changes
+  through `POST /subscriptions/{id}/plan-change` are captured.
+- **The MRR projection is not backtested.** The platform never stored past
+  projections and `cancel_at_period_end` is current state, not a historical
+  schedule. Only the dunning-recovery input is scored.
+- **The backtest is association, not lift.** Dunning step is not randomised;
+  later steps select older, harder invoices. It is one time-based split, not
+  walk-forward, and Brier score is a probability metric, not a decision-
+  threshold metric.
+- **The run-rate assumes stationarity.** It repeats one 90-day net delta; it
+  has no seasonality, no per-plan hazard and no contraction model.
+- **Still no trained model** (DECISIONS-071). The scenario and the rule remain
+  deterministic, explainable arithmetic.
+
+**Next**
+
+- Phase 67: copilot actions with explicit confirmation and an audit trail.
+- Phase 68: usage-based pricing on the Phase 63 facts.
+- Phase 69: train on the churn snapshots plus outcomes, require a time-based
+  split and a precision@k win over the Phase 64 rule before serving.

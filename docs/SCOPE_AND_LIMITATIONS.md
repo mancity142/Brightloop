@@ -52,9 +52,12 @@ path.
   optional and falls back to the deterministic path on any failure.
   Phase 64 adds a rule-based churn score (0-100 from four signals, with
   tier, factor breakdown, a suggested action and a persisted daily
-  snapshot) and a sixth copilot tool that reports it. What is *not*
-  present: a trained churn model, dynamic or optimised pricing,
-  usage-based pricing, ML retry timing, and payment-fraud scoring.
+  snapshot) and a sixth copilot tool that reports it. Phase 66 adds durable
+  plan-change history, a gated run-rate scenario and a Brier-score backtest
+  of the dunning-recovery input; the base MRR projection is still
+  mechanical. What is *not* present: a trained churn model, dynamic or
+  optimised pricing, usage-based pricing, ML retry timing, and
+  payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
@@ -252,10 +255,11 @@ path.
   and a usage drop; the weights are hand-set (55/3/5/30), not fitted. No
   backtest or precision@k measurement exists yet because snapshots only
   start accumulating now, and the Phase 9 logistic model remains at chance.
-  There is no downgrade/plan-change signal and no engagement data. The
-  score never changes a plan, sends an offer or applies a discount; it is
-  advice to a human. Erasure deletes snapshots (profiling data, no
-  retention duty) while the subject export includes them.
+  Plan-change history now exists (Phase 66) but is not yet an input to the
+  churn score, and there is no engagement data. The score never changes a
+  plan, sends an offer or applies a discount; it is advice to a human.
+  Erasure deletes snapshots (profiling data, no retention duty) while the
+  subject export includes them.
 - **Retry policy is advisory and recovery is observational (Phase 65).**
   Decline codes and a soft/hard/no_retry class are stored, and reminder/final
   notices carry class-specific guidance, but the platform never retries a
@@ -265,6 +269,21 @@ path.
   code-to-class table is hand-set and versioned, unknown reasons default to
   `hard`, and there is no chargeback or fraud linkage and no learned
   retry-timing model (DECISIONS-071, DECISIONS-074).
+- **Plan-change history exists; the forecast is still mechanical (Phase 66).**
+  Every committed plan change is stored in an append-only
+  `subscription_plan_changes` table with a monthly-normalised delta, and the
+  forecast reports 30/90-day upgrade, downgrade and lateral activity. A
+  separate run-rate scenario repeats the observed 90-day net delta, but only
+  after 90 days of history and 10 changes; below that it is absent with a
+  reason, and it is never folded into the base projection. History starts at
+  migration `0023`, so the gate stays closed for 90 days after deploy; there
+  is no backfill. Quantity-only changes via `PATCH /subscriptions/{id}` are
+  not recorded. The MRR projection itself is not backtested (no past
+  projections were stored); only the dunning-recovery input is, with a Brier
+  score against an overall-rate baseline and 20/10 sample guards. Dunning step
+  is not randomised, so that result is association, not lift, and the run-rate
+  assumes stationarity with no seasonality or per-plan hazard
+  (DECISIONS-071, DECISIONS-075).
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
@@ -366,3 +385,16 @@ path.
 - Phase 65 added decline classification/policy, webhook reason persistence,
   recovery reporting, class-aware dunning copy and copilot/UI exposure; the
   suite grew from 475 to 527 tests.
+
+### Phase 66 update (measured, 2026-12-03)
+
+- Backend: **546 tests passed**, `ruff` clean, `mypy` clean (127 source
+  files), coverage **94.45%** against the 92% gate (measured locally).
+- Frontend: **32 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- Migration `0023_plan_change_history` applies, reverts to
+  `0022_payment_declines` and re-applies cleanly on a scratch Postgres 16
+  database.
+- Phase 66 added durable plan-change history, forecast plan-change windows and
+  a gated run-rate scenario, and a Brier-score backtest of the
+  dunning-recovery input; the suite grew from 527 to 546 tests.
