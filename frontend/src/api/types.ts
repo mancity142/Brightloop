@@ -454,6 +454,43 @@ export interface ChurnRiskReport {
   risks: ChurnRisk[];
 }
 
+export interface ChurnRanking {
+  precision_at_k: number | null;
+  churned_in_top_k: number | null;
+}
+
+export interface ChurnModelDetails {
+  coefficients: Record<string, number>;
+  intercept: number;
+  train_churn_rate: number;
+  features: string[];
+}
+
+export interface ChurnEvaluation {
+  as_of: string;
+  horizon_days: number;
+  train_days: number;
+  test_days: number;
+  train_window_start: string;
+  train_window_end: string;
+  test_window_start: string;
+  test_window_end: string;
+  train_samples: number;
+  test_samples: number;
+  train_churned: number;
+  test_churned: number;
+  insufficient_data: boolean;
+  reasons: string[];
+  k: number;
+  baseline: ChurnRanking;
+  model: ChurnRanking;
+  model_details: ChurnModelDetails | null;
+  precision_at_k_improvement: number | null;
+  promotion_recommended: boolean;
+  served: boolean;
+  note: string;
+}
+
 export interface RecoveryStats {
   declines: number;
   recovered: number;

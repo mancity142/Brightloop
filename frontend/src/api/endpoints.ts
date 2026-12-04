@@ -7,6 +7,7 @@ import type {
   AvailablePlan,
   BankStatement,
   CheckoutResponse,
+  ChurnEvaluation,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -190,6 +191,8 @@ export const intelligenceApi = {
   anomalies: () => api.get<AnomalyReport>("/admin/anomalies"),
   forecast: () => api.get<ForecastReport>("/admin/forecast"),
   churnRisk: () => api.get<ChurnRiskReport>("/admin/churn-risk"),
+  churnEvaluation: () =>
+    api.get<ChurnEvaluation>("/admin/churn-risk/evaluation"),
   declineRecovery: () =>
     api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>
