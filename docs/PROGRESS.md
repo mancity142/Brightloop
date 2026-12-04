@@ -3730,3 +3730,91 @@ retraining loop. Rationale in DECISIONS-078.
 - Phase 70: make the churn evaluation operable: persist evaluation runs, add a
   drift/coverage check, and require a documented promotion review before any
   model output can affect a score.
+
+## Phase 70 - Operable churn evaluation: stored runs, coverage/drift, promotion review (2026-12-04)
+
+**Status**: Done as an **operability and review layer** on the Phase 69 gate.
+Phase 69 could measure a model but forgot the result immediately: no one could
+see yesterday's evaluation, and no one could record what the team decided. This
+phase stores each run as an immutable report, adds coverage and train/test
+drift warnings, and records exactly one terminal human decision per run. It
+still does not serve a model. Churn moves from ~7/10 to ~8/10: the evaluation is
+now reproducible and reviewable, but there is no scheduler, no artifact
+registry and no production monitoring. Rationale in DECISIONS-079.
+
+**Done**
+
+- **Stored runs.** `POST /admin/churn-risk/evaluation/runs` evaluates now and
+  writes a `churn_evaluation_runs` row: headline columns (windows, samples,
+  precision@k, promotion flag) plus the full report as JSONB. The stored report
+  is what was measured, even if the evaluation code later changes.
+- **Coverage warning.** Each report compares the requested day window with the
+  days that actually have a snapshot and lists the customer count and latest
+  snapshot date. `warning` is true below 0.5 coverage, so a thin seed cannot
+  look like a complete evaluation.
+- **Drift warning.** Each report compares the train and test populations: mean
+  score, churn rate and maximum tier-share delta. Drift is flagged when the
+  score mean moves more than 15 points, the churn rate more than 0.15, or a
+  tier share more than 0.25. This is a blunt operator warning, not a
+  statistical test.
+- **One terminal review.** `POST /admin/churn-risk/evaluation/runs/{id}/review`
+  records `promote`, `hold` or `reject` with an optional note and the reviewer.
+  A unique constraint allows one review per run, so a later reviewer cannot
+  silently overwrite an earlier decision. `promote` is allowed only when the
+  run is sufficient and `promotion_recommended`; `hold` and `reject` are always
+  allowed.
+- **Serving is unchanged.** A review records a recommendation. `served` is
+  copied from the report (false today) and is never flipped by a review.
+- **Read surface.** Staff can list and read runs; only admins can review. The
+  intelligence page shows coverage/drift, a persist button, recent runs and
+  role-aware review controls.
+- **Counters.** `bl_churn_evaluation_runs_total` and
+  `bl_churn_promotion_reviews_total{decision}`.
+- **Migration.** `0026_churn_evaluation_runs` adds both tables, their indexes
+  and the check constraints; it reverts to `0025_usage_pricing` cleanly.
+
+**Verification (measured)**
+
+- **586 backend tests pass** (up from 579 at the Phase 69 close), coverage
+  **94.83%** against the 92% gate; `ruff` clean; `mypy` clean (134 source
+  files).
+- Frontend `tsc -b` clean and vitest **41/41** (three new tests: coverage/drift,
+  persist, hold review).
+- Migration `0026_churn_evaluation_runs` applied, reverted to
+  `0025_usage_pricing`, and re-applied on a scratch database.
+- 7 new backend tests: persist and read-back with coverage/drift, insufficient
+  run cannot be promoted but can be held, recommended run can be promoted
+  without changing `served`, role gating, missing run 404, invalid decision and
+  overlong note validation, and out-of-range windows.
+
+**Known issues**
+
+- **No scheduler.** Runs are persisted only when someone presses the button.
+  Nothing evaluates nightly or alerts when drift appears.
+- **Drift is a threshold, not a test.** The 15/0.15/0.25 cut-offs are
+  deliberately blunt; a small synthetic dataset can cross them by noise. The
+  report says so in its warning text.
+- **Coverage is day-level.** It measures whether a day has any snapshot, not
+  whether every live customer was snapshotted that day. A complete-looking day
+  can still miss customers.
+- **A review is terminal.** There is no amend or withdraw path; a wrong
+  decision needs a new run. This is deliberate (one auditable decision) but
+  operationally rigid.
+- **Promotion still serves nothing.** No model artifact, no scoring change, no
+  rollback story. Turning a review into a live model remains a separate,
+  reviewed code change.
+- **The full report is stored twice.** Headline columns duplicate fields that
+  also live in the JSONB report; the duplication is intentional for listing and
+  alerting, but the two must be kept consistent by the service.
+- **The new tables are not in `AUDITED_TABLES`.** Each row is its own
+  measurement or decision record, like the copilot proposal table; the generic
+  business-table trigger is not attached.
+- **No production data.** As in Phase 69, a fresh or synthetic database often
+  produces a withheld run, and one window is not evidence of lift.
+
+**Next**
+
+- Operate the gate in a real deployment: schedule runs, alert on a coverage
+  warning or a drift flag, and keep the review trail. Only then decide whether
+  a promoted model should replace the rule, with a monitoring and rollback
+  plan.
