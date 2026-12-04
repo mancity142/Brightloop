@@ -12,6 +12,11 @@ from app.models.catalog import (  # noqa: F401
     UsagePrice,
 )
 from app.models.churn import ChurnRiskSnapshot, ChurnTier  # noqa: F401
+from app.models.churn_evaluation import (  # noqa: F401
+    ChurnEvaluationRun,
+    ChurnPromotionDecision,
+    ChurnPromotionReview,
+)
 from app.models.consents import Consent, ConsentType  # noqa: F401
 from app.models.copilot_actions import (  # noqa: F401
     CopilotActionKind,

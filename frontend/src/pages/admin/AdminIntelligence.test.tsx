@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type {
   AnomalyReport,
   ChurnEvaluation,
+  ChurnEvaluationRun,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -164,7 +165,55 @@ const CHURN_EVALUATION: ChurnEvaluation = {
   precision_at_k_improvement: 1,
   promotion_recommended: true,
   served: false,
+  coverage: {
+    expected_days: 121,
+    snapshot_days: 100,
+    coverage_ratio: 0.83,
+    customers: 40,
+    latest_snapshot_date: "2026-10-31",
+    warning: false,
+  },
+  drift: {
+    score_mean_train: 30,
+    score_mean_test: 32,
+    score_mean_delta: 2,
+    churn_rate_train: 0.5,
+    churn_rate_test: 0.5,
+    churn_rate_delta: 0,
+    max_tier_share_delta: 0.1,
+    drift_detected: false,
+    warning: null,
+  },
   note: "Evaluation only; the model is never persisted or served.",
+};
+
+const CHURN_RUN: ChurnEvaluationRun = {
+  id: "run-1",
+  as_of: "2026-12-01T00:00:00+00:00",
+  train_days: 90,
+  test_days: 30,
+  horizon_days: 30,
+  train_window_start: "2026-08-01",
+  train_window_end: "2026-09-30",
+  test_window_start: "2026-10-01",
+  test_window_end: "2026-10-31",
+  train_samples: 40,
+  test_samples: 10,
+  train_churned: 20,
+  test_churned: 5,
+  insufficient_data: false,
+  reasons: [],
+  k: 1,
+  baseline_precision_at_k: 0,
+  model_precision_at_k: 1,
+  precision_at_k_improvement: 1,
+  promotion_recommended: true,
+  served: false,
+  coverage: CHURN_EVALUATION.coverage,
+  drift: CHURN_EVALUATION.drift,
+  created_by_email: "staff@example.com",
+  created_at: "2026-12-01T00:00:00+00:00",
+  review: null,
 };
 
 const EMPTY_STATS = {
@@ -229,10 +278,28 @@ const RECOVERY: DeclineRecoveryReport = {
 
 function stubApi(forecast: ForecastReport = FORECAST) {
   const fetchMock = vi.fn(
-    async (input: RequestInfo | URL, _init?: RequestInit) => {
+    async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const method = init?.method ?? "GET";
       if (url.endsWith("/admin/anomalies")) return jsonResponse(ANOMALIES);
       if (url.endsWith("/admin/forecast")) return jsonResponse(forecast);
+      if (url.endsWith("/admin/churn-risk/evaluation/runs")) {
+        return jsonResponse(
+          method === "POST" ? { ...CHURN_RUN, id: "run-2" } : [CHURN_RUN],
+        );
+      }
+      if (url.endsWith("/review")) {
+        return jsonResponse({
+          ...CHURN_RUN,
+          review: {
+            id: "review-1",
+            decision: JSON.parse(String(init?.body)).decision,
+            note: null,
+            reviewer_email: "admin@example.com",
+            created_at: "2026-12-01T00:05:00+00:00",
+          },
+        });
+      }
       if (url.endsWith("/admin/churn-risk/evaluation")) {
         return jsonResponse(CHURN_EVALUATION);
       }
@@ -385,6 +452,60 @@ describe("AdminIntelligence", () => {
     expect(screen.getByText(/Served: no/)).toBeTruthy();
   });
 
+  it("shows snapshot coverage and train/test drift", async () => {
+    stubApi();
+    render(<AdminIntelligence />);
+
+    expect(await screen.findByText("Snapshot coverage")).toBeTruthy();
+    expect(screen.getByText("Train/test drift")).toBeTruthy();
+    expect(screen.getByText(/100 of 121 day\(s\)/)).toBeTruthy();
+    expect(screen.getByText(/Score mean 30 → 32/)).toBeTruthy();
+  });
+
+  it("persists the current evaluation as a stored run", async () => {
+    const fetchMock = stubApi();
+    render(<AdminIntelligence />);
+    await screen.findByText("Recent evaluation runs");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Persist evaluation run" }),
+    );
+
+    const post = await vi.waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([input, init]) =>
+          String(input).endsWith("/admin/churn-risk/evaluation/runs") &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(call).toBeTruthy();
+      return call;
+    });
+    expect(post).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(screen.getAllByText(/Promotion recommended/).length).toBe(2),
+    );
+  });
+
+  it("records a hold review on a stored run", async () => {
+    const fetchMock = stubApi();
+    render(<AdminIntelligence />);
+    await screen.findByText("Recent evaluation runs");
+
+    fireEvent.change(screen.getByLabelText("Review note"), {
+      target: { value: "Need more data." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Hold" }));
+
+    expect(await screen.findByText(/by admin@example.com/)).toBeTruthy();
+    const post = fetchMock.mock.calls.find(([input]) =>
+      String(input).endsWith("/evaluation/runs/run-1/review"),
+    );
+    expect(post).toBeTruthy();
+    expect((post?.[1] as RequestInit).body).toBe(
+      JSON.stringify({ decision: "hold", note: "Need more data." }),
+    );
+  });
+
   it("shows decline recovery with the class policy and observed split", async () => {
     stubApi();
     render(<AdminIntelligence />);
@@ -471,6 +592,9 @@ describe("AdminIntelligence", () => {
         const url = String(input);
         if (url.endsWith("/admin/anomalies")) {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
+        }
+        if (url.endsWith("/admin/churn-risk/evaluation/runs")) {
+          return jsonResponse([]);
         }
         if (url.endsWith("/admin/churn-risk/evaluation")) {
           return jsonResponse(CHURN_EVALUATION);

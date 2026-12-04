@@ -4,6 +4,8 @@ import { intelligenceApi } from "../../api/endpoints";
 import type {
   AnomalyReport,
   ChurnEvaluation,
+  ChurnEvaluationRun,
+  ChurnPromotionDecision,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -21,11 +23,19 @@ import {
 import { formatDate, titleCase } from "../../lib/format";
 import { amountsText, describeError, formatRate } from "../../lib/intelligence";
 
-export function AdminIntelligence() {
+export function AdminIntelligence({
+  canReview = true,
+}: {
+  canReview?: boolean;
+} = {}) {
   const [anomalies, setAnomalies] = useState<AnomalyReport | null>(null);
   const [forecast, setForecast] = useState<ForecastReport | null>(null);
   const [churn, setChurn] = useState<ChurnRiskReport | null>(null);
   const [evaluation, setEvaluation] = useState<ChurnEvaluation | null>(null);
+  const [runs, setRuns] = useState<ChurnEvaluationRun[]>([]);
+  const [runBusy, setRunBusy] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState("");
   const [recovery, setRecovery] = useState<DeclineRecoveryReport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -49,6 +59,7 @@ export function AdminIntelligence() {
       intelligenceApi.forecast(),
       intelligenceApi.churnRisk(),
       intelligenceApi.churnEvaluation(),
+      intelligenceApi.churnEvaluationRuns(),
       intelligenceApi.declineRecovery(),
       intelligenceApi.listActions(),
     ])
@@ -58,6 +69,7 @@ export function AdminIntelligence() {
           forecastReport,
           churnReport,
           evaluationReport,
+          runRows,
           recoveryReport,
           actionRows,
         ]) => {
@@ -66,6 +78,7 @@ export function AdminIntelligence() {
           setForecast(forecastReport);
           setChurn(churnReport);
           setEvaluation(evaluationReport);
+          setRuns(runRows);
           setRecovery(recoveryReport);
           setActions(actionRows);
         },
@@ -133,6 +146,39 @@ export function AdminIntelligence() {
       setActionError(describeError(error));
     } finally {
       setActionBusy(null);
+    }
+  }
+
+  async function persistRun() {
+    if (runBusy !== null) return;
+    setRunBusy("persist");
+    setRunError(null);
+    try {
+      const created = await intelligenceApi.persistChurnEvaluation();
+      setRuns((rows) => [created, ...rows]);
+    } catch (error) {
+      setRunError(describeError(error));
+    } finally {
+      setRunBusy(null);
+    }
+  }
+
+  async function reviewRun(runId: string, decision: ChurnPromotionDecision) {
+    if (runBusy !== null) return;
+    setRunBusy(runId);
+    setRunError(null);
+    try {
+      const updated = await intelligenceApi.reviewChurnEvaluationRun(
+        runId,
+        decision,
+        reviewNote.trim() === "" ? null : reviewNote.trim(),
+      );
+      setRuns((rows) => rows.map((row) => (row.id === runId ? updated : row)));
+      setReviewNote("");
+    } catch (error) {
+      setRunError(describeError(error));
+    } finally {
+      setRunBusy(null);
     }
   }
 
@@ -357,6 +403,132 @@ export function AdminIntelligence() {
           </>
         )}
         <p className="muted">{evaluation.note}</p>
+        <div className="stat-grid">
+          <StatCard
+            label="Snapshot coverage"
+            value={formatRate(evaluation.coverage.coverage_ratio)}
+            note={`${evaluation.coverage.snapshot_days} of ${evaluation.coverage.expected_days} day(s) · ${evaluation.coverage.customers} customer(s)`}
+          />
+          <StatCard
+            label="Train/test drift"
+            value={evaluation.drift.drift_detected ? "Detected" : "None"}
+            note={`Score mean ${evaluation.drift.score_mean_train ?? "—"} → ${
+              evaluation.drift.score_mean_test ?? "—"
+            } · churn rate ${formatRate(
+              evaluation.drift.churn_rate_train ?? 0,
+            )} → ${formatRate(evaluation.drift.churn_rate_test ?? 0)}`}
+          />
+        </div>
+        {evaluation.coverage.warning && (
+          <p className="muted">
+            Coverage warning: only {evaluation.coverage.snapshot_days} snapshot
+            day(s) across the requested window.
+          </p>
+        )}
+        {evaluation.drift.warning !== null && (
+          <p className="muted">Drift warning: {evaluation.drift.warning}</p>
+        )}
+        <div>
+          <button type="button" onClick={persistRun} disabled={runBusy !== null}>
+            {runBusy === "persist"
+              ? "Persisting…"
+              : "Persist evaluation run"}
+          </button>
+        </div>
+        <ErrorNote message={runError} />
+        <h3>Recent evaluation runs</h3>
+        {runs.length === 0 ? (
+          <EmptyState
+            title="No stored runs"
+            hint="Persist the current evaluation to keep an immutable report for review."
+          />
+        ) : (
+          <>
+            {canReview && (
+              <>
+                <label htmlFor="review-note">Review note (optional)</label>
+                <input
+                  id="review-note"
+                  aria-label="Review note"
+                  value={reviewNote}
+                  onChange={(event) => setReviewNote(event.target.value)}
+                  maxLength={1000}
+                />
+              </>
+            )}
+            <ul className="flag-list">
+              {runs.map((run) => {
+                const gateOpen =
+                  !run.insufficient_data && run.promotion_recommended;
+                return (
+                  <li key={run.id}>
+                    <div>
+                      <strong>{formatDate(run.created_at)}</strong>{" "}
+                      <span className="muted">
+                        {run.train_samples} train / {run.test_samples} test ·
+                        rule {formatRate(run.baseline_precision_at_k ?? 0)} vs
+                        model {formatRate(run.model_precision_at_k ?? 0)}
+                      </span>
+                    </div>
+                    <div className="muted">
+                      {run.promotion_recommended
+                        ? "Promotion recommended"
+                        : "Promotion not recommended"}{" "}
+                      · served: {run.served ? "yes" : "no"} · coverage{" "}
+                      {formatRate(run.coverage.coverage_ratio)}
+                      {run.coverage.warning ? " (warning)" : ""}
+                      {run.drift.drift_detected ? " · drift detected" : ""}
+                    </div>
+                    {run.review !== null ? (
+                      <div>
+                        <StatusBadge value={run.review.decision} />{" "}
+                        <span className="muted">
+                          by {run.review.reviewer_email ?? "unknown"}
+                          {run.review.note !== null
+                            ? ` · ${run.review.note}`
+                            : ""}
+                        </span>
+                      </div>
+                    ) : canReview ? (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => reviewRun(run.id, "promote")}
+                          disabled={runBusy !== null || !gateOpen}
+                          title={
+                            gateOpen
+                              ? undefined
+                              : "Only a sufficient run that beat the rule can be promoted."
+                          }
+                        >
+                          Promote
+                        </button>{" "}
+                        <button
+                          type="button"
+                          onClick={() => reviewRun(run.id, "hold")}
+                          disabled={runBusy !== null}
+                        >
+                          Hold
+                        </button>{" "}
+                        <button
+                          type="button"
+                          onClick={() => reviewRun(run.id, "reject")}
+                          disabled={runBusy !== null}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="muted">
+                        Awaiting an admin decision.
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
       </Section>
 
       <Section title="Billing Copilot">

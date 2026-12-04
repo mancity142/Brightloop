@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ChurnFactorOut(BaseModel):
@@ -73,6 +74,27 @@ class ChurnModelDetailsOut(BaseModel):
     features: list[str]
 
 
+class ChurnCoverageOut(BaseModel):
+    expected_days: int
+    snapshot_days: int
+    coverage_ratio: float
+    customers: int
+    latest_snapshot_date: date | None
+    warning: bool
+
+
+class ChurnDriftOut(BaseModel):
+    score_mean_train: float | None
+    score_mean_test: float | None
+    score_mean_delta: float | None
+    churn_rate_train: float | None
+    churn_rate_test: float | None
+    churn_rate_delta: float | None
+    max_tier_share_delta: float
+    drift_detected: bool
+    warning: str | None
+
+
 class ChurnEvaluationOut(BaseModel):
     as_of: datetime
     horizon_days: int
@@ -95,4 +117,52 @@ class ChurnEvaluationOut(BaseModel):
     precision_at_k_improvement: float | None
     promotion_recommended: bool
     served: bool
+    coverage: ChurnCoverageOut
+    drift: ChurnDriftOut
     note: str
+
+
+class ChurnPromotionReviewOut(BaseModel):
+    id: uuid.UUID
+    decision: str
+    note: str | None
+    reviewer_email: str | None
+    created_at: datetime
+
+
+class ChurnEvaluationRunOut(BaseModel):
+    id: uuid.UUID
+    as_of: datetime
+    train_days: int
+    test_days: int
+    horizon_days: int
+    train_window_start: date
+    train_window_end: date
+    test_window_start: date
+    test_window_end: date
+    train_samples: int
+    test_samples: int
+    train_churned: int
+    test_churned: int
+    insufficient_data: bool
+    reasons: list[str]
+    k: int
+    baseline_precision_at_k: float | None
+    model_precision_at_k: float | None
+    precision_at_k_improvement: float | None
+    promotion_recommended: bool
+    served: bool
+    coverage: ChurnCoverageOut
+    drift: ChurnDriftOut
+    created_by_email: str | None
+    created_at: datetime
+    review: ChurnPromotionReviewOut | None
+
+
+class ChurnEvaluationRunDetailOut(ChurnEvaluationRunOut):
+    report: dict
+
+
+class ChurnPromotionReviewIn(BaseModel):
+    decision: Literal["promote", "hold", "reject"]
+    note: str | None = Field(default=None, max_length=1000)

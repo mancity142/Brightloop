@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.models.churn import ChurnRiskSnapshot
 from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.services.churn_service import tier_for
 
 HORIZON_DAYS = 30
 MIN_TRAIN_SNAPSHOTS = 20
@@ -236,6 +237,104 @@ def _live_at(subscription: Subscription, moment: datetime) -> bool:
         return False
     end = _service_end(subscription)
     return end is None or end > moment
+
+
+def _coverage(split: _Split) -> dict[str, Any]:
+    """How much of the requested window actually has snapshots."""
+    samples = split.train + split.test
+    dates = {sample.snapshot_date for sample in samples}
+    expected_days = max(0, (split.test_end - split.train_start).days + 1)
+    ratio = round(len(dates) / expected_days, 4) if expected_days else 0.0
+    return {
+        "expected_days": expected_days,
+        "snapshot_days": len(dates),
+        "coverage_ratio": ratio,
+        "customers": len({sample.customer_id for sample in samples}),
+        "latest_snapshot_date": max(dates).isoformat() if dates else None,
+        "warning": expected_days > 0 and ratio < 0.5,
+    }
+
+
+def _mean(values: list[int]) -> float | None:
+    return round(sum(values) / len(values), 4) if values else None
+
+
+def _tier_shares(samples: list[ChurnSample]) -> dict[str, float]:
+    if not samples:
+        return {}
+    counts: dict[str, int] = {}
+    for sample in samples:
+        tier = tier_for(sample.score).value
+        counts[tier] = counts.get(tier, 0) + 1
+    return {
+        tier: round(count / len(samples), 4) for tier, count in sorted(counts.items())
+    }
+
+
+def _drift(split: _Split) -> dict[str, Any]:
+    """Compare the train and test populations; flag a large distribution shift.
+
+    The thresholds are deliberately blunt (15 points of mean score, 15 points of
+    churn rate, 25 points of tier share). This is an operator warning, not a
+    statistical test: with a small synthetic dataset a difference can be noise.
+    """
+    train_scores = [sample.score for sample in split.train]
+    test_scores = [sample.score for sample in split.test]
+    train_mean = _mean(train_scores)
+    test_mean = _mean(test_scores)
+    score_delta = (
+        None
+        if train_mean is None or test_mean is None
+        else round(test_mean - train_mean, 4)
+    )
+    train_rate = (
+        round(sum(1 for sample in split.train if sample.churned) / len(split.train), 4)
+        if split.train
+        else None
+    )
+    test_rate = (
+        round(sum(1 for sample in split.test if sample.churned) / len(split.test), 4)
+        if split.test
+        else None
+    )
+    churn_delta = (
+        None
+        if train_rate is None or test_rate is None
+        else round(test_rate - train_rate, 4)
+    )
+    train_shares = _tier_shares(split.train)
+    test_shares = _tier_shares(split.test)
+    tiers = set(train_shares) | set(test_shares)
+    max_tier_delta = round(
+        max(
+            (abs(train_shares.get(tier, 0.0) - test_shares.get(tier, 0.0)) for tier in tiers),
+            default=0.0,
+        ),
+        4,
+    )
+    both_present = bool(split.train and split.test)
+    detected = both_present and (
+        (churn_delta is not None and abs(churn_delta) > 0.15)
+        or (score_delta is not None and abs(score_delta) > 15)
+        or max_tier_delta > 0.25
+    )
+    warning = (
+        "Test window differs from train; treat the precision@k comparison as "
+        "unstable until coverage and distribution are reviewed."
+        if detected
+        else None
+    )
+    return {
+        "score_mean_train": train_mean,
+        "score_mean_test": test_mean,
+        "score_mean_delta": score_delta,
+        "churn_rate_train": train_rate,
+        "churn_rate_test": test_rate,
+        "churn_rate_delta": churn_delta,
+        "max_tier_share_delta": max_tier_delta,
+        "drift_detected": detected,
+        "warning": warning,
+    }
 
 
 class ChurnEvaluationService:
@@ -433,6 +532,8 @@ class ChurnEvaluationService:
             "precision_at_k_improvement": improvement,
             "promotion_recommended": promotion,
             "served": False,
+            "coverage": _coverage(split),
+            "drift": _drift(split),
             "note": (
                 "Trains on earlier snapshot days and scores on later ones, only "
                 "where the outcome window has elapsed. The model is fitted "

@@ -43,6 +43,11 @@ function Home() {
   return <Navigate to={user.role === "customer" ? "/app/subscriptions" : "/admin"} replace />;
 }
 
+function AdminIntelligenceRoute() {
+  const { user } = useAuth();
+  return <AdminIntelligence canReview={user?.role === "admin"} />;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -134,7 +139,7 @@ export default function App() {
           path="/admin/intelligence"
           element={
             <RequireRole roles={["admin", "staff"]}>
-              <AdminIntelligence />
+              <AdminIntelligenceRoute />
             </RequireRole>
           }
         />
