@@ -63,6 +63,15 @@ recovery) and share no code with these scripts. This directory is retained
 only as the historical churn baseline - the 0.55 ROC AUC above is the reason
 the spike was never shipped.
 
+Phase 69 added the production evaluation gate in
+`backend/app/services/churn_evaluation.py` and
+`GET /admin/churn-risk/evaluation`. It trains on persisted daily snapshots
+(not the subscription rows exported here), splits by date, and compares a
+small in-process model with the Phase 64 rule using precision@k. That model is
+also **not served**: the endpoint reports a recommendation and always sets
+`served: false`. The scripts in this folder remain frozen and are not part of
+that path.
+
 ## Usage
 
 ```bash

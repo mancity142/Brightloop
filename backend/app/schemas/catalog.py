@@ -91,6 +91,26 @@ class PriceCreate(BaseModel):
     unit_amount_minor: int = Field(gt=0)
 
 
+class UsagePriceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    plan_id: uuid.UUID
+    currency: str
+    metric_key: str
+    unit_amount_minor: int
+    included_quantity: int
+    archived_at: datetime | None
+    created_at: datetime
+
+
+class UsagePriceCreate(BaseModel):
+    currency: str = Field(min_length=3, max_length=3)
+    metric_key: str = Field(min_length=1, max_length=100)
+    unit_amount_minor: int = Field(gt=0)
+    included_quantity: int = Field(default=0, ge=0)
+
+
 class TaxRateOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

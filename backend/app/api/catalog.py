@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
-from app.models.catalog import Plan, Price, Product
+from app.models.catalog import Plan, Price, Product, UsagePrice
 from app.models.user import User, UserRole
 from app.schemas.catalog import (
     AvailablePlanOut,
@@ -22,6 +22,8 @@ from app.schemas.catalog import (
     ProductCreate,
     ProductOut,
     ProductUpdate,
+    UsagePriceCreate,
+    UsagePriceOut,
 )
 from app.services.catalog_service import CatalogService
 
@@ -159,3 +161,47 @@ def list_prices(
     _actor: Annotated[Price, _read_staff],
 ) -> list[Price]:
     return CatalogService(session).list_prices(plan_id)
+
+
+@router.post(
+    "/plans/{plan_id}/usage-prices",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UsagePriceOut,
+)
+def create_usage_price(
+    plan_id: uuid.UUID,
+    payload: UsagePriceCreate,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[UsagePrice, _write_admin],
+) -> UsagePrice:
+    """Add a metered price for one metric (Phase 68)."""
+    return CatalogService(session).create_usage_price(
+        plan_id,
+        currency=payload.currency,
+        metric_key=payload.metric_key,
+        unit_amount_minor=payload.unit_amount_minor,
+        included_quantity=payload.included_quantity,
+    )
+
+
+@router.get(
+    "/plans/{plan_id}/usage-prices", response_model=list[UsagePriceOut]
+)
+def list_usage_prices(
+    plan_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[UsagePrice, _read_staff],
+) -> list[UsagePrice]:
+    return CatalogService(session).list_usage_prices(plan_id)
+
+
+@router.post(
+    "/usage-prices/{usage_price_id}/archive", response_model=UsagePriceOut
+)
+def archive_usage_price(
+    usage_price_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[UsagePrice, _write_admin],
+) -> UsagePrice:
+    """Archive a metered price; it still governs periods that already started."""
+    return CatalogService(session).archive_usage_price(usage_price_id)

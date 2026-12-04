@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { catalogApi } from "../../api/endpoints";
-import type { Plan, Price, Product, TaxRate } from "../../api/types";
+import type {
+  Plan,
+  Price,
+  Product,
+  TaxRate,
+  UsagePrice,
+} from "../../api/types";
 import { ErrorNote, Section, Skeleton } from "../../components/ui";
 import { formatBasisPoints, formatMoney } from "../../lib/format";
 
@@ -9,6 +15,7 @@ interface CatalogState {
   products: Product[];
   plans: Record<string, Plan[]>;
   prices: Record<string, Price[]>;
+  usagePrices: Record<string, UsagePrice[]>;
   taxes: TaxRate[];
 }
 
@@ -19,6 +26,13 @@ export function AdminCatalog() {
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [planId, setPlanId] = useState("");
+  const [metricKey, setMetricKey] = useState("");
+  const [unitAmount, setUnitAmount] = useState("10");
+  const [included, setIncluded] = useState("0");
+  const [currency, setCurrency] = useState("INR");
 
   useEffect(() => {
     let cancelled = false;
@@ -28,16 +42,18 @@ export function AdminCatalog() {
         if (!cancelled) setHasMore(products.length === PAGE_SIZE);
         const plans: Record<string, Plan[]> = {};
         const prices: Record<string, Price[]> = {};
+        const usagePrices: Record<string, UsagePrice[]> = {};
         for (const product of products) {
           plans[product.id] = await catalogApi.listPlans(product.id);
         }
         for (const planList of Object.values(plans)) {
           for (const plan of planList) {
             prices[plan.id] = await catalogApi.listPrices(plan.id);
+            usagePrices[plan.id] = await catalogApi.listUsagePrices(plan.id);
           }
         }
         const taxes = await catalogApi.listTaxes();
-        if (!cancelled) setState({ products, plans, prices, taxes });
+        if (!cancelled) setState({ products, plans, prices, usagePrices, taxes });
       } catch (err) {
         if (!cancelled) setError(String((err as Error).message));
       }
@@ -47,8 +63,63 @@ export function AdminCatalog() {
     };
   }, [page]);
 
+  async function addUsagePrice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (planId === "" || metricKey.trim() === "" || saving) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      const created = await catalogApi.createUsagePrice(planId, {
+        currency,
+        metric_key: metricKey.trim(),
+        unit_amount_minor: Number(unitAmount),
+        included_quantity: Number(included),
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              usagePrices: {
+                ...current.usagePrices,
+                [planId]: [...(current.usagePrices[planId] ?? []), created],
+              },
+            },
+      );
+      setMetricKey("");
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function archiveUsagePrice(price: UsagePrice) {
+    setFormError(null);
+    try {
+      const archived = await catalogApi.archiveUsagePrice(price.id);
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              usagePrices: {
+                ...current.usagePrices,
+                [price.plan_id]: (current.usagePrices[price.plan_id] ?? []).map(
+                  (row) => (row.id === archived.id ? archived : row),
+                ),
+              },
+            },
+      );
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    }
+  }
+
   if (error !== null) return <ErrorNote message={error} />;
   if (state === null) return <Skeleton rows={4} />;
+
+  const allPlans = Object.values(state.plans).flat();
 
   return (
     <>
@@ -62,6 +133,7 @@ export function AdminCatalog() {
               <th>Interval</th>
               <th>Trial</th>
               <th>Prices</th>
+              <th>Metered</th>
             </tr>
           </thead>
           <tbody>
@@ -81,6 +153,30 @@ export function AdminCatalog() {
                       .map((price) => (
                         <div key={price.id}>
                           {formatMoney(price.unit_amount_minor, price.currency)}
+                        </div>
+                      ))}
+                  </td>
+                  <td>
+                    {(state.usagePrices[plan.id] ?? []).filter(
+                      (price) => price.archived_at === null,
+                    ).length === 0 && <span className="muted">-</span>}
+                    {(state.usagePrices[plan.id] ?? [])
+                      .filter((price) => price.archived_at === null)
+                      .map((price) => (
+                        <div key={price.id}>
+                          {price.metric_key}:{" "}
+                          {formatMoney(price.unit_amount_minor, price.currency)}
+                          /unit
+                          {price.included_quantity > 0 &&
+                            ` (${price.included_quantity} free)`}
+                          {" "}
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() => archiveUsagePrice(price)}
+                          >
+                            Archive
+                          </button>
                         </div>
                       ))}
                   </td>
@@ -109,6 +205,68 @@ export function AdminCatalog() {
             Next
           </button>
         </p>
+      </Section>
+      <Section title="Metered usage prices">
+        <p className="muted">
+          Metered prices bill usage in arrears at the end of each period. The
+          price in force when a period starts governs that whole period; a
+          mid-period change applies from the next period. Archiving keeps the
+          old price for periods it already governed.
+        </p>
+        <form onSubmit={addUsagePrice}>
+          <label htmlFor="usage-plan">Plan</label>
+          <select
+            id="usage-plan"
+            value={planId}
+            onChange={(event) => setPlanId(event.target.value)}
+          >
+            <option value="">Select a plan</option>
+            {allPlans.map((plan) => (
+              <option key={plan.id} value={plan.id}>
+                {plan.name}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="usage-metric">Metric key</label>
+          <input
+            id="usage-metric"
+            value={metricKey}
+            onChange={(event) => setMetricKey(event.target.value)}
+            placeholder="api.calls"
+          />
+          <label htmlFor="usage-unit">Unit amount (minor)</label>
+          <input
+            id="usage-unit"
+            type="number"
+            min={1}
+            value={unitAmount}
+            onChange={(event) => setUnitAmount(event.target.value)}
+          />
+          <label htmlFor="usage-included">Included per period</label>
+          <input
+            id="usage-included"
+            type="number"
+            min={0}
+            value={included}
+            onChange={(event) => setIncluded(event.target.value)}
+          />
+          <label htmlFor="usage-currency">Currency</label>
+          <input
+            id="usage-currency"
+            value={currency}
+            maxLength={3}
+            onChange={(event) => setCurrency(event.target.value.toUpperCase())}
+          />
+          <button
+            type="submit"
+            disabled={
+              saving || planId === "" || metricKey.trim() === ""
+            }
+          >
+            {saving ? "Adding…" : "Add metered price"}
+          </button>
+        </form>
+        <ErrorNote message={formError} />
       </Section>
       <Section title="Tax rates">
         <table>
