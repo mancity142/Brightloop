@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import uuid
 
+from app.core.clock import utcnow
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.money import is_valid_currency
-from app.models.catalog import IntervalUnit, Plan, PlanStatus, Price, Product, TaxRate
+from app.models.catalog import (
+    IntervalUnit,
+    Plan,
+    PlanStatus,
+    Price,
+    Product,
+    TaxRate,
+    UsagePrice,
+)
 from app.repositories.catalog_repository import CatalogRepository
 from app.schemas.catalog import AvailablePlanOut
+from app.services.usage_service import normalize_metric_key
 
 
 class CatalogService:
@@ -162,6 +172,67 @@ class CatalogService:
     def list_prices(self, plan_id: uuid.UUID) -> list[Price]:
         self.get_plan(plan_id)
         return self._repo.list_prices_for_plan(plan_id)
+
+    # -- Usage prices -----------------------------------------------------
+
+    def create_usage_price(
+        self,
+        plan_id: uuid.UUID,
+        *,
+        currency: str,
+        metric_key: str,
+        unit_amount_minor: int,
+        included_quantity: int = 0,
+    ) -> UsagePrice:
+        plan = self.get_plan(plan_id)
+        code = currency.upper()
+        if not is_valid_currency(code):
+            raise ValidationError(
+                f"Unsupported currency {code!r}.",
+                details={"field": "currency"},
+            )
+        if plan.status == PlanStatus.archived:
+            raise ValidationError(
+                "Cannot add usage prices to an archived plan.",
+                details={"field": "status"},
+            )
+        if unit_amount_minor <= 0:
+            raise ValidationError(
+                "The unit amount must be positive.",
+                details={"field": "unit_amount_minor"},
+            )
+        if included_quantity < 0:
+            raise ValidationError(
+                "The included quantity cannot be negative.",
+                details={"field": "included_quantity"},
+            )
+        key = normalize_metric_key(metric_key)
+        existing = self._repo.get_active_usage_price(plan_id, code, key)
+        if existing is not None:
+            raise ConflictError(
+                f"An active {code} usage price for {key} already exists on this "
+                "plan. Archive it before adding a new one."
+            )
+        return self._repo.create_usage_price(
+            plan_id=plan_id,
+            currency=code,
+            metric_key=key,
+            unit_amount_minor=unit_amount_minor,
+            included_quantity=included_quantity,
+        )
+
+    def list_usage_prices(self, plan_id: uuid.UUID) -> list[UsagePrice]:
+        self.get_plan(plan_id)
+        return self._repo.list_usage_prices_for_plan(plan_id)
+
+    def archive_usage_price(self, usage_price_id: uuid.UUID) -> UsagePrice:
+        usage_price = self._repo.get_usage_price(usage_price_id)
+        if usage_price is None:
+            raise NotFoundError("Usage price not found.")
+        if usage_price.archived_at is not None:
+            raise ConflictError("This usage price is already archived.")
+        usage_price.archived_at = utcnow()
+        return usage_price
 
     # -- Taxes ------------------------------------------------------------
 

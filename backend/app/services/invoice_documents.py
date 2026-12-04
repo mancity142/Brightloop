@@ -103,6 +103,7 @@ def build_invoice_snapshot(
                 "quantity": item.quantity,
                 "unit_amount_minor": item.unit_amount_minor,
                 "amount_minor": item.amount_minor,
+                "metric_key": item.metric_key,
             }
             for item in line_items
         ],
