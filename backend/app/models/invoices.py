@@ -41,6 +41,10 @@ class Invoice(Base):
             "status IN ('open', 'paid', 'void')",
             name="ck_invoices_status",
         ),
+        CheckConstraint(
+            "kind IN ('subscription', 'proration', 'usage')",
+            name="ck_invoices_kind",
+        ),
         Index("ix_invoices_subscription_status", "subscription_id", "status"),
         # Phase 9 (DECISIONS-020): hot-path indexes for 100k-row workloads.
         Index("ix_invoices_customer_issued", "customer_id", "issued_at"),
@@ -74,6 +78,13 @@ class Invoice(Base):
              values_callable=lambda e: [m.value for m in e]),
         default=InvoiceStatus.open, index=True, nullable=False,
     )
+    # What the invoice covers: a recurring period, a mid-period proration, or
+    # metered usage billed in arrears (Phase 68). Kept separate from status so
+    # reporting can tell a subscription invoice from a usage invoice.
+    kind: Mapped[str] = mapped_column(
+        String(20), default="subscription", server_default="subscription",
+        nullable=False,
+    )
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -101,9 +112,12 @@ class InvoiceLineItem(Base):
         ForeignKey("invoices.id", ondelete="CASCADE"), index=True, nullable=False
     )
     description: Mapped[str] = mapped_column(String(500), nullable=False)
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    # BigInteger: a metered line can legitimately exceed 2^31 units.
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     unit_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Set only on metered usage lines; the metric that produced the charge.
+    metric_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
 class DocumentCounter(Base):

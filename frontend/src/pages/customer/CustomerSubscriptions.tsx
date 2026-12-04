@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError } from "../../api/client";
-import { subscriptionsApi } from "../../api/endpoints";
-import type { Subscription } from "../../api/types";
+import { subscriptionsApi, usageApi } from "../../api/endpoints";
+import type { Subscription, UsageEstimate } from "../../api/types";
 import { PlanChangePanel } from "../../components/PlanChangePanel";
 import {
   EmptyState,
@@ -15,12 +15,24 @@ import { formatDate, formatMoney } from "../../lib/format";
 
 export function CustomerSubscriptions() {
   const [subs, setSubs] = useState<Subscription[] | null>(null);
+  const [estimates, setEstimates] = useState<Record<string, UsageEstimate>>({});
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState<Subscription | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      setSubs(await subscriptionsApi.list());
+      const rows = await subscriptionsApi.list();
+      setSubs(rows);
+      const settled = await Promise.allSettled(
+        rows.map(async (sub) => [sub.id, await usageApi.estimate(sub.id)] as const),
+      );
+      const next: Record<string, UsageEstimate> = {};
+      for (const result of settled) {
+        if (result.status === "fulfilled") {
+          next[result.value[0]] = result.value[1];
+        }
+      }
+      setEstimates(next);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
     }
@@ -79,6 +91,21 @@ export function CustomerSubscriptions() {
               <td>
                 {formatDate(sub.current_period_start)} –{" "}
                 {formatDate(sub.current_period_end)}
+                {estimates[sub.id] !== undefined &&
+                  estimates[sub.id].lines.length > 0 && (
+                    <div className="muted">
+                      Metered so far:{" "}
+                      {formatMoney(
+                        estimates[sub.id].estimated_subtotal_minor,
+                        estimates[sub.id].currency,
+                      )}{" "}
+                      (before tax)
+                      {estimates[sub.id].unpriced_metrics.length > 0 &&
+                        ` · unpriced: ${estimates[sub.id].unpriced_metrics.join(
+                          ", ",
+                        )}`}
+                    </div>
+                  )}
               </td>
               <td>
                 <StatusBadge value={sub.status} />
