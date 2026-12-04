@@ -47,6 +47,39 @@ export interface Price {
   is_archived: boolean;
 }
 
+/** A metered price per plan/currency/metric, with a free allowance. */
+export interface UsagePrice {
+  id: string;
+  plan_id: string;
+  currency: string;
+  metric_key: string;
+  unit_amount_minor: number;
+  included_quantity: number;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface UsageEstimateLine {
+  metric_key: string;
+  quantity: number;
+  included_quantity: number;
+  billable_quantity: number;
+  unit_amount_minor: number | null;
+  estimated_amount_minor: number | null;
+  priced: boolean;
+}
+
+export interface UsageEstimate {
+  subscription_id: string;
+  currency: string;
+  period_start: string;
+  period_end: string | null;
+  as_of: string;
+  lines: UsageEstimateLine[];
+  estimated_subtotal_minor: number;
+  unpriced_metrics: string[];
+}
+
 export interface TaxRate {
   id: string;
   name: string;
@@ -135,6 +168,7 @@ export interface Invoice {
   total_minor: number;
   amount_paid_minor: number;
   status: "open" | "paid" | "void";
+  kind: "subscription" | "proration" | "usage";
   issued_at: string;
   due_date: string;
   paid_at: string | null;

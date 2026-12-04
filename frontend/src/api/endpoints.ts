@@ -27,6 +27,8 @@ import type {
   Refund,
   Subscription,
   TaxRate,
+  UsageEstimate,
+  UsagePrice,
   User,
 } from "./types";
 
@@ -48,6 +50,19 @@ export const catalogApi = {
     api.getWithQuery<Product[]>("/products", { offset, limit }),
   listPlans: (productId: string) => api.get<Plan[]>(`/products/${productId}/plans`),
   listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
+  listUsagePrices: (planId: string) =>
+    api.get<UsagePrice[]>(`/plans/${planId}/usage-prices`),
+  createUsagePrice: (
+    planId: string,
+    body: {
+      currency: string;
+      metric_key: string;
+      unit_amount_minor: number;
+      included_quantity: number;
+    },
+  ) => api.post<UsagePrice>(`/plans/${planId}/usage-prices`, body),
+  archiveUsagePrice: (usagePriceId: string) =>
+    api.post<UsagePrice>(`/usage-prices/${usagePriceId}/archive`),
   listTaxes: () => api.get<TaxRate[]>("/taxes"),
   /** Customer-safe: active plans with a live price in one currency. */
   availablePlans: (currency: string) =>
@@ -81,6 +96,12 @@ export const subscriptionsApi = {
     api.post<PlanChangePreview>(`/subscriptions/${id}/plan-change/preview`, body),
   changePlan: (id: string, body: PlanChangeRequest) =>
     api.post<PlanChangeResult>(`/subscriptions/${id}/plan-change`, body),
+};
+
+export const usageApi = {
+  /** Not-yet-invoiced metered usage for the current period. */
+  estimate: (subscriptionId: string) =>
+    api.get<UsageEstimate>(`/subscriptions/${subscriptionId}/usage/estimate`),
 };
 
 export const invoicesApi = {
