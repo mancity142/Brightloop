@@ -8,6 +8,9 @@ import type {
   BankStatement,
   CheckoutResponse,
   ChurnEvaluation,
+  ChurnEvaluationRun,
+  ChurnEvaluationRunDetail,
+  ChurnPromotionDecision,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -193,6 +196,19 @@ export const intelligenceApi = {
   churnRisk: () => api.get<ChurnRiskReport>("/admin/churn-risk"),
   churnEvaluation: () =>
     api.get<ChurnEvaluation>("/admin/churn-risk/evaluation"),
+  persistChurnEvaluation: () =>
+    api.post<ChurnEvaluationRunDetail>("/admin/churn-risk/evaluation/runs"),
+  churnEvaluationRuns: () =>
+    api.get<ChurnEvaluationRun[]>("/admin/churn-risk/evaluation/runs"),
+  reviewChurnEvaluationRun: (
+    runId: string,
+    decision: ChurnPromotionDecision,
+    note: string | null,
+  ) =>
+    api.post<ChurnEvaluationRunDetail>(
+      `/admin/churn-risk/evaluation/runs/${runId}/review`,
+      { decision, note },
+    ),
   declineRecovery: () =>
     api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>

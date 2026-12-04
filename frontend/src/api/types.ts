@@ -466,6 +466,27 @@ export interface ChurnModelDetails {
   features: string[];
 }
 
+export interface ChurnCoverage {
+  expected_days: number;
+  snapshot_days: number;
+  coverage_ratio: number;
+  customers: number;
+  latest_snapshot_date: string | null;
+  warning: boolean;
+}
+
+export interface ChurnDrift {
+  score_mean_train: number | null;
+  score_mean_test: number | null;
+  score_mean_delta: number | null;
+  churn_rate_train: number | null;
+  churn_rate_test: number | null;
+  churn_rate_delta: number | null;
+  max_tier_share_delta: number;
+  drift_detected: boolean;
+  warning: string | null;
+}
+
 export interface ChurnEvaluation {
   as_of: string;
   horizon_days: number;
@@ -488,7 +509,52 @@ export interface ChurnEvaluation {
   precision_at_k_improvement: number | null;
   promotion_recommended: boolean;
   served: boolean;
+  coverage: ChurnCoverage;
+  drift: ChurnDrift;
   note: string;
+}
+
+export type ChurnPromotionDecision = "promote" | "hold" | "reject";
+
+export interface ChurnPromotionReview {
+  id: string;
+  decision: ChurnPromotionDecision;
+  note: string | null;
+  reviewer_email: string | null;
+  created_at: string;
+}
+
+export interface ChurnEvaluationRun {
+  id: string;
+  as_of: string;
+  train_days: number;
+  test_days: number;
+  horizon_days: number;
+  train_window_start: string;
+  train_window_end: string;
+  test_window_start: string;
+  test_window_end: string;
+  train_samples: number;
+  test_samples: number;
+  train_churned: number;
+  test_churned: number;
+  insufficient_data: boolean;
+  reasons: string[];
+  k: number;
+  baseline_precision_at_k: number | null;
+  model_precision_at_k: number | null;
+  precision_at_k_improvement: number | null;
+  promotion_recommended: boolean;
+  served: boolean;
+  coverage: ChurnCoverage;
+  drift: ChurnDrift;
+  created_by_email: string | null;
+  created_at: string;
+  review: ChurnPromotionReview | null;
+}
+
+export interface ChurnEvaluationRunDetail extends ChurnEvaluationRun {
+  report: ChurnEvaluation;
 }
 
 export interface RecoveryStats {
