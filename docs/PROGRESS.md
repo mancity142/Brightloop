@@ -3567,3 +3567,89 @@ Rationale in DECISIONS-076.
 - Phase 68: usage-based pricing on the Phase 63 facts.
 - Phase 69: train on the churn snapshots plus outcomes, require a time-based
   split and a precision@k win over the Phase 64 rule before serving.
+
+---
+
+## Phase 68 - Usage-based pricing: arrears invoicing on the Phase 63 facts (2026-12-04)
+
+**Status**: Done. Metered usage can now be priced, previewed and invoiced.
+Dynamic pricing/CPQ moves from ~3/10 to ~6/10: a plan can carry per-metric
+metered prices with a free allowance, customers can preview the current
+period, and closed periods produce real usage invoices. It is still a simple
+linear per-unit model: no tiers, no volume discounts, no commitment or
+overage bands, and no UI to edit an existing price (only create/archive).
+Rationale in DECISIONS-077.
+
+**Done**
+
+- **`usage_prices`** (migration `0025_usage_pricing`): one row per
+  plan/currency/metric, with `unit_amount_minor` per single unit and a
+  per-period `included_quantity`. Effective-dated by `created_at` /
+  `archived_at`; the price in force at the **period start** governs the whole
+  period, so a mid-period change applies next period and an archived price
+  still governs periods that started before it was archived.
+- **`usage_charges`**: one row per billed `(subscription, metric,
+  period_start, period_end)`, carrying the quantity, allowance, billable
+  quantity, unit and amount plus the price id and invoice id. A unique
+  constraint makes a closed window bill exactly once; the renewal path also
+  holds the subscription row lock it already took.
+- **Arrears billing** (`bill_usage_period`): metered usage is invoiced for the
+  period that just closed, at renewal, at a scheduled cancellation, at an
+  immediate cancellation (elapsed part of the period) and at resume after the
+  period elapsed while paused. Usage is not billed at pause. Only a positive
+  billable amount produces a line and a charge, so usage inside the allowance
+  produces nothing.
+- **Invoice shape**: invoices gain `kind` (`subscription | proration | usage`);
+  line items gain a nullable `metric_key` and `quantity` widened to
+  `BigInteger`. Existing subscription and proration invoices are unchanged
+  apart from the kind tag. Invoice documents snapshot `metric_key`.
+- **Estimate**: `GET /subscriptions/{id}/usage/estimate` returns the
+  current-period subtotal **before discounts and tax**, and explicitly lists
+  unpriced metrics instead of silently dropping them.
+- **Catalog API/UI**: create/list/archive usage prices per plan; the admin
+  catalog shows a metered column, a create form and an archive action. The
+  customer subscriptions page shows the current period's estimated metered
+  subtotal with unpriced metrics called out.
+
+**Verification (measured)**
+
+- **572 backend tests pass** (up from 556 at the Phase 67 close), coverage
+  **94.70%** against the 92% gate; `ruff` clean; `mypy` clean (131 source
+  files).
+- Frontend `tsc -b` clean and vitest **37/37** (three new catalog tests: list
+  with allowance, create POST body, archive).
+- Migration `0025_usage_pricing` applies, reverts to `0024_copilot_actions`
+  and re-applies cleanly on a scratch Postgres 16 database.
+- 16 new backend tests: price CRUD/auth/validation, estimate/allowance/unpriced
+  metrics, renewal arrears, window idempotency, free tier, no price,
+  multi-metric, price-effective-at-start, archived price, scheduled cancel,
+  immediate cancel, resume after the period elapsed, and the tax/discount path.
+
+**Known issues**
+
+- **Linear pricing only.** One unit price per metric with one flat allowance;
+  no tiers, volume breaks, seat-plus-usage bundles, commitments, overage
+  bands, or minimums. Dynamic/optimised pricing is not here.
+- **No overlap-aware billing.** A window is billed only if the call site's
+  window is disjoint; the engine trusts disjoint call sites rather than
+  detecting overlaps. A pathological overlapping caller could double-bill
+  disjoint sub-windows.
+- **Paused-forever usage can go unbilled.** Usage accrued in a period that
+  ends while a subscription stays paused is billed only when it is cancelled
+  or resumed; there is no background job to close it.
+- **Estimate is a subtotal.** It excludes discounts and tax, and it is a
+  point-in-time projection, not a reservation; concurrent usage after the
+  estimate is not reflected.
+- **No price editing.** A price is created or archived; changing the number
+  means a new row. There is no admin UI for effective-dated edits or for
+  deleting a price that was never used.
+- **Usage is billed in arrears, not at ingest.** A period's usage is invoiced
+  only when the period closes through one of the four paths above; a missed
+  close is not retried automatically.
+- **Currency is the subscription's.** Metered prices are resolved by the
+  subscription currency; there is no FX or per-metric currency override.
+
+**Next**
+
+- Phase 69: train on the churn snapshots plus outcomes, require a time-based
+  split and a precision@k win over the Phase 64 rule before serving.

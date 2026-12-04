@@ -56,9 +56,11 @@ path.
   plan-change history, a gated run-rate scenario and a Brier-score backtest
   of the dunning-recovery input; the base MRR projection is still
   mechanical. Phase 67 adds human-confirmed copilot actions (pause/resume)
-  with a recorded proposer, decider and result. What is *not* present: a
-  trained churn model, dynamic or optimised pricing, usage-based pricing, ML
-  retry timing, and payment-fraud scoring.
+  with a recorded proposer, decider and result. Phase 68 prices metered
+  usage with per-metric unit prices and a free allowance, billed in arrears
+  at period close. What is *not* present: a trained churn model, dynamic or
+  optimised pricing (tiers, volume discounts, commitments), ML retry timing,
+  and payment-fraud scoring.
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
@@ -243,14 +245,19 @@ path.
   gateway-side refund API call.
 - **Entitlements are descriptive.** Plan features resolve from live
   subscription state, but no shipped product surface enforces them.
-- **Usage is metered, not priced (Phase 63).** `usage_events` records
-  per-subscription measurements (metric key, positive whole quantity,
-  occurrence time) with replay-safe idempotency, and the API exposes
-  per-metric totals and a per-UTC-day series. What does not exist:
-  usage-based prices, metered invoice lines, quotas or overage charges, and
-  a rollup table - aggregates are computed at read time. Until a pricing
-  decision lands, usage is a signal for trends and future churn work, not a
-  billing input, and no invoice can change because of it.
+- **Usage is metered (Phase 63) and priced linearly in arrears (Phase 68).**
+  `usage_events` records per-subscription measurements (metric key, positive
+  whole quantity, occurrence time) with replay-safe idempotency, and the API
+  exposes per-metric totals and a per-UTC-day series. A plan can now carry one
+  `usage_prices` row per currency/metric with a unit price and a per-period
+  free allowance; the price in force at the period start governs the whole
+  period, and the closed window is invoiced once at renewal, scheduled
+  cancellation, immediate cancellation or resume-after-elapsed-period. What
+  does not exist: tiers, volume discounts, commitments, overage bands,
+  minimums, per-metric currency overrides or FX, overlap-aware billing, a
+  background job that closes a paused-forever period, and a rollup table -
+  aggregates are computed at read time. The estimate endpoint returns a
+  pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
 - **Churn risk is a rule, not a validated prediction (Phase 64).** The
   score is 0-100 from scheduled cancellation, past-due age, failed payments
   and a usage drop; the weights are hand-set (55/3/5/30), not fitted. No
@@ -424,3 +431,16 @@ path.
 - Phase 67 added human-confirmed pause/resume proposals with a recorded
   proposer, decider, arguments and result; the suite grew from 546 to 556
   tests.
+
+### Phase 68 update (measured, 2026-12-04)
+
+- Backend: **572 tests passed**, `ruff` clean, `mypy` clean (131 source
+  files), coverage **94.70%** against the 92% gate (measured locally).
+- Frontend: **37 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- Migration `0025_usage_pricing` applies, reverts to `0024_copilot_actions`
+  and re-applies cleanly on a scratch Postgres 16 database.
+- Phase 68 added per-metric usage prices with a free allowance, arrears
+  invoicing at period close with per-window idempotency, typed invoices and
+  invoice lines, an estimate endpoint and admin/customer UI; the suite grew
+  from 556 to 572 tests.

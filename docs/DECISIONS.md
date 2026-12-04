@@ -3019,3 +3019,91 @@ trigger list - rejected: the proposal row is already the decision record and
 the mutation is audited separately, so it would duplicate the trail.
 
 ---
+
+## DECISIONS-077 - Usage is priced linearly and billed in arrears at period close (Phase 68)
+
+**Context**: Phase 63 records append-only usage facts but does not price them,
+so metered plans still bill a flat fee. The obvious next step is to charge for
+what was used, but usage is only known when a period ends, so the billing
+moment, the price that applies, and the exactly-once guarantee all have to be
+decided before any code touches an invoice.
+
+**Decision**:
+
+1. **One price per plan/currency/metric.** A `usage_prices` row carries a
+   `unit_amount_minor` per single unit and a per-period `included_quantity`.
+   The amount is `max(0, quantity - included) * unit` in integer minor units,
+   with no rounding.
+2. **The price at the period start governs the period.** Prices are
+   effective-dated by `created_at` / `archived_at`. A price created mid-period
+   applies from the next period; an archived price still governs periods that
+   started before it was archived. A period is never repriced halfway through.
+3. **Bill in arrears, at close.** Usage is invoiced for the period that just
+   closed: at renewal, at a scheduled cancellation, at an immediate
+   cancellation (the elapsed part of the period) and at resume after the
+   period elapsed while paused. Usage is not billed at pause, because the
+   period has not closed.
+4. **Only positive amounts produce a charge.** Usage inside the allowance
+   produces no invoice line and no charge. There is no zero-value invoice.
+5. **Idempotency is a constraint.** `usage_charges` is unique per
+   `(subscription, metric, period_start, period_end)`; the renewal path keeps
+   the subscription row lock it already holds. A second run for the same window
+   bills nothing.
+6. **Invoices are typed.** `invoices.kind` is `subscription | proration |
+   usage`; usage lines carry a nullable `metric_key` and a `BigInteger`
+   `quantity` (usage can exceed 32-bit counts). Existing invoices keep their
+   behaviour apart from the kind tag.
+7. **The estimate is honest.** `GET /subscriptions/{id}/usage/estimate`
+   returns a subtotal **before discounts and tax**, and lists unpriced metrics
+   explicitly rather than dropping them.
+8. **No overlap-aware billing.** Call sites pass disjoint windows; the engine
+   trusts that rather than detecting overlap. Paused-forever usage is billed
+   only when the subscription is cancelled or resumed; there is no background
+   close job.
+
+**Why**: In arrears is the only honest moment for metered billing: the quantity
+does not exist before the period closes. Fixing the price at period start makes
+a mid-period catalog edit a next-period event instead of a retroactive surprise,
+and keeps an archived price valid for windows it already governed. A database
+uniqueness constraint is stronger than "the code remembers"; it survives a
+retry, a double-submit and a re-run of the cycle. Only billing positive amounts
+keeps the invoice list free of noise. Returning a pre-tax subtotal avoids
+pretending the estimate is the final number when discounts and tax are computed
+on the invoice itself.
+
+**Rules**:
+- Never price a period with a price created after that period started.
+- Never bill the same `(subscription, metric, window)` twice; rely on the
+  unique constraint, not a read-then-write check alone.
+- Never bill usage at pause; bill it when the period closes.
+- Never emit a zero-amount usage line or a usage invoice with no lines.
+- Never silently drop an unpriced metric from the estimate; list it.
+- Keep the estimate a pre-tax, pre-discount subtotal and say so.
+- Treat call-site windows as disjoint; do not claim overlap protection that is
+  not implemented.
+
+**Verification (2026-12-04, measured)**: 572 backend tests pass with 94.70%
+coverage against the 92% gate; `ruff` and `mypy` clean (131 source files);
+frontend `tsc -b` clean and vitest 37/37. Migration `0025_usage_pricing`
+applies, reverts to `0024_copilot_actions` and re-applies cleanly on a scratch
+Postgres 16 database. Tests cover price CRUD/auth/validation, the estimate and
+its allowance/unpriced handling, renewal arrears, window idempotency, the free
+tier, a missing price, multiple metrics, price-effective-at-start, an archived
+price, scheduled and immediate cancellation, resume after an elapsed period,
+and the tax/discount path.
+
+**Alternatives**: (a) bill usage at ingest - rejected: the quantity is not
+final and a price change would have to be reversed; (b) price with the price in
+force at period end - rejected: a mid-period edit would retroactively change a
+period the customer already used; (c) allow overlap-aware billing now -
+deferred: the call sites are disjoint, and detecting overlap needs a different
+data model and a partial-billing policy; (d) emit a zero invoice for usage
+inside the allowance - rejected: noise, and no money moved; (e) include tax and
+discounts in the estimate - rejected: both can depend on the final invoice, so
+the estimate would be a false promise; (f) add tiers, commitments and overage
+bands - deferred: a larger pricing model, and this phase's job is the
+meter-to-invoice path; (g) let a background job close paused periods - deferred:
+useful, but the cancel/resume paths cover the common case and the gap is
+documented.
+
+---
