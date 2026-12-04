@@ -3653,3 +3653,80 @@ Rationale in DECISIONS-077.
 
 - Phase 69: train on the churn snapshots plus outcomes, require a time-based
   split and a precision@k win over the Phase 64 rule before serving.
+
+---
+
+## Phase 69 - Churn model evaluation gate: time split, precision@k, no serving (2026-12-04)
+
+**Status**: Done as an **evaluation gate**, not a deployed model. The Phase 64
+rule is still the only score users see. The new service builds a labelled
+dataset from persisted snapshots and subscription lifetimes, splits it by date,
+fits a small deterministic logistic regression on the earlier window, and
+compares its precision@k with the rule on the later window. Churn moves from
+~5/10 to ~7/10: there is now a real, tested path from snapshots to a measured
+model decision, but no production telemetry, no model serving and no
+retraining loop. Rationale in DECISIONS-078.
+
+**Done**
+
+- **Dataset from snapshots + outcomes.** `ChurnEvaluationService` joins each
+  `churn_risk_snapshots` row to a label derived from the customer's
+  subscriptions: churned means no subscription was live at
+  `snapshot_date + horizon_days`. Only snapshots whose outcome window has fully
+  elapsed are eligible, so no label is guessed.
+- **Time split, never random.** Earlier snapshot days train; later snapshot
+  days test. The report exposes both windows and the split date.
+- **Rule baseline.** The test set is ranked by the stored Phase 64 score and
+  scored with precision@k (top 10% by default). This is the number a model has
+  to beat.
+- **Deterministic model.** A five-feature logistic regression (score plus the
+  four signal points) is fitted in-process with zero initialisation, fixed
+  iterations and L2, then ranked on the same test set. It is never persisted,
+  never used by scoring, invoicing or actions.
+- **Guards.** Fewer than 20 train or 10 test snapshots, or a single class in
+  either window, withholds both precision numbers and refuses promotion.
+- **Promotion is a recommendation.** `promotion_recommended` is true only when
+  the model beats the rule by at least 0.05 precision@k on this split.
+  `served` is always false; wiring a model in is a separate decision that also
+  needs real production telemetry and monitoring.
+- **Admin surface.** `GET /admin/churn-risk/evaluation` and a panel on the
+  intelligence page show the windows, both precision@k values, the improvement
+  and the "served: no" statement.
+
+**Verification (measured)**
+
+- **579 backend tests pass** (up from 572 at the Phase 68 close), coverage
+  **94.68%** against the 92% gate; `ruff` clean; `mypy` clean (132 source
+  files).
+- Frontend `tsc -b` clean and vitest **38/38** (one new evaluation-panel test).
+- No migration: the phase reads existing snapshots and subscriptions.
+- 7 new backend tests: time split and label derivation, a rule-hostile dataset
+  where the model wins precision@k, a replacement subscription created after
+  the horizon (still churned) and before it (retained), the insufficient-data
+  guards, and endpoint auth/parameter validation.
+
+**Known issues**
+
+- **No production data.** The evaluation runs on whatever snapshots exist. A
+  fresh or synthetic database has too little history, so the report is often
+  withheld; a synthetic seed can make either side win by noise.
+- **The model is not served.** The rule remains the live score. Promotion is a
+  recommendation, not an automatic switch, and there is no artifact registry,
+  retraining schedule or drift monitor.
+- **Five snapshot features only.** The model sees the score and the four
+  signal points, not raw invoice, payment or usage history, so it can reweight
+  the existing signals but cannot discover a new one.
+- **Label limits.** A snapshot exists only while the customer held a live
+  subscription, and the label is derived from timestamps rather than
+  historical status transitions; a past pause is not observable. Replacement
+  subscriptions count, which is customer-level churn by design.
+- **Not a causal claim.** Beating the rule on a held-out window is association
+  on this data, not proof that acting on the model improves retention.
+- **No UI for the coefficient table.** The report returns coefficients, but the
+  panel shows only the comparison.
+
+**Next**
+
+- Phase 70: make the churn evaluation operable: persist evaluation runs, add a
+  drift/coverage check, and require a documented promotion review before any
+  model output can affect a score.

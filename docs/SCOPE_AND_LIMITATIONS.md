@@ -258,16 +258,20 @@ path.
   background job that closes a paused-forever period, and a rollup table -
   aggregates are computed at read time. The estimate endpoint returns a
   pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
-- **Churn risk is a rule, not a validated prediction (Phase 64).** The
-  score is 0-100 from scheduled cancellation, past-due age, failed payments
-  and a usage drop; the weights are hand-set (55/3/5/30), not fitted. No
-  backtest or precision@k measurement exists yet because snapshots only
-  start accumulating now, and the Phase 9 logistic model remains at chance.
-  Plan-change history now exists (Phase 66) but is not yet an input to the
-  churn score, and there is no engagement data. The score never changes a
-  plan, sends an offer or applies a discount; it is advice to a human.
-  Erasure deletes snapshots (profiling data, no retention duty) while the
-  subject export includes them.
+- **Churn risk is a rule; a model is evaluated but not served (Phases 64 and
+  69).** The live score is 0-100 from scheduled cancellation, past-due age,
+  failed payments and a usage drop; the weights are hand-set (55/3/5/30), not
+  fitted. Phase 69 adds a read-only evaluation: it labels snapshots by the
+  customer's subscription lifetime, splits train/test by date, fits a small
+  logistic model on the earlier window and compares its precision@k with the
+  rule on the later window. The model is never persisted or served, and
+  `served` is always false. What does not exist: production telemetry, a
+  retraining or drift loop, a persisted model artifact, raw invoice/payment
+  features, or evidence that acting on the model improves retention. Plan
+  change history (Phase 66) is still not an input, and there is no engagement
+  data. The score never changes a plan, sends an offer or applies a discount;
+  it is advice to a human. Erasure deletes snapshots (profiling data, no
+  retention duty) while the subject export includes them.
 - **Retry policy is advisory and recovery is observational (Phase 65).**
   Decline codes and a soft/hard/no_retry class are stored, and reminder/final
   notices carry class-specific guidance, but the platform never retries a
@@ -444,3 +448,16 @@ path.
   invoicing at period close with per-window idempotency, typed invoices and
   invoice lines, an estimate endpoint and admin/customer UI; the suite grew
   from 556 to 572 tests.
+
+### Phase 69 update (measured, 2026-12-04)
+
+- Backend: **579 tests passed**, `ruff` clean, `mypy` clean (132 source
+  files), coverage **94.68%** against the 92% gate (measured locally).
+- Frontend: **38 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- No migration; the evaluation reads existing snapshots and subscriptions.
+- Phase 69 added a time-split churn-model evaluation with a label derived from
+  subscription lifetimes, a deterministic in-process logistic regression, a
+  precision@k comparison against the Phase 64 rule, sample/class guards and an
+  admin report that always states `served: false`; the suite grew from 572 to
+  579 tests.

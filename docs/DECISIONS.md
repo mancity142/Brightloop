@@ -3107,3 +3107,80 @@ useful, but the cancel/resume paths cover the common case and the gap is
 documented.
 
 ---
+
+## DECISIONS-078 - A churn model is evaluated on a later window and never served by the gate (Phase 69)
+
+**Context**: Phase 64 persists a daily snapshot per customer, so the platform
+now has the one asset a supervised churn model needs: a time-ordered record of
+what was believed, followed by what actually happened. The temptation is to
+train a model and swap it in for the rule. DECISIONS-071 forbids that until the
+model beats the rule out of sample, but "out of sample" has to mean something
+concrete: a random split leaks the future into the past, and a single accuracy
+number hides the ranking decision the product actually makes.
+
+**Decision**:
+
+1. **Build the label from lifetimes, not from a snapshot.** A snapshot is
+   labelled churned when the customer had no live subscription at
+   `snapshot_date + horizon_days` (30 by default). A subscription is live when
+   it had started and had not ended (cancellation, scheduled period end,
+   expiry). Replacement subscriptions count, so the label is customer-level.
+2. **Only resolved outcomes.** A snapshot is eligible only if its whole
+   horizon has elapsed. The service never guesses a label for a window that is
+   still open.
+3. **Split by time.** Earlier snapshot days train, later snapshot days test.
+   There is no random split and no shuffling across the boundary.
+4. **Compare with precision@k, not accuracy.** Both the rule and the model rank
+   the test snapshots; the metric is the share of the top 10% that really
+   churned. This matches the product decision ("who do we look at first?") and
+   is robust to class imbalance.
+5. **A small, deterministic model.** Five features (score and the four signal
+   points) and an L2 logistic regression with zero initialisation and a fixed
+   iteration count. It is fitted in-process for the report only; it is never
+   persisted, cached, or read by scoring, invoicing or actions.
+6. **Guards before a number.** Below 20 train or 10 test snapshots, or with a
+   single class in either window, both precision numbers are withheld and
+   promotion is refused.
+7. **Promotion is necessary, not sufficient.** `promotion_recommended` requires
+   a 0.05 precision@k win on the held-out window. Even then `served` is false:
+   serving a model needs real production telemetry, a monitoring plan and a
+   separate decision. The rule remains the live score.
+
+**Why**: A time split is the only honest test of a churn model, because the
+product uses the score to look forward. Precision@k matches the actual use:
+a human works a short list. Keeping the model in-process and unpersisted means
+the evaluation cannot accidentally become the production path, and the guards
+stop a thin or one-class dataset from producing a confident-looking number.
+Deriving the label from subscription lifetimes reuses committed rows instead of
+introducing a second, hand-maintained outcome table.
+
+**Rules**:
+- Never train or test on a snapshot whose outcome window has not elapsed.
+- Never split randomly across the train/test boundary.
+- Never report precision@k below the sample or class-balance guards.
+- Never let the evaluation model be read by scoring, invoicing or actions.
+- Always report `served: false`; promotion is a recommendation.
+- State that a precision@k win is association on this data, not proven lift.
+- Keep the rule as the live score until a separate, reviewed decision changes
+  it.
+
+**Verification (2026-12-04, measured)**: 579 backend tests pass with 94.68%
+coverage against the 92% gate; `ruff` and `mypy` clean (132 source files);
+frontend `tsc -b` clean and vitest 38/38. No migration. Tests cover the time
+split and label derivation, a rule-hostile dataset where the model wins
+precision@k, replacement subscriptions before and after the horizon, the
+insufficient-data guards, and endpoint auth/parameter validation.
+
+**Alternatives**: (a) swap the model in and watch production - rejected: no
+real telemetry and no rollback story, and DECISIONS-071 forbids it; (b) use a
+random train/test split - rejected: it leaks later behaviour into training and
+overstates the model; (c) optimise accuracy - rejected: the classes are
+imbalanced and the product ranks a short list; (d) serve the model when it
+wins one split - rejected: one window is not enough, and serving needs
+monitoring and a review; (e) train on raw invoice/payment features now -
+deferred: the snapshot is the durable asset and the first honest comparison is
+snapshot-vs-rule; (f) persist the fitted model - rejected: the evaluation must
+not become an accidental production artifact; (g) let the evaluation write
+scores back to snapshots - rejected: it would blur observation and belief.
+
+---
