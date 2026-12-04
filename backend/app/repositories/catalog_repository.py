@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models.catalog import Plan, PlanStatus, Price, Product, TaxRate
+from app.models.catalog import Plan, PlanStatus, Price, Product, TaxRate, UsagePrice
 
 
 class CatalogRepository:
@@ -76,6 +76,38 @@ class CatalogRepository:
         return list(
             self._session.scalars(
                 select(Price).where(Price.plan_id == plan_id).order_by(Price.created_at)
+            )
+        )
+
+    # -- Usage prices -----------------------------------------------------
+
+    def get_usage_price(self, usage_price_id: uuid.UUID) -> UsagePrice | None:
+        return self._session.get(UsagePrice, usage_price_id)
+
+    def get_active_usage_price(
+        self, plan_id: uuid.UUID, currency: str, metric_key: str
+    ) -> UsagePrice | None:
+        return self._session.scalar(
+            select(UsagePrice).where(
+                UsagePrice.plan_id == plan_id,
+                UsagePrice.currency == currency,
+                UsagePrice.metric_key == metric_key,
+                UsagePrice.archived_at.is_(None),
+            )
+        )
+
+    def create_usage_price(self, **fields: object) -> UsagePrice:
+        usage_price = UsagePrice(**fields)
+        self._session.add(usage_price)
+        self._session.flush()
+        return usage_price
+
+    def list_usage_prices_for_plan(self, plan_id: uuid.UUID) -> list[UsagePrice]:
+        return list(
+            self._session.scalars(
+                select(UsagePrice)
+                .where(UsagePrice.plan_id == plan_id)
+                .order_by(UsagePrice.created_at, UsagePrice.metric_key)
             )
         )
 
