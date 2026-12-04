@@ -3,7 +3,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import { intelligenceApi } from "../../api/endpoints";
 import type {
   AnomalyReport,
-  ChurnEvaluation,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -25,7 +24,6 @@ export function AdminIntelligence() {
   const [anomalies, setAnomalies] = useState<AnomalyReport | null>(null);
   const [forecast, setForecast] = useState<ForecastReport | null>(null);
   const [churn, setChurn] = useState<ChurnRiskReport | null>(null);
-  const [evaluation, setEvaluation] = useState<ChurnEvaluation | null>(null);
   const [recovery, setRecovery] = useState<DeclineRecoveryReport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -48,7 +46,6 @@ export function AdminIntelligence() {
       intelligenceApi.anomalies(),
       intelligenceApi.forecast(),
       intelligenceApi.churnRisk(),
-      intelligenceApi.churnEvaluation(),
       intelligenceApi.declineRecovery(),
       intelligenceApi.listActions(),
     ])
@@ -57,7 +54,6 @@ export function AdminIntelligence() {
           anomalyReport,
           forecastReport,
           churnReport,
-          evaluationReport,
           recoveryReport,
           actionRows,
         ]) => {
@@ -65,7 +61,6 @@ export function AdminIntelligence() {
           setAnomalies(anomalyReport);
           setForecast(forecastReport);
           setChurn(churnReport);
-          setEvaluation(evaluationReport);
           setRecovery(recoveryReport);
           setActions(actionRows);
         },
@@ -141,7 +136,6 @@ export function AdminIntelligence() {
     anomalies === null ||
     forecast === null ||
     churn === null ||
-    evaluation === null ||
     recovery === null
   ) {
     return <Skeleton rows={5} />;
@@ -312,51 +306,6 @@ export function AdminIntelligence() {
             ))}
           </ul>
         )}
-      </Section>
-
-      <Section title="Churn model evaluation">
-        <p className="muted">
-          Time split: {evaluation.train_samples} train snapshot(s) (
-          {formatDate(evaluation.train_window_start)} –{" "}
-          {formatDate(evaluation.train_window_end)}) and{" "}
-          {evaluation.test_samples} test snapshot(s) (
-          {formatDate(evaluation.test_window_start)} –{" "}
-          {formatDate(evaluation.test_window_end)}), labelled{" "}
-          {evaluation.horizon_days} days later.
-        </p>
-        {evaluation.insufficient_data ? (
-          <p className="muted">
-            Withheld: {evaluation.reasons.join(" ")}
-          </p>
-        ) : (
-          <>
-            <div className="stat-grid">
-              <StatCard
-                label={`Rule precision@${evaluation.k}`}
-                value={formatRate(evaluation.baseline.precision_at_k ?? 0)}
-                note={`${evaluation.baseline.churned_in_top_k ?? 0} of top ${
-                  evaluation.k
-                } churned`}
-              />
-              <StatCard
-                label={`Model precision@${evaluation.k}`}
-                value={formatRate(evaluation.model.precision_at_k ?? 0)}
-                note={`${evaluation.model.churned_in_top_k ?? 0} of top ${
-                  evaluation.k
-                } churned`}
-              />
-            </div>
-            <p className="muted">
-              Improvement{" "}
-              {formatRate(evaluation.precision_at_k_improvement ?? 0)} ·{" "}
-              {evaluation.promotion_recommended
-                ? "model beat the rule on this split"
-                : "rule held"}
-              . Served: no.
-            </p>
-          </>
-        )}
-        <p className="muted">{evaluation.note}</p>
       </Section>
 
       <Section title="Billing Copilot">

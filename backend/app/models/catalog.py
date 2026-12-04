@@ -113,61 +113,6 @@ class Price(Base):
     )
 
 
-class UsagePrice(Base):
-    """A metered price for one metric on one plan in one currency (Phase 68).
-
-    A plan may combine a fixed recurring :class:`Price` with any number of
-    metered prices. ``unit_amount_minor`` is the price of **one** metered unit,
-    so a per-1,000 price is expressed as the per-unit minor amount by the
-    caller. ``included_quantity`` is a per-period free allowance; usage below
-    it is never invoiced.
-
-    Prices are effective-dated rather than overwritten: ``created_at`` is the
-    start and ``archived_at`` the end. Billing resolves the price in force at
-    the *start* of the usage period, so a mid-period price change applies from
-    the next period and an archived price still bills the period it governed.
-    The partial unique index allows one live price per plan/currency/metric.
-    """
-
-    __tablename__ = "usage_prices"
-    __table_args__ = (
-        CheckConstraint(
-            "unit_amount_minor > 0", name="ck_usage_prices_unit_positive"
-        ),
-        CheckConstraint(
-            "included_quantity >= 0", name="ck_usage_prices_included_non_negative"
-        ),
-        CheckConstraint(
-            "length(metric_key) > 0", name="ck_usage_prices_metric_present"
-        ),
-        Index(
-            "uq_usage_prices_plan_currency_metric_active",
-            "plan_id",
-            "currency",
-            "metric_key",
-            unique=True,
-            postgresql_where=text("archived_at IS NULL"),
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    plan_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("plans.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    currency: Mapped[str] = mapped_column(String(3), nullable=False)
-    metric_key: Mapped[str] = mapped_column(String(100), nullable=False)
-    unit_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    included_quantity: Mapped[int] = mapped_column(
-        BigInteger, default=0, server_default="0", nullable=False
-    )
-    archived_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-
 class PlanFeature(Base):
     """What a plan grants (Phase 51): a keyed limit, not a boolean guess.
 

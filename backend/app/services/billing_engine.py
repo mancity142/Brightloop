@@ -17,7 +17,6 @@ same moment issues nothing.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -55,8 +54,6 @@ class BillingRunStats:
     first_invoices: int = 0
     past_due_marked: int = 0
     scheduled_cancellations: int = 0
-    usage_invoices: int = 0
-    usage_charges: int = 0
     skipped_locked: int = 0
     numbers: list[str] = field(default_factory=list)
 
@@ -67,8 +64,6 @@ class BillingRunStats:
             "first_invoices": self.first_invoices,
             "past_due_marked": self.past_due_marked,
             "scheduled_cancellations": self.scheduled_cancellations,
-            "usage_invoices": self.usage_invoices,
-            "usage_charges": self.usage_charges,
             "skipped_locked": self.skipped_locked,
             "invoices": list(self.numbers),
         }
@@ -135,17 +130,6 @@ class InvoiceAmounts:
     discount_minor: int
     tax_minor: int
     total_minor: int
-
-
-@dataclass(frozen=True)
-class InvoiceLineSpec:
-    """One invoice line, used for multi-line metered invoices."""
-
-    description: str
-    quantity: int
-    unit_amount_minor: int
-    amount_minor: int
-    metric_key: str | None = None
 
 
 def has_prior_invoice(session: Session, subscription_id: uuid.UUID) -> bool:
@@ -247,15 +231,8 @@ def write_invoice(
     description: str,
     quantity: int,
     unit_amount_minor: int,
-    kind: str = "subscription",
-    lines: Sequence[InvoiceLineSpec] | None = None,
 ) -> Invoice:
-    """Persist an open invoice plus its line items.
-
-    ``lines`` is for metered invoices that carry one line per metric; the
-    single-line arguments are the fixed/proration path. ``amounts.subtotal``
-    must equal the sum of the lines - the caller computes it from them.
-    """
+    """Persist an open invoice plus its single line item."""
     invoice = Invoice(
         number=next_invoice_number(session),
         subscription_id=subscription.id,
@@ -269,31 +246,20 @@ def write_invoice(
         total_minor=amounts.total_minor,
         amount_paid_minor=0,
         status=InvoiceStatus.open,
-        kind=kind,
         issued_at=now,
         due_date=now + timedelta(days=get_settings().invoice_due_days),
     )
     session.add(invoice)
     session.flush()
-    resolved = lines or [
-        InvoiceLineSpec(
+    session.add(
+        InvoiceLineItem(
+            invoice_id=invoice.id,
             description=description,
             quantity=quantity,
             unit_amount_minor=unit_amount_minor,
             amount_minor=amounts.subtotal_minor,
         )
-    ]
-    for line in resolved:
-        session.add(
-            InvoiceLineItem(
-                invoice_id=invoice.id,
-                description=line.description,
-                quantity=line.quantity,
-                unit_amount_minor=line.unit_amount_minor,
-                amount_minor=line.amount_minor,
-                metric_key=line.metric_key,
-            )
-        )
+    )
     session.flush()
     attach_invoice_document(session, invoice, subscription)
     emit_event(
@@ -362,7 +328,6 @@ def issue_proration_invoice(
         description=description,
         quantity=1,
         unit_amount_minor=charge_subtotal_minor,
-        kind="proration",
     )
 
 
@@ -380,9 +345,6 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     stats = BillingRunStats()
     now = now or utcnow()
     catalog = CatalogRepository(session)
-    # Local import: usage billing needs ``write_invoice`` from this module, so
-    # a module-level import would be circular.
-    from app.services.usage_billing import bill_usage_period
 
     # One cycle at a time (Phase 56). The worker tick and an admin-triggered
     # run can otherwise overlap; the advisory transaction lock makes the
@@ -428,22 +390,6 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         .with_for_update(skip_locked=True)
     ).all()
     for subscription in scheduled:
-        # Metered usage for the final period is billed in arrears even though
-        # no renewal invoice is issued (Phase 68).
-        usage_period_start = subscription.current_period_start
-        usage_period_end = subscription.current_period_end
-        if usage_period_start is not None and usage_period_end is not None:
-            usage = bill_usage_period(
-                session,
-                subscription,
-                period_start=usage_period_start,
-                period_end=usage_period_end,
-                now=now,
-            )
-            if usage.invoice is not None:
-                stats.usage_invoices += 1
-                stats.numbers.append(usage.invoice.number)
-            stats.usage_charges += usage.charges
         previous_status = subscription.status
         assert_subscription_transition(
             subscription.status, SubscriptionStatus.canceled
@@ -515,7 +461,6 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     for subscription in due_renewals:
         previous_end = subscription.current_period_end
         assert previous_end is not None
-        period_start = subscription.current_period_start
         plan = catalog.get_plan(subscription.plan_id)
         if plan is None:
             continue
@@ -531,19 +476,6 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         )
         stats.renewal_invoices += 1
         stats.numbers.append(invoice.number)
-        # Bill the usage of the period that just closed, in arrears (Phase 68).
-        if period_start is not None:
-            usage = bill_usage_period(
-                session,
-                subscription,
-                period_start=period_start,
-                period_end=previous_end,
-                now=now,
-            )
-            if usage.invoice is not None:
-                stats.usage_invoices += 1
-                stats.numbers.append(usage.invoice.number)
-            stats.usage_charges += usage.charges
 
     # 3) Past-due: open invoices past their due date on billable subscriptions.
     overdue = session.scalars(

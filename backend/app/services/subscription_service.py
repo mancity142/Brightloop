@@ -34,7 +34,6 @@ from app.services.billing_engine import (
 )
 from app.services.discount_service import DiscountService
 from app.services.plan_changes import record_plan_change
-from app.services.usage_billing import bill_usage_period
 from app.services.webhooks import emit_event
 
 _LIVE_SUBSCRIPTION_CONFLICT = (
@@ -342,25 +341,8 @@ class SubscriptionService:
                 },
             )
             return subscription
-        now = utcnow()
-        # Reject an ended subscription *before* touching usage, so a repeated
-        # cancel cannot re-bill an already-closed window.
-        assert_subscription_transition(
-            subscription.status, SubscriptionStatus.canceled
-        )
-        # Immediate cancellation closes the usage window at the cancellation
-        # instant, so metered consumption up to now is billed in arrears
-        # (Phase 68). A trial has no paid period to bill.
-        if subscription.current_period_start is not None:
-            bill_usage_period(
-                self._session,
-                subscription,
-                period_start=subscription.current_period_start,
-                period_end=now,
-                now=now,
-            )
         self._transition(subscription, SubscriptionStatus.canceled)
-        subscription.canceled_at = now
+        subscription.canceled_at = utcnow()
         subscription.canceled_reason = reason
         subscription.cancel_at_period_end = False
         return subscription
@@ -386,20 +368,6 @@ class SubscriptionService:
             or subscription.current_period_end <= now
         )
         if stale:
-            # Close the usage window that ended while paused before starting a
-            # new period (Phase 68). The new period starts at ``now``, so this
-            # window can never be billed again.
-            if (
-                subscription.current_period_start is not None
-                and subscription.current_period_end is not None
-            ):
-                bill_usage_period(
-                    self._session,
-                    subscription,
-                    period_start=subscription.current_period_start,
-                    period_end=subscription.current_period_end,
-                    now=now,
-                )
             plan = self.catalog.get_plan(subscription.plan_id)
             if plan is not None:
                 subscription.current_period_start = now

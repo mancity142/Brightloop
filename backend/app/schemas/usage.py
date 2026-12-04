@@ -59,30 +59,3 @@ class UsageDailyOut(BaseModel):
     since: datetime
     until: datetime
     days: list[UsageDayOut]
-
-
-class UsageEstimateLineOut(BaseModel):
-    metric_key: str
-    quantity: int
-    included_quantity: int
-    billable_quantity: int
-    unit_amount_minor: int | None
-    estimated_amount_minor: int | None
-    priced: bool
-
-
-class UsageEstimateOut(BaseModel):
-    """A not-yet-invoiced projection of the current period's metered usage.
-
-    ``estimated_subtotal_minor`` excludes discounts and tax; both are applied
-    only when the real invoice is issued.
-    """
-
-    subscription_id: uuid.UUID
-    currency: str
-    period_start: datetime
-    period_end: datetime | None
-    as_of: datetime
-    lines: list[UsageEstimateLineOut]
-    estimated_subtotal_minor: int
-    unpriced_metrics: list[str]

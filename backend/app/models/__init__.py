@@ -9,7 +9,6 @@ from app.models.catalog import (  # noqa: F401
     Price,
     Product,
     TaxRate,
-    UsagePrice,
 )
 from app.models.churn import ChurnRiskSnapshot, ChurnTier  # noqa: F401
 from app.models.consents import Consent, ConsentType  # noqa: F401
@@ -49,7 +48,6 @@ from app.models.reconciliation import (  # noqa: F401
 )
 from app.models.subscriptions import Subscription, SubscriptionStatus  # noqa: F401
 from app.models.usage import UsageEvent  # noqa: F401
-from app.models.usage_billing import UsageCharge  # noqa: F401
 from app.models.user import (  # noqa: F401
     PasswordResetToken,
     User,

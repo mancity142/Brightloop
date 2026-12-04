@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type {
   AnomalyReport,
-  ChurnEvaluation,
   ChurnRiskReport,
   CopilotActionProposal,
   CopilotAnswer,
@@ -137,36 +136,6 @@ const CHURN: ChurnRiskReport = {
   ],
 };
 
-const CHURN_EVALUATION: ChurnEvaluation = {
-  as_of: "2026-12-01T00:00:00+00:00",
-  horizon_days: 30,
-  train_days: 90,
-  test_days: 30,
-  train_window_start: "2026-08-01",
-  train_window_end: "2026-09-30",
-  test_window_start: "2026-10-01",
-  test_window_end: "2026-10-31",
-  train_samples: 40,
-  test_samples: 10,
-  train_churned: 20,
-  test_churned: 5,
-  insufficient_data: false,
-  reasons: [],
-  k: 1,
-  baseline: { precision_at_k: 0, churned_in_top_k: 0 },
-  model: { precision_at_k: 1, churned_in_top_k: 1 },
-  model_details: {
-    coefficients: { score: -0.5 },
-    intercept: 0.1,
-    train_churn_rate: 0.5,
-    features: ["score"],
-  },
-  precision_at_k_improvement: 1,
-  promotion_recommended: true,
-  served: false,
-  note: "Evaluation only; the model is never persisted or served.",
-};
-
 const EMPTY_STATS = {
   declines: 0,
   recovered: 0,
@@ -233,9 +202,6 @@ function stubApi(forecast: ForecastReport = FORECAST) {
       const url = String(input);
       if (url.endsWith("/admin/anomalies")) return jsonResponse(ANOMALIES);
       if (url.endsWith("/admin/forecast")) return jsonResponse(forecast);
-      if (url.endsWith("/admin/churn-risk/evaluation")) {
-        return jsonResponse(CHURN_EVALUATION);
-      }
       if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
       if (url.endsWith("/admin/payments/decline-recovery")) {
         return jsonResponse(RECOVERY);
@@ -372,19 +338,6 @@ describe("AdminIntelligence", () => {
     ).toBeTruthy();
   });
 
-  it("compares the model with the rule on a time split", async () => {
-    stubApi();
-    render(<AdminIntelligence />);
-
-    expect(
-      await screen.findByText(/Time split: 40 train snapshot/),
-    ).toBeTruthy();
-    expect(screen.getByText("Rule precision@1")).toBeTruthy();
-    expect(screen.getByText("Model precision@1")).toBeTruthy();
-    expect(screen.getByText(/model beat the rule on this split/)).toBeTruthy();
-    expect(screen.getByText(/Served: no/)).toBeTruthy();
-  });
-
   it("shows decline recovery with the class policy and observed split", async () => {
     stubApi();
     render(<AdminIntelligence />);
@@ -471,9 +424,6 @@ describe("AdminIntelligence", () => {
         const url = String(input);
         if (url.endsWith("/admin/anomalies")) {
           return jsonResponse({ ...ANOMALIES, flags: [], counts: {}, total: 0 });
-        }
-        if (url.endsWith("/admin/churn-risk/evaluation")) {
-          return jsonResponse(CHURN_EVALUATION);
         }
         if (url.endsWith("/admin/churn-risk")) return jsonResponse(CHURN);
         if (url.endsWith("/admin/copilot/actions")) return jsonResponse([]);

@@ -23,13 +23,10 @@ from app.schemas.usage import (
     UsageBatchIn,
     UsageDailyOut,
     UsageDayOut,
-    UsageEstimateLineOut,
-    UsageEstimateOut,
     UsageIngestOut,
     UsageMetricOut,
     UsageSummaryOut,
 )
-from app.services.usage_billing import estimate_current_period
 from app.services.usage_service import UsageSample, UsageService
 
 router = APIRouter(prefix="/subscriptions", tags=["usage"])
@@ -124,43 +121,4 @@ def read_daily_usage(
             UsageDayOut(day=row.day, quantity=row.quantity, events=row.events)
             for row in rows
         ],
-    )
-
-
-@router.get(
-    "/{subscription_id}/usage/estimate", response_model=UsageEstimateOut
-)
-def estimate_usage(
-    subscription_id: uuid.UUID,
-    session: Annotated[Session, Depends(get_db)],
-    actor: Annotated[User, Depends(get_current_user)],
-) -> UsageEstimateOut:
-    """Price the current period's usage before it is invoiced (Phase 68).
-
-    Metered usage is billed in arrears, so this is a projection: it uses the
-    price in force at the period start and excludes discounts and tax.
-    """
-    estimate = estimate_current_period(
-        session, subscription_id, actor=actor
-    )
-    return UsageEstimateOut(
-        subscription_id=estimate.subscription_id,
-        currency=estimate.currency,
-        period_start=estimate.period_start,
-        period_end=estimate.period_end,
-        as_of=estimate.as_of,
-        lines=[
-            UsageEstimateLineOut(
-                metric_key=line.metric_key,
-                quantity=line.quantity,
-                included_quantity=line.included_quantity,
-                billable_quantity=line.billable_quantity,
-                unit_amount_minor=line.unit_amount_minor,
-                estimated_amount_minor=line.estimated_amount_minor,
-                priced=line.priced,
-            )
-            for line in estimate.lines
-        ],
-        estimated_subtotal_minor=estimate.estimated_subtotal_minor,
-        unpriced_metrics=estimate.unpriced_metrics,
     )
