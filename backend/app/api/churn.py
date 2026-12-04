@@ -15,21 +15,26 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
 from app.core.db import get_db
 from app.core.errors import NotFoundError
 from app.models.churn import ChurnTier
+from app.models.churn_evaluation import ChurnPromotionDecision
 from app.models.user import User, UserRole
 from app.schemas.churn import (
     ChurnEvaluationOut,
+    ChurnEvaluationRunDetailOut,
+    ChurnEvaluationRunOut,
+    ChurnPromotionReviewIn,
     ChurnRiskReportOut,
     ChurnSnapshotOut,
     CustomerChurnRiskOut,
 )
 from app.services.churn_evaluation import ChurnEvaluationService
+from app.services.churn_evaluation_runs import ChurnEvaluationRunService
 from app.services.churn_service import ChurnService
 
 router = APIRouter(prefix="/admin", tags=["churn"])
@@ -85,6 +90,83 @@ def churn_evaluation(
     return ChurnEvaluationService(session).run(
         train_days=train_days, test_days=test_days, horizon_days=horizon_days
     )
+
+
+@router.post(
+    "/churn-risk/evaluation/runs",
+    response_model=ChurnEvaluationRunDetailOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def persist_churn_evaluation_run(
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_STAFF)],
+    train_days: int = Query(default=90, ge=1, le=365),
+    test_days: int = Query(default=30, ge=1, le=180),
+    horizon_days: int = Query(default=30, ge=1, le=180),
+) -> dict[str, object]:
+    """Evaluate now and store the immutable report for later review.
+
+    Persisting does not change what is served. The stored ``served`` flag is
+    copied from the report (always false today); a review is a recorded
+    recommendation, not a deployment.
+    """
+    report = ChurnEvaluationService(session).run(
+        train_days=train_days, test_days=test_days, horizon_days=horizon_days
+    )
+    run = ChurnEvaluationRunService(session).persist(report, actor=actor)
+    return ChurnEvaluationRunService(session).describe_run(run)
+
+
+@router.get(
+    "/churn-risk/evaluation/runs", response_model=list[ChurnEvaluationRunOut]
+)
+def list_churn_evaluation_runs(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(_STAFF)],
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict[str, object]]:
+    """Past runs newest first, each with its review (if any)."""
+    service = ChurnEvaluationRunService(session)
+    return service.describe_runs(service.list_runs(limit=limit))
+
+
+@router.get(
+    "/churn-risk/evaluation/runs/{run_id}",
+    response_model=ChurnEvaluationRunDetailOut,
+)
+def get_churn_evaluation_run(
+    run_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, Depends(_STAFF)],
+) -> dict[str, object]:
+    """One stored run including the full report it captured."""
+    service = ChurnEvaluationRunService(session)
+    return service.describe_run(service.get_run(run_id))
+
+
+@router.post(
+    "/churn-risk/evaluation/runs/{run_id}/review",
+    response_model=ChurnEvaluationRunDetailOut,
+)
+def review_churn_evaluation_run(
+    run_id: uuid.UUID,
+    payload: ChurnPromotionReviewIn,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_ADMIN)],
+) -> dict[str, object]:
+    """Record one terminal decision on a run.
+
+    ``promote`` is gated on a sufficient run whose model beat the rule;
+    ``hold`` and ``reject`` are always allowed. A run can be reviewed once.
+    """
+    service = ChurnEvaluationRunService(session)
+    service.review(
+        run_id,
+        decision=ChurnPromotionDecision(payload.decision),
+        note=payload.note,
+        actor=actor,
+    )
+    return service.describe_run(service.get_run(run_id))
 
 
 @router.get(
