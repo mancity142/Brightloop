@@ -18,7 +18,6 @@ class InvoiceLineItemOut(BaseModel):
     quantity: int
     unit_amount_minor: int
     amount_minor: int
-    metric_key: str | None = None
 
 
 class InvoiceOut(BaseModel):
@@ -37,7 +36,6 @@ class InvoiceOut(BaseModel):
     total_minor: int
     amount_paid_minor: int
     status: InvoiceStatus
-    kind: str
     issued_at: datetime
     due_date: datetime
     paid_at: datetime | None

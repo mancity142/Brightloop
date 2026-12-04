@@ -47,39 +47,6 @@ export interface Price {
   is_archived: boolean;
 }
 
-/** A metered price per plan/currency/metric, with a free allowance. */
-export interface UsagePrice {
-  id: string;
-  plan_id: string;
-  currency: string;
-  metric_key: string;
-  unit_amount_minor: number;
-  included_quantity: number;
-  archived_at: string | null;
-  created_at: string;
-}
-
-export interface UsageEstimateLine {
-  metric_key: string;
-  quantity: number;
-  included_quantity: number;
-  billable_quantity: number;
-  unit_amount_minor: number | null;
-  estimated_amount_minor: number | null;
-  priced: boolean;
-}
-
-export interface UsageEstimate {
-  subscription_id: string;
-  currency: string;
-  period_start: string;
-  period_end: string | null;
-  as_of: string;
-  lines: UsageEstimateLine[];
-  estimated_subtotal_minor: number;
-  unpriced_metrics: string[];
-}
-
 export interface TaxRate {
   id: string;
   name: string;
@@ -168,7 +135,6 @@ export interface Invoice {
   total_minor: number;
   amount_paid_minor: number;
   status: "open" | "paid" | "void";
-  kind: "subscription" | "proration" | "usage";
   issued_at: string;
   due_date: string;
   paid_at: string | null;
@@ -452,43 +418,6 @@ export interface ChurnRiskReport {
   scored_customers: number;
   counts: Record<string, number>;
   risks: ChurnRisk[];
-}
-
-export interface ChurnRanking {
-  precision_at_k: number | null;
-  churned_in_top_k: number | null;
-}
-
-export interface ChurnModelDetails {
-  coefficients: Record<string, number>;
-  intercept: number;
-  train_churn_rate: number;
-  features: string[];
-}
-
-export interface ChurnEvaluation {
-  as_of: string;
-  horizon_days: number;
-  train_days: number;
-  test_days: number;
-  train_window_start: string;
-  train_window_end: string;
-  test_window_start: string;
-  test_window_end: string;
-  train_samples: number;
-  test_samples: number;
-  train_churned: number;
-  test_churned: number;
-  insufficient_data: boolean;
-  reasons: string[];
-  k: number;
-  baseline: ChurnRanking;
-  model: ChurnRanking;
-  model_details: ChurnModelDetails | null;
-  precision_at_k_improvement: number | null;
-  promotion_recommended: boolean;
-  served: boolean;
-  note: string;
 }
 
 export interface RecoveryStats {

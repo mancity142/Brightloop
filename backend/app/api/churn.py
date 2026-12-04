@@ -24,12 +24,10 @@ from app.core.errors import NotFoundError
 from app.models.churn import ChurnTier
 from app.models.user import User, UserRole
 from app.schemas.churn import (
-    ChurnEvaluationOut,
     ChurnRiskReportOut,
     ChurnSnapshotOut,
     CustomerChurnRiskOut,
 )
-from app.services.churn_evaluation import ChurnEvaluationService
 from app.services.churn_service import ChurnService
 
 router = APIRouter(prefix="/admin", tags=["churn"])
@@ -66,25 +64,6 @@ def list_churn_risk(
         "counts": counts,
         "risks": [risk.as_dict() for risk in filtered],
     }
-
-
-@router.get("/churn-risk/evaluation", response_model=ChurnEvaluationOut)
-def churn_evaluation(
-    session: Annotated[Session, Depends(get_db)],
-    _actor: Annotated[object, Depends(_STAFF)],
-    train_days: int = Query(default=90, ge=1, le=365),
-    test_days: int = Query(default=30, ge=1, le=180),
-    horizon_days: int = Query(default=30, ge=1, le=180),
-) -> dict[str, object]:
-    """Compare a snapshot-trained model with the Phase 64 rule on a time split.
-
-    Read-only and never served: the model is fitted in-process for this report
-    only. Scores are withheld below the sample and class-balance guards; see
-    ``services/churn_evaluation.py``.
-    """
-    return ChurnEvaluationService(session).run(
-        train_days=train_days, test_days=test_days, horizon_days=horizon_days
-    )
 
 
 @router.get(
