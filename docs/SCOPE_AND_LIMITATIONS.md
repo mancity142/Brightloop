@@ -258,20 +258,24 @@ path.
   background job that closes a paused-forever period, and a rollup table -
   aggregates are computed at read time. The estimate endpoint returns a
   pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
-- **Churn risk is a rule; a model is evaluated but not served (Phases 64 and
-  69).** The live score is 0-100 from scheduled cancellation, past-due age,
-  failed payments and a usage drop; the weights are hand-set (55/3/5/30), not
-  fitted. Phase 69 adds a read-only evaluation: it labels snapshots by the
-  customer's subscription lifetime, splits train/test by date, fits a small
-  logistic model on the earlier window and compares its precision@k with the
-  rule on the later window. The model is never persisted or served, and
-  `served` is always false. What does not exist: production telemetry, a
-  retraining or drift loop, a persisted model artifact, raw invoice/payment
-  features, or evidence that acting on the model improves retention. Plan
-  change history (Phase 66) is still not an input, and there is no engagement
-  data. The score never changes a plan, sends an offer or applies a discount;
-  it is advice to a human. Erasure deletes snapshots (profiling data, no
-  retention duty) while the subject export includes them.
+- **Churn risk is a rule; a model is evaluated and reviewed but not served
+  (Phases 64, 69 and 70).** The live score is 0-100 from scheduled
+  cancellation, past-due age, failed payments and a usage drop; the weights are
+  hand-set (55/3/5/30), not fitted. Phase 69 adds a read-only evaluation: it
+  labels snapshots by the customer's subscription lifetime, splits train/test by
+  date, fits a small logistic model on the earlier window and compares its
+  precision@k with the rule on the later window. Phase 70 stores each evaluation
+  as an immutable run with coverage and train/test drift warnings, and records
+  one terminal human review (`promote`/`hold`/`reject`) per run; `promote` is
+  allowed only on a sufficient run that beat the rule. The model is never
+  persisted or served, and `served` is always false. What does not exist:
+  production telemetry, a scheduled retraining loop, a production drift
+  monitor, a persisted model artifact, raw invoice/payment features, or
+  evidence that acting on the model improves retention. Plan change history
+  (Phase 66) is still not an input, and there is no engagement data. The score
+  never changes a plan, sends an offer or applies a discount; it is advice to a
+  human. Erasure deletes snapshots (profiling data, no retention duty) while the
+  subject export includes them.
 - **Retry policy is advisory and recovery is observational (Phase 65).**
   Decline codes and a soft/hard/no_retry class are stored, and reminder/final
   notices carry class-specific guidance, but the platform never retries a
@@ -461,3 +465,22 @@ path.
   precision@k comparison against the Phase 64 rule, sample/class guards and an
   admin report that always states `served: false`; the suite grew from 572 to
   579 tests.
+
+### Phase 70 update (measured, 2026-12-04)
+
+- Backend: **586 tests passed**, `ruff` clean, `mypy` clean (134 source
+  files), coverage **94.83%** against the 92% gate (measured locally).
+- Frontend: **41 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- Migration `0026_churn_evaluation_runs` applied, reverted to
+  `0025_usage_pricing`, and re-applied on a scratch database.
+- Phase 70 added immutable evaluation runs with the full report, day-level
+  coverage and train/test drift warnings, one terminal admin review per run
+  (`promote` only on a sufficient run that beat the rule), staff read access and
+  admin-only review, role-aware UI controls, and two counters. A review never
+  flips `served`; the Phase 64 rule is still the live score. The suite grew
+  from 579 to 586 backend tests and from 38 to 41 frontend tests.
+- Honest gaps: no scheduler or alerting, drift is a blunt threshold rather than
+  a statistical test, coverage is day-level (not per-customer completeness), a
+  review cannot be amended, and there is still no model artifact or production
+  telemetry.

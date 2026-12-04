@@ -3184,3 +3184,79 @@ not become an accidental production artifact; (g) let the evaluation write
 scores back to snapshots - rejected: it would blur observation and belief.
 
 ---
+
+## DECISIONS-079 - Evaluation runs are immutable and promotion is a single recorded human decision (Phase 70)
+
+**Context**: Phase 69 produced a good comparison and then discarded it. An
+operator could not answer "what did we measure last week?", "did coverage
+change?", or "did anyone approve this?". A gate that leaves no trail is not a
+gate: the next person re-runs the evaluation, sees a different number and has
+no record of why the previous one was ignored. At the same time, persisting a
+model or letting a positive report change the live score would turn an
+evaluation into a deployment by accident.
+
+**Decision**:
+
+1. **A run is an immutable report.** Persisting copies the report into
+   `churn_evaluation_runs`, including the full JSONB payload and a few
+   denormalised headline columns for listing. The row is never edited; a new
+   measurement is a new row.
+2. **Coverage and drift travel with the run.** Each report states how many days
+   in the requested window actually had a snapshot and whether that is below
+   0.5, and compares train/test mean score, churn rate and tier shares. A
+   coverage or drift warning does not block a run; it warns the reviewer.
+3. **One terminal review per run.** `churn_promotion_reviews` has a unique
+   `run_id`. A review is `promote`, `hold` or `reject`, with an optional note
+   and the reviewer. A second review is a conflict, not an overwrite.
+4. **Promotion is gated on the Phase 69 report.** `promote` is accepted only
+   when the run is sufficient and `promotion_recommended` is true. `hold` and
+   `reject` are always accepted, including on withheld runs.
+5. **A review never changes what is served.** `served` is copied from the
+   report (false today) and is not writable by the review path. Serving a model
+   remains a separate reviewed code change (DECISIONS-071, DECISIONS-078).
+6. **Role split.** Staff may evaluate, persist and read runs; only admins may
+   review. The API enforces this; the UI hides review controls from staff.
+7. **The new tables are their own records.** They are not added to
+   `AUDITED_TABLES`: the run is the measurement and the review is the decision,
+   the same reasoning as the Phase 67 copilot proposal table.
+
+**Why**: Storing the report makes the comparison reproducible and lets a
+reviewer see exactly what was measured. A unique terminal review makes the
+decision auditable and prevents a later reviewer from quietly replacing an
+earlier one. Separating "recommended" from "served" keeps the safety property
+of Phase 69: a good number is necessary, never sufficient, to change the live
+score. Coverage and drift are included because a precision@k win on a sparse or
+shifted sample is not trustworthy, and the reviewer needs to see that before
+deciding.
+
+**Rules**:
+- Never edit a stored run; write a new one.
+- Never allow a second review of the same run.
+- Never allow `promote` on a withheld or non-recommended run.
+- Never let a review flip `served` or change a live churn score.
+- Always keep the full report alongside the headline columns.
+- Always show coverage and drift warnings to the reviewer.
+- Keep review admin-only; staff can measure and read.
+
+**Verification (2026-12-04, measured)**: 586 backend tests pass with 94.83%
+coverage against the 92% gate; `ruff` and `mypy` clean (134 source files);
+frontend `tsc -b` clean and vitest 41/41. Migration `0026_churn_evaluation_runs`
+applied, reverted to `0025_usage_pricing`, and re-applied on a scratch database.
+Tests cover persist/read-back with coverage and drift, the promotion gate on an
+insufficient run, a successful promotion that leaves `served` false, the
+one-review rule, role gating, missing runs, invalid decisions and window
+validation.
+
+**Alternatives**: (a) keep the evaluation ephemeral and log to stdout -
+rejected: no durable review trail and no way to compare runs; (b) store only
+the headline numbers - rejected: a later reader could not see how the number
+was produced; (c) allow a review to be edited - rejected: it destroys the
+audit trail and lets a decision change silently; (d) let `promote` flip
+`served` - rejected: that is a deployment disguised as a review, and there is
+no monitoring or rollback; (e) block a run when coverage is low - rejected:
+the operator should see and judge the warning, not lose the measurement; (f)
+schedule runs now - deferred: scheduling, alerting and a production drift
+monitor are operational work that needs a real deployment, not another
+in-process endpoint.
+
+---
