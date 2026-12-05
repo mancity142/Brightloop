@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
+from app import worker
 from app.core.clock import FrozenClock, SystemClock
+from app.core.db import get_session_factory
+from app.models.churn_evaluation import ChurnEvaluationRun
+from app.services.churn_evaluation_runs import ChurnEvaluationRunService
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
     ADMIN,
     CUSTOMER,
@@ -208,3 +214,112 @@ def test_persist_rejects_out_of_range_windows(
     _login(client, STAFF)
     assert client.post(RUNS, params={"train_days": 0}).status_code == 422
     assert client.post(RUNS, params={"horizon_days": 999}).status_code == 422
+
+
+def test_legacy_run_without_phase71_fields_is_still_listed(
+    client: TestClient, frozen: None
+) -> None:
+    """A run persisted before Phase 71 must not break the list endpoint."""
+    _login(client, STAFF)
+    session = _session()
+    try:
+        session.add(
+            ChurnEvaluationRun(
+                as_of=NOW,
+                train_days=TRAIN_DAYS,
+                test_days=TEST_DAYS,
+                horizon_days=HORIZON,
+                train_window_start=NOW.date() - timedelta(days=70),
+                train_window_end=NOW.date() - timedelta(days=11),
+                test_window_start=NOW.date() - timedelta(days=10),
+                test_window_end=NOW.date(),
+                train_samples=0,
+                test_samples=0,
+                train_churned=0,
+                test_churned=0,
+                insufficient_data=True,
+                k=0,
+                baseline_precision_at_k=None,
+                model_precision_at_k=None,
+                precision_at_k_improvement=None,
+                promotion_recommended=False,
+                served=False,
+                reasons=["Not enough snapshots."],
+                # Phase 70 shape: no customer-day coverage or p-values.
+                coverage={
+                    "expected_days": 71,
+                    "snapshot_days": 0,
+                    "coverage_ratio": 0.0,
+                    "customers": 0,
+                    "latest_snapshot_date": None,
+                    "warning": True,
+                },
+                drift={
+                    "score_mean_train": None,
+                    "score_mean_test": None,
+                    "score_mean_delta": None,
+                    "churn_rate_train": None,
+                    "churn_rate_test": None,
+                    "churn_rate_delta": None,
+                    "max_tier_share_delta": 0.0,
+                    "drift_detected": False,
+                    "warning": None,
+                },
+                report={"served": False},
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(RUNS)
+    assert listed.status_code == 200, listed.text
+    body = listed.json()[0]
+    assert body["coverage"]["customer_coverage_ratio"] is None
+    assert body["coverage"]["customer_days_expected"] is None
+    assert body["drift"]["churn_rate_p_value"] is None
+    assert body["drift"]["method"] is None
+
+
+def test_maybe_persist_daily_stores_one_run_per_day(client: TestClient) -> None:
+    session = _session()
+    try:
+        _seed_separable_dataset(client, session)
+        service = ChurnEvaluationRunService(session)
+
+        first = service.maybe_persist_daily(now=NOW)
+        session.commit()
+        assert first is not None
+
+        # A second worker cycle on the same UTC day must not duplicate the run.
+        assert service.maybe_persist_daily(now=NOW) is None
+
+        next_day = service.maybe_persist_daily(now=NOW + timedelta(days=1))
+        session.commit()
+        assert next_day is not None
+        assert next_day.id != first.id
+    finally:
+        session.close()
+
+
+def test_worker_cycle_persists_the_daily_evaluation_once(
+    client: TestClient,
+) -> None:
+    session = _session()
+    try:
+        _seed_separable_dataset(client, session)
+    finally:
+        session.close()
+
+    worker.run_once(clock=FrozenClock(NOW))
+    worker.run_once(clock=FrozenClock(NOW))
+
+    session = get_session_factory()()
+    try:
+        count = session.scalar(
+            select(func.count()).select_from(ChurnEvaluationRun)
+        )
+    finally:
+        session.close()
+
+    assert count == 1

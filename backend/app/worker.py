@@ -17,12 +17,13 @@ import structlog
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.core.clock import Clock, SystemClock, use_clock
+from app.core.clock import Clock, SystemClock, use_clock, utcnow
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_session_factory
 from app.core.logging import configure_logging
 from app.services.audit_context import SOURCE_WORKER, set_audit_context
 from app.services.billing_engine import run_billing_cycle
+from app.services.churn_evaluation_runs import ChurnEvaluationRunService
 from app.services.churn_service import ChurnService
 from app.services.dunning import run_dunning_ladder
 from app.services.email import build_email_sender
@@ -71,6 +72,13 @@ def run_once(*, clock: Clock | None = None) -> None:
             # Daily churn snapshot: the service is a no-op after the first
             # cycle of a UTC day, so calling it every minute stays cheap.
             churn_stats = ChurnService(session).snapshot()
+            # Daily churn evaluation (Phase 71): same idea, but it stores an
+            # immutable run for review. It never changes the live score.
+            evaluation_run = None
+            if get_settings().churn_evaluation_daily_enabled:
+                evaluation_run = ChurnEvaluationRunService(
+                    session
+                ).maybe_persist_daily(now=utcnow())
             session.commit()
             # Delivery runs only after the business writes are durable
             # (Phases 47 and 52); failures are retried by the next cycle.
@@ -87,6 +95,11 @@ def run_once(*, clock: Clock | None = None) -> None:
                 **_prefixed(
                     "churn",
                     {"written": churn_stats.written, "skipped": churn_stats.skipped},
+                ),
+                churn_evaluation_run_id=(
+                    str(evaluation_run.id)
+                    if evaluation_run is not None
+                    else None
                 ),
                 **_prefixed("webhook_purged", webhook_purged),
                 **_prefixed("email", email_stats),

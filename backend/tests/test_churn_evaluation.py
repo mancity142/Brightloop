@@ -17,6 +17,10 @@ from app.services.churn_evaluation import (
     MIN_TEST_SNAPSHOTS,
     MIN_TRAIN_SNAPSHOTS,
     ChurnEvaluationService,
+    ChurnSample,
+    _coverage,
+    _drift,
+    _Split,
 )
 from app.services.churn_service import tier_for
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
@@ -345,3 +349,101 @@ def test_endpoint_requires_staff_and_returns_the_report(client: TestClient) -> N
 def test_admin_can_read_the_evaluation(client: TestClient) -> None:
     _login(client, ADMIN)
     assert client.get(EVALUATION).status_code == 200
+
+
+def test_customer_coverage_counts_customers_without_a_snapshot(
+    client: TestClient,
+) -> None:
+    """A day can have a snapshot and still miss live customers (Phase 71)."""
+    catalog = _catalog(client, tax=False)
+    session = _session()
+    try:
+        start = datetime.combine(TEST_START, datetime.min.time(), tzinfo=UTC)
+        covered = _add_customer(session, "covered@example.com")
+        missed = _add_customer(session, "missed@example.com")
+        for user in (covered, missed):
+            _add_subscription(
+                session,
+                user,
+                catalog,
+                created_at=start - timedelta(days=10),
+            )
+        # Only one of the two live customers has a snapshot that day.
+        _add_snapshot(session, covered, TEST_START, score=25, factors=USAGE_DROP)
+        session.commit()
+
+        split = ChurnEvaluationService(session, now=NOW).samples(
+            train_days=1, test_days=TEST_DAYS, horizon_days=HORIZON
+        )
+        coverage = _coverage(split)
+    finally:
+        session.close()
+
+    assert coverage["snapshot_days"] == 1
+    assert coverage["expected_days"] == TEST_DAYS + 2
+    # Both customers are live on every day of the window, but only one has a
+    # snapshot, so the honest per-customer measure is far below day coverage.
+    assert coverage["customer_days_expected"] == 2 * (TEST_DAYS + 2)
+    assert coverage["customer_days_present"] == 1
+    assert coverage["customer_coverage_ratio"] < 0.5
+    assert coverage["coverage_ratio"] < 0.5
+    assert coverage["warning"] is True
+
+
+def test_drift_tests_detect_a_clear_shift_and_ignore_identical_windows() -> None:
+    train = [
+        ChurnSample(
+            customer_id=uuid.uuid4(),
+            snapshot_date=TEST_START - timedelta(days=1),
+            score=10 if index % 2 else 20,
+            features=(float(10 if index % 2 else 20),),
+            churned=bool(index % 2),
+        )
+        for index in range(20)
+    ]
+    shifted = [
+        ChurnSample(
+            customer_id=uuid.uuid4(),
+            snapshot_date=TEST_START,
+            score=80 if index % 2 else 90,
+            features=(float(80 if index % 2 else 90),),
+            churned=bool(index % 2),
+        )
+        for index in range(20)
+    ]
+    identical = [
+        ChurnSample(
+            customer_id=uuid.uuid4(),
+            snapshot_date=TEST_START,
+            score=sample.score,
+            features=sample.features,
+            churned=sample.churned,
+        )
+        for sample in train
+    ]
+
+    def split_for(test: list[ChurnSample]) -> _Split:
+        return _Split(
+            train=train,
+            test=test,
+            train_start=TEST_START - timedelta(days=2),
+            train_end=TEST_START - timedelta(days=1),
+            test_start=TEST_START,
+            test_end=TEST_START + timedelta(days=1),
+        )
+
+    shifted_report = _drift(split_for(shifted))
+    assert shifted_report["drift_detected"] is True
+    assert shifted_report["score_mean_delta"] == 70.0
+    assert shifted_report["score_mean_p_value"] is not None
+    assert shifted_report["score_mean_p_value"] < 0.05
+    # The churn rate is identical in both windows, so that test should not fire.
+    assert shifted_report["churn_rate_delta"] == 0.0
+    assert shifted_report["churn_rate_p_value"] == 1.0
+    assert "z-test" in shifted_report["method"]
+
+    stable_report = _drift(split_for(identical))
+    assert stable_report["drift_detected"] is False
+    assert stable_report["score_mean_p_value"] == 1.0
+    assert stable_report["churn_rate_p_value"] == 1.0
+    assert stable_report["warning"] is None

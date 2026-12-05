@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # Outbox history (Phase 47): terminal email rows are purged after this
     # many days; bodies are blanked as soon as a row is terminal.
     retention_outbox_days: int = 30
+    # Churn evaluation (Phase 71): the worker persists at most one evaluation
+    # run per UTC day so the gate has a history without a manual button. It
+    # never changes the live score; disable to stop scheduled runs.
+    churn_evaluation_daily_enabled: bool = True
 
     # -- Outbound webhooks (Phase 52) ----------------------------------------
     # Encrypts endpoint signing secrets at rest. Empty falls back to

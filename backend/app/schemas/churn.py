@@ -78,6 +78,12 @@ class ChurnCoverageOut(BaseModel):
     expected_days: int
     snapshot_days: int
     coverage_ratio: float
+    # Added in Phase 71. Null on runs persisted before per-customer coverage
+    # existed: those reports never measured it, and inventing a value would be
+    # dishonest.
+    customer_days_expected: int | None = None
+    customer_days_present: int | None = None
+    customer_coverage_ratio: float | None = None
     customers: int
     latest_snapshot_date: date | None
     warning: bool
@@ -87,11 +93,15 @@ class ChurnDriftOut(BaseModel):
     score_mean_train: float | None
     score_mean_test: float | None
     score_mean_delta: float | None
+    # Added in Phase 71; null on runs that used the Phase 70 threshold only.
+    score_mean_p_value: float | None = None
     churn_rate_train: float | None
     churn_rate_test: float | None
     churn_rate_delta: float | None
+    churn_rate_p_value: float | None = None
     max_tier_share_delta: float
     drift_detected: bool
+    method: str | None = None
     warning: str | None
 
 

@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.metrics import render_domain_counters, render_prometheus
 from app.core.version import APP_VERSION
+from app.models.churn_evaluation import ChurnEvaluationRun, ChurnPromotionReview
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.outbox import OutboxEmail, OutboxStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
@@ -193,6 +194,45 @@ def _render_db_gauges(session: Session) -> str:
         structlog.get_logger(__name__).warning(
             "metrics_churn_gauges_unavailable"
         )
+    # Churn evaluation (Phase 71): the latest stored run and how many runs are
+    # waiting for a decision. An empty table is reported as no series, not as
+    # zero, so "never evaluated" is distinguishable from "evaluated, no drift".
+    evaluation_run: ChurnEvaluationRun | None = None
+    evaluation_runs_total = 0
+    evaluation_pending_reviews = 0
+    try:
+        evaluation_run = session.scalars(
+            select(ChurnEvaluationRun)
+            .order_by(
+                ChurnEvaluationRun.as_of.desc(),
+                ChurnEvaluationRun.created_at.desc(),
+            )
+            .limit(1)
+        ).one_or_none()
+        evaluation_runs_total = (
+            session.scalar(
+                select(func.count()).select_from(ChurnEvaluationRun)
+            )
+            or 0
+        )
+        evaluation_pending_reviews = (
+            session.scalar(
+                select(func.count())
+                .select_from(ChurnEvaluationRun)
+                .outerjoin(
+                    ChurnPromotionReview,
+                    ChurnPromotionReview.run_id == ChurnEvaluationRun.id,
+                )
+                .where(ChurnPromotionReview.id.is_(None))
+            )
+            or 0
+        )
+    except Exception:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "metrics_churn_evaluation_gauges_unavailable"
+        )
     lines = [
         "# HELP bl_db_invoices_open Open invoices in the database.",
         "# TYPE bl_db_invoices_open gauge",
@@ -344,6 +384,68 @@ def _render_db_gauges(session: Session) -> str:
                 f'bl_db_churn_risk_customers{{tier="{tier}"}} '
                 f'{churn_counts.get(tier, 0)}'
             )
+    if evaluation_run is not None:
+        coverage = evaluation_run.coverage or {}
+        drift = evaluation_run.drift or {}
+        raw_day_ratio = coverage.get("coverage_ratio", 0.0)
+        day_ratio = (
+            float(raw_day_ratio)
+            if isinstance(raw_day_ratio, (int, float))
+            else 0.0
+        )
+        raw_customer_ratio = coverage.get("customer_coverage_ratio", 0.0)
+        customer_ratio = (
+            float(raw_customer_ratio)
+            if isinstance(raw_customer_ratio, (int, float))
+            else 0.0
+        )
+        age = max(0.0, (now - evaluation_run.as_of).total_seconds())
+        lines.extend(
+            [
+                "# HELP bl_db_churn_eval_runs_total Stored churn evaluation "
+                "runs.",
+                "# TYPE bl_db_churn_eval_runs_total gauge",
+                f"bl_db_churn_eval_runs_total {evaluation_runs_total}",
+                "# HELP bl_db_churn_eval_pending_reviews Stored runs with no "
+                "promotion decision yet.",
+                "# TYPE bl_db_churn_eval_pending_reviews gauge",
+                f"bl_db_churn_eval_pending_reviews {evaluation_pending_reviews}",
+                "# HELP bl_db_churn_eval_latest_run_timestamp_seconds Unix "
+                "time of the latest stored run's business time.",
+                "# TYPE bl_db_churn_eval_latest_run_timestamp_seconds gauge",
+                "bl_db_churn_eval_latest_run_timestamp_seconds "
+                f"{evaluation_run.as_of.timestamp():.0f}",
+                "# HELP bl_db_churn_eval_latest_age_seconds Age of the latest "
+                "stored run.",
+                "# TYPE bl_db_churn_eval_latest_age_seconds gauge",
+                f"bl_db_churn_eval_latest_age_seconds {age:.1f}",
+                "# HELP bl_db_churn_eval_coverage_ratio Share of days in the "
+                "latest run's window with any snapshot.",
+                "# TYPE bl_db_churn_eval_coverage_ratio gauge",
+                "bl_db_churn_eval_coverage_ratio "
+                f"{day_ratio:.4f}",
+                "# HELP bl_db_churn_eval_customer_coverage_ratio Share of "
+                "expected customer-days with a snapshot.",
+                "# TYPE bl_db_churn_eval_customer_coverage_ratio gauge",
+                "bl_db_churn_eval_customer_coverage_ratio "
+                f"{customer_ratio:.4f}",
+                "# HELP bl_db_churn_eval_drift_detected 1 when the latest run "
+                "flagged train/test drift.",
+                "# TYPE bl_db_churn_eval_drift_detected gauge",
+                "bl_db_churn_eval_drift_detected "
+                f"{1 if drift.get('drift_detected') else 0}",
+                "# HELP bl_db_churn_eval_promotion_recommended 1 when the "
+                "latest run recommends promotion.",
+                "# TYPE bl_db_churn_eval_promotion_recommended gauge",
+                "bl_db_churn_eval_promotion_recommended "
+                f"{1 if evaluation_run.promotion_recommended else 0}",
+                "# HELP bl_db_churn_eval_insufficient 1 when the latest run "
+                "was withheld for insufficient data.",
+                "# TYPE bl_db_churn_eval_insufficient gauge",
+                "bl_db_churn_eval_insufficient "
+                f"{1 if evaluation_run.insufficient_data else 0}",
+            ]
+        )
     # Decline recovery is another independently failing query (Phase 65). The
     # 30-day window matches the default report; it is a trend gauge, not a
     # ledger figure.

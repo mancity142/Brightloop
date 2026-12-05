@@ -14,10 +14,15 @@ from app.core.db import get_session_factory
 from app.models.invoices import Invoice
 from app.models.payments import DeclineClass, Payment, PaymentStatus
 from app.models.subscriptions import Subscription
+from app.services.churn_evaluation_runs import ChurnEvaluationRunService
 from app.services.churn_service import ChurnService
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
     _create_subscription,
     _seed_billing_users,
+)
+from tests.test_churn_evaluation import (
+    NOW,
+    _seed_separable_dataset,
 )
 
 pytestmark = pytest.mark.usefixtures("_seed_billing_users")
@@ -200,3 +205,25 @@ def test_recovery_gauge_reflects_a_recovered_decline(
         'bl_decline_recovery_rate{window="30d",decline_class="soft"} 1.0'
         in text
     )
+
+
+def test_metrics_expose_the_latest_churn_evaluation(client: TestClient) -> None:
+    session = get_session_factory()()
+    try:
+        _seed_separable_dataset(client, session)
+        ChurnEvaluationRunService(session).maybe_persist_daily(now=NOW)
+        session.commit()
+    finally:
+        session.close()
+
+    text = _metrics(client)
+
+    assert "bl_db_churn_eval_runs_total 1" in text
+    assert "bl_db_churn_eval_pending_reviews 1" in text
+    assert "bl_db_churn_eval_latest_run_timestamp_seconds" in text
+    assert "bl_db_churn_eval_latest_age_seconds" in text
+    assert "bl_db_churn_eval_coverage_ratio" in text
+    assert "bl_db_churn_eval_customer_coverage_ratio" in text
+    assert "bl_db_churn_eval_drift_detected " in text
+    assert "bl_db_churn_eval_promotion_recommended 0" in text
+    assert "bl_db_churn_eval_insufficient 1" in text
