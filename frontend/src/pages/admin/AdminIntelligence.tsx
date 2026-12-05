@@ -23,6 +23,11 @@ import {
 import { formatDate, titleCase } from "../../lib/format";
 import { amountsText, describeError, formatRate } from "../../lib/intelligence";
 
+function pValue(value: number | null): string {
+  if (value === null) return "n/a";
+  return value < 0.001 ? "<0.001" : value.toFixed(3);
+}
+
 export function AdminIntelligence({
   canReview = true,
 }: {
@@ -405,9 +410,23 @@ export function AdminIntelligence({
         <p className="muted">{evaluation.note}</p>
         <div className="stat-grid">
           <StatCard
-            label="Snapshot coverage"
+            label="Day coverage"
             value={formatRate(evaluation.coverage.coverage_ratio)}
-            note={`${evaluation.coverage.snapshot_days} of ${evaluation.coverage.expected_days} day(s) · ${evaluation.coverage.customers} customer(s)`}
+            note={`${evaluation.coverage.snapshot_days} of ${evaluation.coverage.expected_days} day(s) with a snapshot`}
+          />
+          <StatCard
+            label="Customer coverage"
+            value={
+              evaluation.coverage.customer_coverage_ratio === null
+                ? "n/a"
+                : formatRate(evaluation.coverage.customer_coverage_ratio)
+            }
+            note={
+              evaluation.coverage.customer_days_present === null ||
+              evaluation.coverage.customer_days_expected === null
+                ? "Not measured in this run (pre-Phase 71)."
+                : `${evaluation.coverage.customer_days_present} of ${evaluation.coverage.customer_days_expected} expected customer-day(s) · ${evaluation.coverage.customers} customer(s)`
+            }
           />
           <StatCard
             label="Train/test drift"
@@ -419,10 +438,21 @@ export function AdminIntelligence({
             )} → ${formatRate(evaluation.drift.churn_rate_test ?? 0)}`}
           />
         </div>
+        <p className="muted">
+          Drift tests: churn-rate p={pValue(evaluation.drift.churn_rate_p_value)}
+          {" · "}score-mean p={pValue(evaluation.drift.score_mean_p_value)}
+          {" · "}
+          {evaluation.drift.method ?? "Method not recorded in this run."}
+        </p>
         {evaluation.coverage.warning && (
           <p className="muted">
-            Coverage warning: only {evaluation.coverage.snapshot_days} snapshot
-            day(s) across the requested window.
+            Coverage warning: {evaluation.coverage.snapshot_days} snapshot
+            day(s)
+            {evaluation.coverage.customer_days_present !== null &&
+            evaluation.coverage.customer_days_expected !== null
+              ? ` and ${evaluation.coverage.customer_days_present} of ${evaluation.coverage.customer_days_expected} expected customer-day(s)`
+              : ""}{" "}
+            across the requested window.
           </p>
         )}
         {evaluation.drift.warning !== null && (
@@ -474,8 +504,11 @@ export function AdminIntelligence({
                       {run.promotion_recommended
                         ? "Promotion recommended"
                         : "Promotion not recommended"}{" "}
-                      · served: {run.served ? "yes" : "no"} · coverage{" "}
-                      {formatRate(run.coverage.coverage_ratio)}
+                      · served: {run.served ? "yes" : "no"} · customer
+                      coverage{" "}
+                      {run.coverage.customer_coverage_ratio === null
+                        ? "n/a"
+                        : formatRate(run.coverage.customer_coverage_ratio)}
                       {run.coverage.warning ? " (warning)" : ""}
                       {run.drift.drift_detected ? " · drift detected" : ""}
                     </div>

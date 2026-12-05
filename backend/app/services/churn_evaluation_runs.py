@@ -14,7 +14,7 @@ not touch the live score:
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -28,6 +28,7 @@ from app.models.churn_evaluation import (
     ChurnPromotionReview,
 )
 from app.models.user import User
+from app.services.churn_evaluation import ChurnEvaluationService
 
 _DECISION_DOC = "Churn promotion reviews recorded, by decision."
 
@@ -82,6 +83,45 @@ class ChurnEvaluationRunService:
             doc="Churn evaluation runs persisted.",
         )
         return run
+
+    def has_run_for(self, day: date) -> bool:
+        """Whether a run was already stored for this business day."""
+        day_start = datetime.combine(day, time.min, tzinfo=UTC)
+        day_end = day_start + timedelta(days=1)
+        return (
+            self._session.scalar(
+                select(ChurnEvaluationRun.id)
+                .where(
+                    ChurnEvaluationRun.as_of >= day_start,
+                    ChurnEvaluationRun.as_of < day_end,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
+    def maybe_persist_daily(
+        self,
+        *,
+        now: datetime,
+        train_days: int = 90,
+        test_days: int = 30,
+        horizon_days: int = 30,
+    ) -> ChurnEvaluationRun | None:
+        """Persist at most one run per business day (worker entry point).
+
+        The worker calls this every minute. The cheap day check runs first, so
+        the evaluation is only computed once per UTC day. An insufficient run
+        is still stored: the history is how an operator sees coverage improve.
+        """
+        if self.has_run_for(now.astimezone(UTC).date()):
+            return None
+        report = ChurnEvaluationService(self._session, now=now).run(
+            train_days=train_days,
+            test_days=test_days,
+            horizon_days=horizon_days,
+        )
+        return self.persist(report, actor=None)
 
     def review(
         self,

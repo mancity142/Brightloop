@@ -35,6 +35,7 @@ Honest limitations, stated in the report:
 from __future__ import annotations
 
 import math
+import statistics
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -88,6 +89,12 @@ class _Split:
     train_end: date
     test_start: date
     test_end: date
+    # Every subscription that overlapped the window, grouped by customer. Used
+    # to measure per-customer snapshot coverage, including customers who have
+    # no snapshot at all.
+    subscriptions: dict[uuid.UUID, list[Subscription]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)
@@ -239,19 +246,58 @@ def _live_at(subscription: Subscription, moment: datetime) -> bool:
     return end is None or end > moment
 
 
+def _live_during_day(subscription: Subscription, day: date) -> bool:
+    """Whether the subscription provided service at any point during ``day``."""
+    day_start = datetime.combine(day, time.min, tzinfo=UTC)
+    day_end = day_start + timedelta(days=1)
+    if subscription.created_at >= day_end:
+        return False
+    end = _service_end(subscription)
+    return end is None or end > day_start
+
+
 def _coverage(split: _Split) -> dict[str, Any]:
-    """How much of the requested window actually has snapshots."""
+    """How much of the requested window actually has snapshots.
+
+    Two measures are reported because they answer different questions:
+
+    - day coverage: did *any* snapshot exist on each day (the Phase 70 view);
+    - customer coverage: of every customer who had a live subscription on a
+      day, did that customer have a snapshot that day? This is the honest
+      measure: a day can have a snapshot and still miss most customers.
+    """
     samples = split.train + split.test
     dates = {sample.snapshot_date for sample in samples}
     expected_days = max(0, (split.test_end - split.train_start).days + 1)
-    ratio = round(len(dates) / expected_days, 4) if expected_days else 0.0
+    day_ratio = round(len(dates) / expected_days, 4) if expected_days else 0.0
+
+    customer_days_expected = 0
+    for offset in range(expected_days):
+        day = split.train_start + timedelta(days=offset)
+        customer_days_expected += sum(
+            1
+            for subscriptions in split.subscriptions.values()
+            if any(_live_during_day(subscription, day) for subscription in subscriptions)
+        )
+    present = {(sample.customer_id, sample.snapshot_date) for sample in samples}
+    customer_days_present = len(present)
+    customer_ratio = (
+        round(customer_days_present / customer_days_expected, 4)
+        if customer_days_expected
+        else 0.0
+    )
+
     return {
         "expected_days": expected_days,
         "snapshot_days": len(dates),
-        "coverage_ratio": ratio,
+        "coverage_ratio": day_ratio,
+        "customer_days_expected": customer_days_expected,
+        "customer_days_present": customer_days_present,
+        "customer_coverage_ratio": customer_ratio,
         "customers": len({sample.customer_id for sample in samples}),
         "latest_snapshot_date": max(dates).isoformat() if dates else None,
-        "warning": expected_days > 0 and ratio < 0.5,
+        "warning": (expected_days > 0 and day_ratio < 0.5)
+        or (customer_days_expected > 0 and customer_ratio < 0.5),
     }
 
 
@@ -271,12 +317,51 @@ def _tier_shares(samples: list[ChurnSample]) -> dict[str, float]:
     }
 
 
-def _drift(split: _Split) -> dict[str, Any]:
-    """Compare the train and test populations; flag a large distribution shift.
+def _two_proportion_p(
+    successes_a: int, total_a: int, successes_b: int, total_b: int
+) -> float | None:
+    """Two-sided p-value for a difference in proportions (pooled z-test)."""
+    if total_a == 0 or total_b == 0:
+        return None
+    rate_a = successes_a / total_a
+    rate_b = successes_b / total_b
+    pooled = (successes_a + successes_b) / (total_a + total_b)
+    standard_error = math.sqrt(
+        pooled * (1 - pooled) * (1 / total_a + 1 / total_b)
+    )
+    if standard_error == 0:
+        return 1.0 if rate_a == rate_b else 0.0
+    z = abs(rate_b - rate_a) / standard_error
+    return round(math.erfc(z / math.sqrt(2)), 6)
 
-    The thresholds are deliberately blunt (15 points of mean score, 15 points of
-    churn rate, 25 points of tier share). This is an operator warning, not a
-    statistical test: with a small synthetic dataset a difference can be noise.
+
+def _mean_z_p(values_a: list[int], values_b: list[int]) -> float | None:
+    """Two-sided p-value for a difference in means (normal approximation)."""
+    if len(values_a) < 2 or len(values_b) < 2:
+        return None
+    mean_a = sum(values_a) / len(values_a)
+    mean_b = sum(values_b) / len(values_b)
+    variance_a = statistics.variance(values_a)
+    variance_b = statistics.variance(values_b)
+    standard_error = math.sqrt(
+        variance_a / len(values_a) + variance_b / len(values_b)
+    )
+    if standard_error == 0:
+        return 1.0 if mean_a == mean_b else 0.0
+    z = abs(mean_b - mean_a) / standard_error
+    return round(math.erfc(z / math.sqrt(2)), 6)
+
+
+def _drift(split: _Split) -> dict[str, Any]:
+    """Compare the train and test populations and flag a distribution shift.
+
+    Two significance tests are reported alongside the effect sizes: a pooled
+    two-proportion z-test for the churn rate and a two-sample z-test (normal
+    approximation) for the mean score. Drift is flagged when a test is
+    significant (p < 0.05) *and* the effect is not trivial, or when a delta is
+    large enough to be operationally alarming on its own. Tier-share movement
+    is descriptive; with four tiers a chi-square test adds little over the
+    maximum share delta on samples this small.
     """
     train_scores = [sample.score for sample in split.train]
     test_scores = [sample.score for sample in split.test]
@@ -287,16 +372,12 @@ def _drift(split: _Split) -> dict[str, Any]:
         if train_mean is None or test_mean is None
         else round(test_mean - train_mean, 4)
     )
+    train_churned = sum(1 for sample in split.train if sample.churned)
+    test_churned = sum(1 for sample in split.test if sample.churned)
     train_rate = (
-        round(sum(1 for sample in split.train if sample.churned) / len(split.train), 4)
-        if split.train
-        else None
+        round(train_churned / len(split.train), 4) if split.train else None
     )
-    test_rate = (
-        round(sum(1 for sample in split.test if sample.churned) / len(split.test), 4)
-        if split.test
-        else None
-    )
+    test_rate = round(test_churned / len(split.test), 4) if split.test else None
     churn_delta = (
         None
         if train_rate is None or test_rate is None
@@ -312,12 +393,25 @@ def _drift(split: _Split) -> dict[str, Any]:
         ),
         4,
     )
+    churn_p = _two_proportion_p(
+        train_churned, len(split.train), test_churned, len(split.test)
+    )
+    score_p = _mean_z_p(train_scores, test_scores)
     both_present = bool(split.train and split.test)
-    detected = both_present and (
+    significant = (churn_p is not None and churn_p < 0.05) or (
+        score_p is not None and score_p < 0.05
+    )
+    meaningful = (
+        (churn_delta is not None and abs(churn_delta) >= 0.05)
+        or (score_delta is not None and abs(score_delta) >= 5)
+        or max_tier_delta >= 0.1
+    )
+    large = (
         (churn_delta is not None and abs(churn_delta) > 0.15)
         or (score_delta is not None and abs(score_delta) > 15)
         or max_tier_delta > 0.25
     )
+    detected = both_present and ((significant and meaningful) or large)
     warning = (
         "Test window differs from train; treat the precision@k comparison as "
         "unstable until coverage and distribution are reviewed."
@@ -328,11 +422,17 @@ def _drift(split: _Split) -> dict[str, Any]:
         "score_mean_train": train_mean,
         "score_mean_test": test_mean,
         "score_mean_delta": score_delta,
+        "score_mean_p_value": score_p,
         "churn_rate_train": train_rate,
         "churn_rate_test": test_rate,
         "churn_rate_delta": churn_delta,
+        "churn_rate_p_value": churn_p,
         "max_tier_share_delta": max_tier_delta,
         "drift_detected": detected,
+        "method": (
+            "Two-proportion z-test on churn rate and two-sample z-test on mean "
+            "score (normal approximation); tier-share delta is descriptive."
+        ),
         "warning": warning,
     }
 
@@ -377,6 +477,17 @@ class ChurnEvaluationService:
                 ChurnRiskSnapshot.customer_id,
             )
         ).all()
+        # Load every subscription that could have been live in the window, not
+        # only customers who happen to have a snapshot: per-customer coverage
+        # must be able to see a customer the snapshot worker missed.
+        window_end = datetime.combine(cutoff, time.max, tzinfo=UTC)
+        subscriptions: dict[uuid.UUID, list[Subscription]] = {}
+        for subscription in self._session.scalars(
+            select(Subscription).where(Subscription.created_at <= window_end)
+        ):
+            subscriptions.setdefault(subscription.customer_id, []).append(
+                subscription
+            )
         if not rows:
             return _Split(
                 train=[],
@@ -385,14 +496,8 @@ class ChurnEvaluationService:
                 train_end=train_end,
                 test_start=test_start,
                 test_end=cutoff,
+                subscriptions=subscriptions,
             )
-
-        customer_ids = {customer_id for customer_id, *_ in rows}
-        subscriptions: dict[uuid.UUID, list[Subscription]] = {}
-        for subscription in self._session.scalars(
-            select(Subscription).where(Subscription.customer_id.in_(customer_ids))
-        ):
-            subscriptions.setdefault(subscription.customer_id, []).append(subscription)
 
         train: list[ChurnSample] = []
         test: list[ChurnSample] = []
@@ -427,6 +532,7 @@ class ChurnEvaluationService:
             train_end=train_end,
             test_start=test_start,
             test_end=cutoff,
+            subscriptions=subscriptions,
         )
 
     def run(

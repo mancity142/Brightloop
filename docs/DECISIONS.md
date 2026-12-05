@@ -3260,3 +3260,98 @@ monitor are operational work that needs a real deployment, not another
 in-process endpoint.
 
 ---
+
+## DECISIONS-080 - Schedule the churn gate, measure per-customer coverage, test drift (Phase 71)
+
+**Date**: 2026-12-05
+
+**Context**: Phase 70 made a run storable and reviewable, but the run only
+happened when an admin pressed a button. A single manual run cannot answer
+"is the model still comparable to the rule?" and day-level coverage can look
+complete while most live customers were never snapshotted. The Phase 70 drift
+check was also a fixed threshold, so a small sample could cross it by noise
+and a large sample could hide a real shift below it.
+
+**Decision**:
+
+1. **The worker schedules the evaluation.** After the daily churn snapshot,
+   the worker calls `ChurnEvaluationRunService.maybe_persist_daily`. It checks
+   for an existing run in the current UTC day first and returns without
+   computing a second time. `CHURN_EVALUATION_DAILY_ENABLED` (default true)
+   disables it. The worker still runs every minute; the day check is cheap.
+2. **An insufficient run is still stored.** Scheduling must produce a history
+   that shows coverage improving. A withheld run is a measurement, not an
+   error, so it is persisted exactly like a sufficient one.
+3. **Coverage is measured per customer-day.** The report keeps the Phase 70
+   day ratio and adds `customer_days_expected`, `customer_days_present` and
+   `customer_coverage_ratio`: for every customer with a live subscription on
+   a day in the window, did that customer have a snapshot that day? The
+   warning fires when either ratio is below 0.5. The sample builder now loads
+   every subscription created before the window end, not only customers who
+   already have a snapshot, so a missed customer is visible.
+4. **Drift is a significance test plus an effect size.** The report adds
+   `churn_rate_p_value` (pooled two-proportion z-test) and
+   `score_mean_p_value` (two-sample z-test on means, normal approximation),
+   and states the method. Drift is flagged when a test is significant
+   (p < 0.05) and the effect is meaningful (0.05 churn-rate points, 5 score
+   points, or 0.10 tier-share movement), or when the Phase 70 large-effect
+   fallback is exceeded. A p-value alone is not drift: with enough rows a
+   trivial difference becomes significant.
+5. **Metrics and alerts are DB-derived.** `/metrics` emits
+   `bl_db_churn_eval_runs_total`, `_pending_reviews`,
+   `_latest_run_timestamp_seconds`, `_latest_age_seconds`,
+   `_coverage_ratio`, `_customer_coverage_ratio`, `_drift_detected`,
+   `_promotion_recommended` and `_insufficient` from the latest stored run.
+   They are omitted when no run exists, so "never evaluated" is
+   distinguishable from "evaluated and healthy". `alerts.yml` gains a
+   `brightloop-intelligence` group: missing (absent for 72h), stale (>48h),
+   low customer coverage, drift detected, and a run waiting 24h for a review.
+6. **Serving, review semantics and audit scope are unchanged.** The model is
+   still not served, `served` remains false, a review is still terminal, the
+   full report is still duplicated into headline columns, and the run/review
+   tables remain outside `AUDITED_TABLES`.
+
+**Why**: A gate that only runs when someone remembers is not a gate. A daily
+history turns a one-off comparison into a trend an operator can act on, and
+per-customer coverage closes the Phase 70 hole where one snapshot made a day
+look complete. Statistical tests make drift honest about sample size while the
+effect-size requirement keeps a huge sample from flagging an operationally
+irrelevant change. Alerting on the stored run, rather than on worker memory,
+works for the separate worker process and keeps the signal visible even when
+the worker is down.
+
+**Rules**:
+- Never compute or store more than one evaluation run per UTC day.
+- Never drop an insufficient run; it is evidence of coverage, not a failure.
+- Never treat a p-value alone as drift; require a meaningful effect or the
+  large-effect fallback.
+- Never let the scheduler, a run or an alert change `served` or a live score.
+- Never emit a fake zero for a run that does not exist; omit the series.
+- Keep the new alerts informational or warning, not paging.
+- Never fail to list an older run because it lacks a newer field; show it as
+  unmeasured (`n/a`).
+- Treat the once-per-day guarantee as single-worker; add a database constraint
+  before running multiple worker replicas.
+
+**Verification (2026-12-05, measured)**: 592 backend tests pass with 94.82%
+coverage against the 92% gate; `ruff` and `mypy` clean (134 source files);
+frontend `tsc -b` clean and vitest 41/41; `promtool check rules` accepts
+`infra/monitoring/alerts.yml` (22 rules). No migration is added: the phase
+reads existing snapshots, subscriptions, runs and reviews. Tests cover
+per-customer coverage with a missed live customer, drift on shifted and
+identical windows, once-per-day persistence, a worker cycle storing exactly one
+run, the new metrics gauges, and a legacy Phase 70 run still listing with null
+Phase 71 fields.
+
+**Alternatives**: (a) add a cron container - rejected: the worker already
+exists, already holds the snapshot job and already has the clock and audit
+context; (b) keep day-level coverage only - rejected: it cannot see a customer
+the snapshot worker missed; (c) flag drift on a p-value alone - rejected:
+significance grows with sample size and would page on trivial changes; (d)
+flag drift on fixed thresholds only - rejected: the Phase 70 threshold cannot
+tell noise from a real shift; (e) alert from worker counters - rejected: the
+worker is a separate process with no scrape endpoint; (f) serve a promoted
+model now - rejected: still no artifact registry, rollback or production
+telemetry (DECISIONS-071, DECISIONS-078).
+
+---

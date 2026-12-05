@@ -3818,3 +3818,99 @@ registry and no production monitoring. Rationale in DECISIONS-079.
   warning or a drift flag, and keep the review trail. Only then decide whether
   a promoted model should replace the rule, with a monitoring and rollback
   plan.
+## Phase 71 - Operate the churn gate: scheduled runs, per-customer coverage, drift tests, alerts (2026-12-05)
+
+**Status**: Done as an **operational layer** on the Phase 69/70 gate. Phase 70
+could store and review a run, but only when an admin pressed a button, and its
+coverage warning was day-level: one snapshot made a day look complete even if
+most live customers were missing. This phase makes the gate run itself, measures
+coverage honestly per customer-day, replaces the blunt drift threshold with
+significance tests alongside effect sizes, and exposes the result to Prometheus
+with alerts. It still does not serve a model. Churn moves from ~8/10 to ~9/10:
+the evaluation now has a history, an honest completeness measure and an
+operational signal, but there is still no served artifact, rollback or
+production telemetry. Rationale in DECISIONS-080.
+
+**Done**
+
+- **Scheduled daily runs.** After the daily churn snapshot, the worker calls
+  `ChurnEvaluationRunService.maybe_persist_daily`. It stores at most one run per
+  UTC day: the day check runs before the evaluation, so the minute-by-minute
+  worker does not recompute it. `CHURN_EVALUATION_DAILY_ENABLED` (default true)
+  disables the schedule. An insufficient run is still stored, because the
+  history is how an operator sees coverage improve.
+- **Per-customer coverage.** The report keeps the Phase 70 day ratio and adds
+  `customer_days_expected`, `customer_days_present` and
+  `customer_coverage_ratio`: for each day in the window, how many customers
+  with a live subscription had a snapshot that day. The sample builder now
+  loads every subscription created before the window end, not only customers
+  who already have a snapshot, so a missed customer is visible. The warning
+  fires when either ratio is below 0.5.
+- **Statistical drift.** The report adds a pooled two-proportion z-test for the
+  churn rate and a two-sample z-test for the mean score, with p-values and a
+  stated method. Drift is flagged only when a test is significant (p < 0.05)
+  **and** the effect is meaningful (0.05 churn-rate points, 5 score points or
+  0.10 tier-share movement), or when the Phase 70 large-effect fallback is
+  exceeded. A p-value alone is not drift.
+- **Metrics.** `/metrics` emits the latest stored run and review backlog as
+  DB-derived gauges: runs total, pending reviews, latest run timestamp and age,
+  day and customer coverage, drift, promotion recommendation and insufficient
+  flag. They are omitted when no run exists, so "never evaluated" is
+  distinguishable from "evaluated and healthy".
+- **Alerts.** A new `brightloop-intelligence` group warns when no run has ever
+  been stored (72 h), the latest run is older than 48 h, customer coverage is
+  below 50%, drift is flagged, or a run has waited 24 h for a review. These are
+  informational/warning rules; they never page and never change a live score.
+- **Legacy runs stay readable.** Runs persisted before this phase lack the new
+  coverage and p-value fields. Those fields are nullable in the response and
+  the UI shows "n/a" or "not measured in this run" instead of inventing a
+  number or failing validation.
+- **UI.** The intelligence page shows day coverage, customer coverage and
+  drift tests side by side, prints the p-values and method, and shows customer
+  coverage in the recent-runs list.
+
+**Verification (measured)**
+
+- **592 backend tests pass** (up from 586 at the Phase 70 close), coverage
+  **94.82%** against the 92% gate; `ruff` clean; `mypy` clean (134 source
+  files).
+- Frontend `tsc -b` clean and vitest **41/41**.
+- `promtool check rules` accepts `infra/monitoring/alerts.yml`: 22 rules, 5 in
+  the new intelligence group.
+- No migration: the phase reads existing snapshots, subscriptions, runs and
+  reviews.
+- 6 new backend tests: per-customer coverage with a live customer that has no
+  snapshot, drift on a clearly shifted window and on identical windows,
+  `maybe_persist_daily` once-per-day behaviour, a full worker cycle storing
+  exactly one run, the new metrics gauges, and a legacy Phase 70 run still
+  listing with null Phase 71 fields.
+
+**Known issues**
+
+- **Single-worker assumption.** The once-per-day check is a query, not a
+  database constraint. Two worker replicas could both pass the check and store
+  two runs for the same day. The shipped deployment runs one worker; a
+  multi-replica deployment needs a unique constraint or an advisory lock.
+- **Normal approximation.** The drift p-values use a normal approximation, not
+  an exact test, and there is no multiple-comparison correction. Small windows
+  are guarded by the sample minimums, but a p-value near 0.05 should be read as
+  a prompt to look, not a verdict.
+- **Coverage still depends on timestamps.** Customer-day coverage uses
+  `created_at`, `canceled_at` and period timestamps, so a historical pause is
+  invisible, the same label limitation as Phase 69. Coverage is also computed
+  in memory per run (days x subscriptions); it is fine at demo scale, not tuned
+  for a large tenant.
+- **Alerts depend on the scrape.** The missing-run alert uses
+  `absent_over_time`, so it fires after 72 h even when the feature is
+  deliberately disabled. Treat it as a reminder, not a paging signal.
+- **Still not served.** No model artifact, no scoring change, no rollback. A
+  review remains terminal, the full report is still duplicated into headline
+  columns, and the run/review tables remain outside `AUDITED_TABLES`.
+- **No production data.** A synthetic seed still makes either side win by
+  noise; the daily history is evidence of operation, not evidence of lift.
+
+**Next**
+
+- Decide whether a promoted model should replace the rule, with a real
+  artifact, a rollback plan and production telemetry. Until then the Phase 64
+  rule remains the live score and the evaluation remains advice.

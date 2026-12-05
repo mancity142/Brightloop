@@ -470,6 +470,9 @@ export interface ChurnCoverage {
   expected_days: number;
   snapshot_days: number;
   coverage_ratio: number;
+  customer_days_expected: number | null;
+  customer_days_present: number | null;
+  customer_coverage_ratio: number | null;
   customers: number;
   latest_snapshot_date: string | null;
   warning: boolean;
@@ -479,11 +482,14 @@ export interface ChurnDrift {
   score_mean_train: number | null;
   score_mean_test: number | null;
   score_mean_delta: number | null;
+  score_mean_p_value: number | null;
   churn_rate_train: number | null;
   churn_rate_test: number | null;
   churn_rate_delta: number | null;
+  churn_rate_p_value: number | null;
   max_tier_share_delta: number;
   drift_detected: boolean;
+  method: string | null;
   warning: string | null;
 }
 

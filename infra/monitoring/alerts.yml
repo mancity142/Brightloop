@@ -163,6 +163,56 @@ groups:
           summary: Backup freshness metric has never been observed
           description: "The backend has not exposed billing_backup_last_verified_timestamp_seconds for 26 hours. Run the backups profile and verify the backupstatus volume is mounted read-only into the backend."
 
+  - name: brightloop-intelligence
+    rules:
+      # Churn evaluation (Phase 71): the worker stores at most one run per
+      # UTC day. A missing series means the worker never stored one, which is
+      # different from "stored and healthy".
+      - alert: BrightloopChurnEvaluationMissing
+        expr: absent_over_time(bl_db_churn_eval_latest_age_seconds[72h])
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: No churn evaluation run has ever been stored
+          description: "The worker's daily evaluation is disabled or failing, or the feature has not run for 72h. Persist a run from the intelligence page or enable CHURN_EVALUATION_DAILY_ENABLED."
+
+      - alert: BrightloopChurnEvaluationStale
+        expr: bl_db_churn_eval_latest_age_seconds > 172800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Latest churn evaluation is over 48h old
+          description: "The daily worker run is not being stored. Check the worker logs for churn evaluation errors and the churn_evaluation_runs table."
+
+      - alert: BrightloopChurnCoverageLow
+        expr: bl_db_churn_eval_customer_coverage_ratio < 0.5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Churn evaluation customer coverage below 50%
+          description: "The latest run is missing snapshots for many live customers. Treat its precision@k comparison as unstable; check the daily churn snapshot worker before acting on the report."
+
+      - alert: BrightloopChurnDriftDetected
+        expr: bl_db_churn_eval_drift_detected > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Churn train/test drift detected in the latest run
+          description: "The latest evaluation's test window differs significantly from train. Review coverage and distribution before promoting a model; the live rule is unchanged."
+
+      - alert: BrightloopChurnReviewPending
+        expr: bl_db_churn_eval_pending_reviews > 0
+        for: 24h
+        labels:
+          severity: info
+        annotations:
+          summary: A churn evaluation run has waited 24h for a decision
+          description: "Stored runs are recommendations until an admin records promote/hold/reject. Review the intelligence page; nothing is served by a pending run."
+
   - name: brightloop-watchdog
     rules:
       # Always firing. Alertmanager routes it to a no-op receiver; wire that

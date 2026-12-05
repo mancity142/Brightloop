@@ -125,6 +125,20 @@ past-due growth, plus the paging rules:
   receiver; wire that receiver to a dead-man's-switch. Its absence means
   the alert pipeline is broken, not that the system is healthy.
 
+Phase 71 adds the churn-evaluation signals (all from the latest stored run,
+omitted when no run exists so "never evaluated" is not shown as zero):
+`bl_db_churn_eval_runs_total`, `bl_db_churn_eval_pending_reviews`,
+`bl_db_churn_eval_latest_run_timestamp_seconds`,
+`bl_db_churn_eval_latest_age_seconds`, `bl_db_churn_eval_coverage_ratio`,
+`bl_db_churn_eval_customer_coverage_ratio`,
+`bl_db_churn_eval_drift_detected`,
+`bl_db_churn_eval_promotion_recommended` and
+`bl_db_churn_eval_insufficient`. The `brightloop-intelligence` alert group
+warns when no run has ever been stored (72 h), the latest run is older than
+48 h, customer coverage is below 50%, train/test drift is flagged, or a run
+has waited 24 h for a review. These are informational/warning rules: they
+never page and they never change a live score.
+
 View them at http://localhost:9090/alerts or the Grafana "Active alerts"
 panel. **Thresholds marked "demo default" are starting points, not tuned
 values.**
