@@ -169,6 +169,9 @@ const CHURN_EVALUATION: ChurnEvaluation = {
     expected_days: 121,
     snapshot_days: 100,
     coverage_ratio: 0.83,
+    customer_days_expected: 120,
+    customer_days_present: 100,
+    customer_coverage_ratio: 0.83,
     customers: 40,
     latest_snapshot_date: "2026-10-31",
     warning: false,
@@ -177,11 +180,15 @@ const CHURN_EVALUATION: ChurnEvaluation = {
     score_mean_train: 30,
     score_mean_test: 32,
     score_mean_delta: 2,
+    score_mean_p_value: 0.4,
     churn_rate_train: 0.5,
     churn_rate_test: 0.5,
     churn_rate_delta: 0,
+    churn_rate_p_value: 1.0,
     max_tier_share_delta: 0.1,
     drift_detected: false,
+    method:
+      "Two-proportion z-test on churn rate and two-sample z-test on mean score.",
     warning: null,
   },
   note: "Evaluation only; the model is never persisted or served.",
@@ -452,14 +459,17 @@ describe("AdminIntelligence", () => {
     expect(screen.getByText(/Served: no/)).toBeTruthy();
   });
 
-  it("shows snapshot coverage and train/test drift", async () => {
+  it("shows day and customer coverage plus drift tests", async () => {
     stubApi();
     render(<AdminIntelligence />);
 
-    expect(await screen.findByText("Snapshot coverage")).toBeTruthy();
+    expect(await screen.findByText("Day coverage")).toBeTruthy();
+    expect(screen.getByText("Customer coverage")).toBeTruthy();
     expect(screen.getByText("Train/test drift")).toBeTruthy();
     expect(screen.getByText(/100 of 121 day\(s\)/)).toBeTruthy();
+    expect(screen.getByText(/100 of 120 expected customer-day\(s\)/)).toBeTruthy();
     expect(screen.getByText(/Score mean 30 → 32/)).toBeTruthy();
+    expect(screen.getByText(/churn-rate p=1.000/)).toBeTruthy();
   });
 
   it("persists the current evaluation as a stored run", async () => {
