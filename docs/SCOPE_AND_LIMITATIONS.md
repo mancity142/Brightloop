@@ -258,24 +258,28 @@ path.
   background job that closes a paused-forever period, and a rollup table -
   aggregates are computed at read time. The estimate endpoint returns a
   pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
-- **Churn risk is a rule; a model is evaluated and reviewed but not served
-  (Phases 64, 69 and 70).** The live score is 0-100 from scheduled
+- **Churn risk is a rule; a model is evaluated, scheduled and reviewed but not
+  served (Phases 64, 69, 70 and 71).** The live score is 0-100 from scheduled
   cancellation, past-due age, failed payments and a usage drop; the weights are
   hand-set (55/3/5/30), not fitted. Phase 69 adds a read-only evaluation: it
   labels snapshots by the customer's subscription lifetime, splits train/test by
   date, fits a small logistic model on the earlier window and compares its
   precision@k with the rule on the later window. Phase 70 stores each evaluation
-  as an immutable run with coverage and train/test drift warnings, and records
-  one terminal human review (`promote`/`hold`/`reject`) per run; `promote` is
-  allowed only on a sufficient run that beat the rule. The model is never
-  persisted or served, and `served` is always false. What does not exist:
-  production telemetry, a scheduled retraining loop, a production drift
-  monitor, a persisted model artifact, raw invoice/payment features, or
-  evidence that acting on the model improves retention. Plan change history
-  (Phase 66) is still not an input, and there is no engagement data. The score
-  never changes a plan, sends an offer or applies a discount; it is advice to a
-  human. Erasure deletes snapshots (profiling data, no retention duty) while the
-  subject export includes them.
+  as an immutable run and records one terminal human review
+  (`promote`/`hold`/`reject`) per run; `promote` is allowed only on a sufficient
+  run that beat the rule. Phase 71 runs the evaluation from the worker at most
+  once per UTC day, measures coverage per customer-day (not just per day),
+  reports churn-rate and mean-score significance tests alongside the effect
+  sizes, and exposes the latest run and pending reviews as Prometheus gauges
+  with alerts for a missing, stale, low-coverage, drifting or unreviewed run.
+  The model is never persisted or served, and `served` is always false. What
+  does not exist: production telemetry, a scheduled retraining loop, a
+  persisted model artifact, a rollback story for a served model, raw
+  invoice/payment features, or evidence that acting on the model improves
+  retention. Plan change history (Phase 66) is still not an input, and there is
+  no engagement data. The score never changes a plan, sends an offer or applies
+  a discount; it is advice to a human. Erasure deletes snapshots (profiling
+  data, no retention duty) while the subject export includes them.
 - **Retry policy is advisory and recovery is observational (Phase 65).**
   Decline codes and a soft/hard/no_retry class are stored, and reminder/final
   notices carry class-specific guidance, but the platform never retries a
@@ -484,3 +488,24 @@ path.
   a statistical test, coverage is day-level (not per-customer completeness), a
   review cannot be amended, and there is still no model artifact or production
   telemetry.
+
+### Phase 71 update (measured, 2026-12-05)
+
+- Backend: **592 tests passed**, `ruff` clean, `mypy` clean (134 source
+  files), coverage **94.82%** against the 92% gate (measured locally).
+- Frontend: **41 vitest tests passed**, `tsc -b` clean. `vite build` was not
+  re-run in this session.
+- No migration; the phase reads existing snapshots, subscriptions, runs and
+  reviews. `promtool check rules` accepts the alert file (22 rules).
+- Phase 71 schedules the evaluation from the worker at most once per UTC day
+  (`CHURN_EVALUATION_DAILY_ENABLED`), measures coverage per customer-day rather
+  than only per day, reports churn-rate and mean-score significance tests with
+  effect-size gates, exposes the latest run and review backlog as Prometheus
+  gauges, and adds a `brightloop-intelligence` alert group. Pre-Phase-71 runs
+  stay readable: the new fields are nullable and the UI shows `n/a`.
+- Honest gaps: the once-per-day check is not a database constraint (one worker
+  is assumed), the p-values are normal approximations without a
+  multiple-comparison correction, customer-day coverage still infers pauses
+  from timestamps, the alerts are informational and depend on the scrape, a
+  review cannot be amended, and the model is still not served. There is still
+  no production telemetry or evidence of retention lift.
