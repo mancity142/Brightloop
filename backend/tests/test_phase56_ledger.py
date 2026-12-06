@@ -44,8 +44,14 @@ def test_total_math_corruption_is_detected(client: TestClient) -> None:
     _create_subscription(client)
     session = get_session_factory()()
     try:
+        # Phase 74 makes invoice totals immutable at the database level. This
+        # test simulates legacy corruption (the reason the checker exists), so
+        # it must explicitly bypass the new guard; production has no such path.
+        session.execute(text("ALTER TABLE invoices DISABLE TRIGGER invoices_immutable"))
         invoice = session.query(Invoice).one()
         invoice.total_minor += 1
+        session.flush()
+        session.execute(text("ALTER TABLE invoices ENABLE TRIGGER invoices_immutable"))
         session.commit()
     finally:
         session.close()

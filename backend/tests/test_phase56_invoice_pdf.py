@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.db import get_session_factory
 from app.models.invoices import Invoice
@@ -125,8 +125,13 @@ def test_pre_snapshot_invoice_has_no_pdf(client: TestClient) -> None:
     invoice = _invoice(client, sub["id"])
     session = get_session_factory()()
     try:
+        # Phase 74 freezes the snapshot in the database. This test simulates a
+        # legacy pre-snapshot invoice, so it bypasses the guard explicitly.
+        session.execute(text("ALTER TABLE invoices DISABLE TRIGGER invoices_immutable"))
         row = session.get(Invoice, uuid.UUID(invoice["id"]))
         row.billing_snapshot = None
+        session.flush()
+        session.execute(text("ALTER TABLE invoices ENABLE TRIGGER invoices_immutable"))
         session.commit()
     finally:
         session.close()
