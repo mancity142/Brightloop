@@ -150,3 +150,42 @@ def test_webhook_independence(client: TestClient) -> None:
         session.close()
     assert events == 0
     assert len(_history(client, sub["id"])) == 1
+
+
+def test_quantity_only_change_is_recorded_as_history(client: TestClient) -> None:
+    """A seat change used to update the column and leave no trace."""
+    setup = _setup(client)
+    sub = _subscribe(client, setup, "Pro")
+
+    response = client.patch(
+        f"/api/v1/subscriptions/{sub['id']}", json={"quantity": 3}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["quantity"] == 3
+
+    history = _history(client, sub["id"])
+    assert len(history) == 1
+    row = history[0]
+    assert row["from_plan_id"] == setup["plans"]["Pro"]["plan_id"]
+    assert row["to_plan_id"] == setup["plans"]["Pro"]["plan_id"]
+    assert row["from_price_id"] == setup["plans"]["Pro"]["price_id"]
+    assert row["to_price_id"] == setup["plans"]["Pro"]["price_id"]
+    assert row["from_quantity"] == 1
+    assert row["to_quantity"] == 3
+    assert row["to_unit_amount_minor"] == 999_00
+    # Pro is 999.00 per month; two extra seats add 1,998.00.
+    assert row["mrr_delta_minor"] == 2 * 999_00
+    assert row["change_kind"] == "upgrade"
+    assert row["proration_invoice_id"] is None
+    assert row["actor_id"] is not None
+
+
+def test_noop_quantity_change_writes_no_history(client: TestClient) -> None:
+    setup = _setup(client)
+    sub = _subscribe(client, setup, "Pro")
+
+    response = client.patch(
+        f"/api/v1/subscriptions/{sub['id']}", json={"quantity": 1}
+    )
+    assert response.status_code == 200, response.text
+    assert _history(client, sub["id"]) == []

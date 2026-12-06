@@ -382,7 +382,7 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     catalog = CatalogRepository(session)
     # Local import: usage billing needs ``write_invoice`` from this module, so
     # a module-level import would be circular.
-    from app.services.usage_billing import bill_usage_period
+    from app.services.usage_billing import bill_open_usage
 
     # One cycle at a time (Phase 56). The worker tick and an admin-triggered
     # run can otherwise overlap; the advisory transaction lock makes the
@@ -429,15 +429,14 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     ).all()
     for subscription in scheduled:
         # Metered usage for the final period is billed in arrears even though
-        # no renewal invoice is issued (Phase 68).
-        usage_period_start = subscription.current_period_start
+        # no renewal invoice is issued (Phase 68). The cursor keeps the
+        # segment exact after a mid-period plan change (Phase 73).
         usage_period_end = subscription.current_period_end
-        if usage_period_start is not None and usage_period_end is not None:
-            usage = bill_usage_period(
+        if usage_period_end is not None:
+            usage = bill_open_usage(
                 session,
                 subscription,
-                period_start=usage_period_start,
-                period_end=usage_period_end,
+                until=usage_period_end,
                 now=now,
             )
             if usage.invoice is not None:
@@ -489,6 +488,9 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         if plan is None:
             continue
         _advance_period(subscription, start=trial_end, plan=plan)
+        # A trial includes metered usage: skip it rather than bill the trial
+        # window under the newly active subscription (Phase 73).
+        subscription.usage_period_start = trial_end
         new_end = subscription.current_period_end
         assert new_end is not None
         invoice = issue_invoice(
@@ -515,7 +517,8 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     for subscription in due_renewals:
         previous_end = subscription.current_period_end
         assert previous_end is not None
-        period_start = subscription.current_period_start
+        if subscription.usage_period_start is None:
+            subscription.usage_period_start = subscription.current_period_start
         plan = catalog.get_plan(subscription.plan_id)
         if plan is None:
             continue
@@ -531,19 +534,47 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         )
         stats.renewal_invoices += 1
         stats.numbers.append(invoice.number)
-        # Bill the usage of the period that just closed, in arrears (Phase 68).
-        if period_start is not None:
-            usage = bill_usage_period(
-                session,
-                subscription,
-                period_start=period_start,
-                period_end=previous_end,
-                now=now,
-            )
-            if usage.invoice is not None:
-                stats.usage_invoices += 1
-                stats.numbers.append(usage.invoice.number)
-            stats.usage_charges += usage.charges
+        # Bill the usage of the segment that just closed, in arrears, under
+        # the plan that governed it (Phases 68 and 73).
+        usage = bill_open_usage(
+            session,
+            subscription,
+            until=previous_end,
+            now=now,
+        )
+        if usage.invoice is not None:
+            stats.usage_invoices += 1
+            stats.numbers.append(usage.invoice.number)
+        stats.usage_charges += usage.charges
+
+    # 2b) Paused subscriptions whose paid period has elapsed. A subscription
+    # paused forever used to leave its final usage window open and unbilled.
+    # Closing it advances the cursor to the old period end, so the next tick
+    # is a no-op and a later resume cannot bill the same window twice.
+    paused_elapsed = session.scalars(
+        select(Subscription)
+        .where(
+            Subscription.status == SubscriptionStatus.paused,
+            Subscription.current_period_end.isnot(None),
+            Subscription.current_period_end <= now,
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    for subscription in paused_elapsed:
+        period_end = subscription.current_period_end
+        assert period_end is not None
+        if subscription.usage_period_start is None:
+            subscription.usage_period_start = subscription.current_period_start
+        usage = bill_open_usage(
+            session,
+            subscription,
+            until=period_end,
+            now=now,
+        )
+        if usage.invoice is not None:
+            stats.usage_invoices += 1
+            stats.numbers.append(usage.invoice.number)
+        stats.usage_charges += usage.charges
 
     # 3) Past-due: open invoices past their due date on billable subscriptions.
     overdue = session.scalars(

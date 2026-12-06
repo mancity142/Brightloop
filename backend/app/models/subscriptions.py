@@ -115,6 +115,15 @@ class Subscription(Base):
     current_period_end: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # First instant of metered usage not yet billed (Phase 73). Usage on
+    # ``[usage_period_start, current_period_end)`` is billed in arrears when
+    # the period closes. A plan change closes the old-plan segment early, so
+    # each segment is priced under the plan that actually governed it. It is
+    # nullable only for rows that predate the cursor; the migration backfills
+    # them and every new subscription sets it.
+    usage_period_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     canceled_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Scheduled cancellation (Phase 56): the customer keeps service until the

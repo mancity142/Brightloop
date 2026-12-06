@@ -34,7 +34,7 @@ from app.services.billing_engine import (
 )
 from app.services.discount_service import DiscountService
 from app.services.plan_changes import record_plan_change
-from app.services.usage_billing import bill_usage_period
+from app.services.usage_billing import bill_open_usage
 from app.services.webhooks import emit_event
 
 _LIVE_SUBSCRIPTION_CONFLICT = (
@@ -178,6 +178,7 @@ class SubscriptionService:
             trial_ends_at=trial_ends,
             current_period_start=period_start,
             current_period_end=period_end,
+            usage_period_start=period_start,
         )
         self._emit_created(subscription)
         self._first_invoice_if_active(subscription, period_start=period_start)
@@ -229,6 +230,7 @@ class SubscriptionService:
             trial_ends_at=trial_ends,
             current_period_start=now,
             current_period_end=add_interval(now, plan.interval_unit, plan.interval_count),
+            usage_period_start=now,
         )
         self._emit_created(subscription)
         self._first_invoice_if_active(subscription, period_start=now)
@@ -348,17 +350,10 @@ class SubscriptionService:
         assert_subscription_transition(
             subscription.status, SubscriptionStatus.canceled
         )
-        # Immediate cancellation closes the usage window at the cancellation
-        # instant, so metered consumption up to now is billed in arrears
-        # (Phase 68). A trial has no paid period to bill.
-        if subscription.current_period_start is not None:
-            bill_usage_period(
-                self._session,
-                subscription,
-                period_start=subscription.current_period_start,
-                period_end=now,
-                now=now,
-            )
+        # Immediate cancellation closes the open usage segment at the
+        # cancellation instant, so metered consumption up to now is billed in
+        # arrears (Phase 68) under the plan that governed it (Phase 73).
+        bill_open_usage(self._session, subscription, until=now, now=now)
         self._transition(subscription, SubscriptionStatus.canceled)
         subscription.canceled_at = now
         subscription.canceled_reason = reason
@@ -386,18 +381,15 @@ class SubscriptionService:
             or subscription.current_period_end <= now
         )
         if stale:
-            # Close the usage window that ended while paused before starting a
-            # new period (Phase 68). The new period starts at ``now``, so this
-            # window can never be billed again.
-            if (
-                subscription.current_period_start is not None
-                and subscription.current_period_end is not None
-            ):
-                bill_usage_period(
+            # Close the open usage segment that ended while paused before
+            # starting a new period (Phases 68 and 73). The cursor may already
+            # be at the old period end because the worker closed a
+            # paused-forever window; in that case this bills nothing.
+            if subscription.current_period_end is not None:
+                bill_open_usage(
                     self._session,
                     subscription,
-                    period_start=subscription.current_period_start,
-                    period_end=subscription.current_period_end,
+                    until=subscription.current_period_end,
                     now=now,
                 )
             plan = self.catalog.get_plan(subscription.plan_id)
@@ -406,19 +398,44 @@ class SubscriptionService:
                 subscription.current_period_end = add_interval(
                     now, plan.interval_unit, plan.interval_count
                 )
+                subscription.usage_period_start = now
                 self._first_invoice_if_active(subscription, period_start=now)
         return subscription
 
     def change_quantity(self, subscription_id: uuid.UUID, *, actor: User,
                         quantity: int) -> Subscription:
         """Change quantity; takes effect at the next renewal (no proration in
-        this phase - see DECISIONS-016)."""
+        this phase - see DECISIONS-016).
+
+        The change is still durable history (Phase 73): a quantity-only change
+        used to set the column and leave no trace, so the forecast could not
+        tell seat growth from a plan upgrade.
+        """
         if actor.role == UserRole.customer:
             raise PermissionDeniedError("Customers cannot change subscription quantity.")
         subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
         if subscription.status in (SubscriptionStatus.canceled, SubscriptionStatus.expired):
             raise ValidationError("Ended subscriptions cannot be modified.")
+        if subscription.quantity == quantity:
+            return subscription
+        old_quantity = subscription.quantity
         subscription.quantity = quantity
+        plan = self.catalog.get_plan(subscription.plan_id)
+        price = self.catalog.get_price(subscription.price_id)
+        if plan is not None and price is not None:
+            record_plan_change(
+                self._session,
+                subscription=subscription,
+                old_plan=plan,
+                old_price_id=price.id,
+                old_unit_amount_minor=subscription.unit_amount_minor,
+                old_quantity=old_quantity,
+                new_plan=plan,
+                new_price=price,
+                new_quantity=quantity,
+                proration_invoice=None,
+                actor_id=actor.id,
+            )
         return subscription
 
     # -- Plan change with proration (DECISIONS-051) -----------------------
@@ -696,6 +713,12 @@ class SubscriptionService:
                     f"({preview.remaining_seconds // 3600}h remaining)"
                 ),
             )
+        # Close the old-plan usage segment at the change instant, under the
+        # old plan (Phase 73). Without this the old plan's prices were never
+        # applied and the whole period was later billed under the new plan.
+        # A trialing subscription has no metered arrears in the prepaid model.
+        if subscription.status != SubscriptionStatus.trialing:
+            bill_open_usage(self._session, subscription, until=now, now=now)
         subscription.plan_id = plan.id
         subscription.price_id = price.id
         subscription.unit_amount_minor = price.unit_amount_minor

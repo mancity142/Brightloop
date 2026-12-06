@@ -126,6 +126,32 @@ def _run_at(moment: datetime) -> dict:
         session.close()
 
 
+def _add_plan(
+    client: TestClient,
+    *,
+    name: str,
+    amount: int,
+    metric: str,
+    unit: int,
+) -> dict:
+    """Create an active monthly plan with one metered price."""
+    _login(client, ADMIN)
+    product = client.post(
+        "/api/v1/products", json={"name": f"{name} product"}
+    ).json()
+    plan = client.post(
+        f"/api/v1/products/{product['id']}/plans",
+        json={"name": name, "interval_unit": "month", "interval_count": 1},
+    ).json()
+    client.patch(f"/api/v1/plans/{plan['id']}", json={"status": "active"})
+    price = client.post(
+        f"/api/v1/plans/{plan['id']}/prices",
+        json={"currency": "INR", "unit_amount_minor": amount},
+    ).json()
+    _usage_price(client, plan["id"], metric=metric, unit=unit)
+    return {"plan_id": plan["id"], "price_id": price["id"]}
+
+
 def _invoices(client: TestClient, subscription_id: str, kind: str | None = None):
     rows = client.get(
         "/api/v1/invoices", params={"subscription_id": subscription_id}
@@ -532,6 +558,7 @@ def test_resume_after_the_period_ended_bills_the_closed_window(
         assert row is not None
         row.current_period_start = start
         row.current_period_end = end
+        row.usage_period_start = start
         # The price must predate the period it governs.
         price = session.scalars(
             select(UsagePrice).where(UsagePrice.plan_id == row.plan_id)
@@ -565,3 +592,116 @@ def test_usage_invoice_applies_tax_and_discount_path(client: TestClient) -> None
     assert invoice["subtotal_minor"] == 1_000
     assert invoice["tax_minor"] == 180
     assert invoice["total_minor"] == 1_180
+
+
+def test_plan_change_bills_each_usage_segment_under_its_own_plan(
+    client: TestClient,
+) -> None:
+    """A mid-period change must not price old usage under the new plan."""
+    from app.core.clock import FrozenClock, SystemClock
+
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    change_at = start + timedelta(days=10)
+
+    catalog = _catalog(client, tax=False)
+    _usage_price(client, catalog["plan_id"], metric="api.calls", unit=10)
+    new_plan = _add_plan(
+        client, name="Max", amount=2_999_00, metric="api.calls", unit=20
+    )
+
+    client.app.state.clock = FrozenClock(start)
+    try:
+        response = client.post(
+            "/api/v1/subscriptions",
+            json={
+                "customer_id": _customer_id(client),
+                "plan_id": catalog["plan_id"],
+                "price_id": catalog["price_id"],
+            },
+        )
+        assert response.status_code == 201, response.text
+        sub = response.json()
+        _record(client, sub["id"], "api.calls", 5, start)
+
+        client.app.state.clock = FrozenClock(change_at)
+        changed = client.post(
+            f"/api/v1/subscriptions/{sub['id']}/plan-change",
+            json={"plan_id": new_plan["plan_id"]},
+        )
+        assert changed.status_code == 200, changed.text
+        _record(client, sub["id"], "api.calls", 3, change_at)
+    finally:
+        client.app.state.clock = SystemClock()
+
+    end = _at(sub["current_period_end"])
+    _run_at(end + timedelta(seconds=1))
+    # A second tick must not bill either closed segment again.
+    _run_at(end + timedelta(seconds=2))
+
+    usage = _invoices(client, sub["id"], kind="usage")
+    assert len(usage) == 2, usage
+    old = next(row for row in usage if _at(row["period_start"]) == start)
+    new = next(row for row in usage if _at(row["period_start"]) == change_at)
+    # The old segment closes at the change and is priced by the old plan.
+    assert _at(old["period_end"]) == change_at
+    assert old["subtotal_minor"] == 5 * 10
+    # The new segment starts at the change and is priced by the new plan.
+    assert _at(new["period_end"]) == end
+    assert new["subtotal_minor"] == 3 * 20
+
+    charges = sorted(_usage_charges(sub["id"]), key=lambda row: row.period_start)
+    assert [(row.billable_quantity, row.unit_amount_minor) for row in charges] == [
+        (5, 10),
+        (3, 20),
+    ]
+    # The two windows meet exactly; neither instant is billed twice.
+    assert charges[0].period_end == charges[1].period_start
+
+
+def test_paused_forever_period_is_closed_by_the_billing_cycle(
+    client: TestClient,
+) -> None:
+    """A subscription paused without resuming still pays its final usage."""
+    sub = _priced_subscription(
+        client, prices=[{"metric": "api.calls", "unit": 10}]
+    )
+    assert (
+        client.post(f"/api/v1/subscriptions/{sub['id']}/pause").status_code == 200
+    )
+    start = datetime.now(UTC) - timedelta(days=2)
+    end = datetime.now(UTC) - timedelta(days=1)
+    session = _session()
+    try:
+        row = session.get(Subscription, uuid.UUID(sub["id"]))
+        assert row is not None
+        row.current_period_start = start
+        row.current_period_end = end
+        row.usage_period_start = start
+        price = session.scalars(
+            select(UsagePrice).where(UsagePrice.plan_id == row.plan_id)
+        ).one()
+        price.created_at = start - timedelta(hours=1)
+        session.commit()
+    finally:
+        session.close()
+    _record(client, sub["id"], "api.calls", 4, start)
+
+    stats = _run_at(datetime.now(UTC))
+    assert stats["usage_invoices"] == 1
+    assert stats["usage_charges"] == 1
+    usage = _invoices(client, sub["id"], kind="usage")
+    assert len(usage) == 1
+    assert usage[0]["subtotal_minor"] == 40
+    assert _at(usage[0]["period_start"]) == start
+    assert _at(usage[0]["period_end"]) == end
+
+    # The cursor advanced, so the next tick has nothing to bill.
+    _run_at(datetime.now(UTC) + timedelta(minutes=5))
+    assert len(_invoices(client, sub["id"], kind="usage")) == 1
+    assert len(_usage_charges(sub["id"])) == 1
+
+    # Resuming after the worker closed the window starts a new period and
+    # never re-bills the old one.
+    resumed = client.post(f"/api/v1/subscriptions/{sub['id']}/resume")
+    assert resumed.status_code == 200, resumed.text
+    assert len(_invoices(client, sub["id"], kind="usage")) == 1
