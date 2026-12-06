@@ -3914,3 +3914,79 @@ production telemetry. Rationale in DECISIONS-080.
 - Decide whether a promoted model should replace the rule, with a real
   artifact, a rollback plan and production telemetry. Until then the Phase 64
   rule remains the live score and the evaluation remains advice.
+
+## Phase 72 - Close the gate's engineering gaps: database day claim, exact drift, audited runs, amendable reviews (2026-12-06)
+
+**Status**: Done as **engineering hardening** of the Phase 69-71 gate. It fixes
+the four gaps Phase 71 documented rather than living with them: the daily
+guarantee is now a database claim, drift uses exact tests with a
+multiple-comparison correction, the run/review tables are audited, and a wrong
+review can be corrected without erasing it. It still does not serve a model.
+Rationale in DECISIONS-081.
+
+**Done**
+
+- **Database-enforced once-per-day.** New `churn_evaluation_day_locks` table
+  with `day` as the primary key. `maybe_persist_daily` claims the UTC day with
+  `INSERT ... ON CONFLICT DO NOTHING ... RETURNING`, then evaluates and stores
+  the run in the same transaction. A second worker replica gets no claim and
+  stores nothing; a failed evaluation rolls the claim back and the next cycle
+  retries. Manual API runs bypass the claim by design.
+- **Exact drift statistics.** `_drift` now uses a two-sided Fisher exact test
+  for the churn-rate 2x2 table (pooled two-proportion z fallback above 5,000
+  total rows) and Welch's t-test for the mean score, computed through the
+  regularized incomplete beta function. Both raw p-values are Holm-Bonferroni
+  adjusted for the two comparisons, and the drift flag uses the adjusted
+  values while still requiring a meaningful effect or the large-effect
+  fallback. The report adds `score_mean_p_adjusted`,
+  `churn_rate_p_adjusted` and `p_value_adjustment`; older runs stay readable
+  with `null`.
+- **Audited gate.** `churn_evaluation_runs` and `churn_promotion_reviews` are
+  now in `AUDITED_TABLES`; migration `0028_audit_churn_eval` installs the
+  existing row-change trigger on both. Every run and review insert is written
+  to `audit_logs` inside the business transaction, alongside the money tables.
+- **Append-only review amendments.** New
+  `churn_promotion_review_amendments` table and admin-only
+  `POST /churn-risk/evaluation/runs/{run_id}/review/amendments`. The original
+  review is never edited; the latest amendment is the `effective_decision`, and
+  `review_history` returns the review plus every amendment with reviewer and
+  note. `promote` is still gated on the run's evidence, the initial review is
+  still one per run, and `bl_churn_promotion_amendments_total` counts
+  amendments by decision.
+- **UI.** The intelligence page shows raw and adjusted drift p-values, the
+  effective decision, the review/amendment history, and "Amend to
+  promote/hold/reject" controls for an already-reviewed run. The promote
+  amendment is disabled unless the run is sufficient and beat the rule.
+- **Migrations.** `0027_churn_eval_day_locks`, `0028_audit_churn_eval` and
+  `0029_review_amendments`, chained after `0026_churn_evaluation_runs`.
+
+**Verification (measured)**
+
+- **599 backend tests pass** (up from 592 at the Phase 71 close), coverage
+  **94.24%** against the 92% gate; `ruff` clean; `mypy` clean (134 source
+  files).
+- Frontend `tsc -b` clean; vitest **42/42** (one new amendment test).
+- Migrations `0027`-`0029` apply, revert to `0026_churn_evaluation_runs`, and
+  re-apply on the `brightloop_mig_check` scratch database; the two audit
+  triggers and both new tables are present.
+- New backend tests: Fisher/Welch/Holm unit values, the shifted/identical
+  drift windows with adjusted p-values, the database day claim blocking a
+  second worker, amendment history with the original review unchanged,
+  amendment promotion-gate enforcement, the requires-a-review guard, amendment
+  role gating, and audit rows for run and review inserts.
+
+**Known issues**
+
+- **Still not served.** No model artifact, no scoring change, no rollback. The
+  Phase 64 rule remains the live score and `served` stays false.
+- **Coverage still infers pauses.** Customer-day coverage still derives
+  liveness from `created_at`, `canceled_at` and period timestamps, so a
+  historical pause is invisible.
+- **Report duplication remains.** The full JSONB report is still copied into
+  headline columns for query convenience; the two can drift only if a future
+  writer bypasses the service.
+- **No production evidence.** The synthetic seed still makes either side win by
+  noise; the daily history is evidence of operation, not of retention lift.
+- **Amendments are not separately audited.** The amendment row is itself the
+  immutable record and there is no update/delete route, so the audit trigger is
+  on the run and initial review tables only.

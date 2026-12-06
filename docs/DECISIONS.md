@@ -3355,3 +3355,104 @@ model now - rejected: still no artifact registry, rollback or production
 telemetry (DECISIONS-071, DECISIONS-078).
 
 ---
+
+## DECISIONS-081 - Enforce the daily gate in the database, use exact drift statistics, audit the gate, and amend reviews append-only (Phase 72)
+
+**Date**: 2026-12-06
+
+**Context**: Phase 71 shipped an operational gate but left four engineering
+gaps that were documented rather than fixed. The once-per-day check was a
+query, so two worker replicas could both pass it and store two runs. Drift used
+a pooled z-test for the churn rate and a normal approximation for the mean,
+with no multiple-comparison correction, so a small sample could be misread and
+two tests inflated the false-positive rate. The run and review tables were
+outside the database-enforced audit trail. A review was terminal, so a wrong
+call could only be answered by waiting for a new run. This phase closes those
+gaps without serving a model.
+
+**Decision**:
+
+1. **The UTC day is claimed in the database.** `churn_evaluation_day_locks`
+   has `day` as its primary key. The worker uses
+   `INSERT ... ON CONFLICT DO NOTHING ... RETURNING day`; the claim is inserted
+   in the same transaction as the run, so a second replica gets no row and
+   stores nothing, and a failed evaluation rolls the claim back so the next
+   cycle retries. Manual API runs deliberately bypass the claim because an
+   admin may want more than one measurement in a day.
+2. **Drift uses exact tests and a correction.** The churn-rate table is tested
+   with a two-sided Fisher exact test, falling back to the pooled
+   two-proportion z-test above 5,000 rows because enumerating the hypergeometric
+   tail stops being cheap. The mean score is tested with Welch's t-test, using
+   the regularized incomplete beta function for the two-sided p-value. Both
+   p-values are Holm-Bonferroni adjusted for the two comparisons; the report
+   keeps the raw values and adds `*_p_adjusted` and
+   `p_value_adjustment: "holm"`. The drift flag uses the adjusted values, still
+   requiring a meaningful effect or the large-effect fallback.
+3. **The gate is audited.** `churn_evaluation_runs` and
+   `churn_promotion_reviews` join `AUDITED_TABLES`, and migration
+   `0028_audit_churn_eval` installs the same row-change trigger as the money
+   tables. A run insert and a review insert now appear in `audit_logs` inside
+   the same transaction. Amendments are not separately audited: the amendment
+   row is itself the immutable record and has no update or delete route.
+4. **A review can be corrected without being rewritten.** Migration
+   `0029_review_amendments` adds `churn_promotion_review_amendments`. An admin
+   posts to `/churn-risk/evaluation/runs/{id}/review/amendments`; the original
+   review is untouched, the latest amendment is the `effective_decision`, and
+   `review_history` returns the review followed by every amendment with its
+   reviewer and note. `promote` remains gated on the run's evidence, and
+   `bl_churn_promotion_amendments_total` counts amendments by decision. The
+   initial review is still one per run.
+5. **Serving, scope and shape are unchanged.** `served` stays false, no model
+   artifact is written or loaded, the full report is still duplicated into
+   headline columns, and customer-day coverage still infers pauses from
+   timestamps. Older runs without the new fields still list, with `null`
+   adjusted p-values and an empty review history.
+
+**Why**: A concurrency guarantee that lives in a `SELECT` is not a guarantee.
+A primary key on the day makes the database, not timing, decide the winner, and
+keeping the claim in the run transaction means a failure cannot burn the day.
+Exact tests are the right default for the small windows this platform has, and
+Holm costs almost nothing while removing the inflated false-positive rate of
+two uncorrected tests. The gate measures and decides, so both belong in the
+audit trail with the money tables. Amendments preserve the record: an operator
+can fix a wrong call without erasing the evidence that the wrong call was made.
+None of this moves a live score, which keeps the model honest about its
+evidence.
+
+**Rules**:
+- Never compute or store a second scheduled run for a UTC day; win the
+  database claim first, in the same transaction as the run.
+- Never rewrite or delete a review; corrections are append-only amendments.
+- Never let an amendment bypass the promotion gate or change `served`.
+- Use the Holm-adjusted p-value for the drift decision and still require a
+  meaningful effect; never call a p-value alone drift.
+- Keep the Fisher test exact for small tables and state the large-sample
+  fallback rather than silently switching methods.
+- Never fail to list an older run because it lacks a newer field.
+- Keep manual API runs outside the day claim; only the worker is rate-limited.
+
+**Verification (2026-12-06, measured)**: 599 backend tests pass with 94.24%
+coverage against the 92% gate; `ruff` and `mypy` clean (134 source files);
+frontend `tsc -b` clean and vitest 42/42. Migrations
+`0027_churn_eval_day_locks`, `0028_audit_churn_eval` and
+`0029_review_amendments` apply, revert to `0026_churn_evaluation_runs`, and
+re-apply on the `brightloop_mig_check` scratch database; the triggers and both
+new tables are present. Tests cover Fisher and Welch values, Holm ordering, the
+shifted/identical drift windows, the database day claim, amendment history and
+the unchanged original review, the promotion gate on an amendment, the
+requires-a-review guard, amendment role gating, and audit rows for run and
+review inserts.
+
+**Alternatives**: (a) use a PostgreSQL advisory lock - rejected: a session lock
+is not a durable record, is easy to leak and does not show who claimed the day;
+(b) add a unique index on `date(as_of)` - rejected: `as_of` is a timestamp and
+manual API runs are intentionally allowed more than once a day; (c) use a
+chi-square test for the churn rate - rejected: the expected counts are too small
+on these windows; (d) skip the multiple-comparison correction - rejected: two
+tests on the same split inflate the chance of a false drift flag; (e) edit the
+review row in place - rejected: it destroys the decision history the audit
+trail exists to protect; (f) serve the model once a run is promoted - still
+rejected for the Phase 71 reasons: no artifact registry, rollback or production
+telemetry (DECISIONS-071, DECISIONS-078).
+
+---
