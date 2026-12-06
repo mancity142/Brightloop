@@ -209,6 +209,15 @@ export const intelligenceApi = {
       `/admin/churn-risk/evaluation/runs/${runId}/review`,
       { decision, note },
     ),
+  amendChurnEvaluationRunReview: (
+    runId: string,
+    decision: ChurnPromotionDecision,
+    note: string | null,
+  ) =>
+    api.post<ChurnEvaluationRunDetail>(
+      `/admin/churn-risk/evaluation/runs/${runId}/review/amendments`,
+      { decision, note },
+    ),
   declineRecovery: () =>
     api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>

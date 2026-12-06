@@ -181,14 +181,17 @@ const CHURN_EVALUATION: ChurnEvaluation = {
     score_mean_test: 32,
     score_mean_delta: 2,
     score_mean_p_value: 0.4,
+    score_mean_p_adjusted: 0.4,
     churn_rate_train: 0.5,
     churn_rate_test: 0.5,
     churn_rate_delta: 0,
     churn_rate_p_value: 1.0,
+    churn_rate_p_adjusted: 1.0,
+    p_value_adjustment: "holm",
     max_tier_share_delta: 0.1,
     drift_detected: false,
     method:
-      "Two-proportion z-test on churn rate and two-sample z-test on mean score.",
+      "Two-sided Fisher exact test on the churn-rate table and Welch's t-test on the mean score; p-values are Holm-Bonferroni adjusted for the two comparisons.",
     warning: null,
   },
   note: "Evaluation only; the model is never persisted or served.",
@@ -221,6 +224,31 @@ const CHURN_RUN: ChurnEvaluationRun = {
   created_by_email: "staff@example.com",
   created_at: "2026-12-01T00:00:00+00:00",
   review: null,
+  review_history: [],
+  effective_decision: null,
+};
+
+const REVIEWED_RUN: ChurnEvaluationRun = {
+  ...CHURN_RUN,
+  review: {
+    id: "review-1",
+    decision: "hold",
+    note: "Initial call.",
+    reviewer_email: "admin@example.com",
+    created_at: "2026-12-01T00:05:00+00:00",
+    kind: "review",
+  },
+  review_history: [
+    {
+      id: "review-1",
+      decision: "hold",
+      note: "Initial call.",
+      reviewer_email: "admin@example.com",
+      created_at: "2026-12-01T00:05:00+00:00",
+      kind: "review",
+    },
+  ],
+  effective_decision: "hold",
 };
 
 const EMPTY_STATS = {
@@ -283,7 +311,10 @@ const RECOVERY: DeclineRecoveryReport = {
   note: "Event-level and observational; not causal.",
 };
 
-function stubApi(forecast: ForecastReport = FORECAST) {
+function stubApi(
+  forecast: ForecastReport = FORECAST,
+  runs: ChurnEvaluationRun[] = [CHURN_RUN],
+) {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -292,19 +323,49 @@ function stubApi(forecast: ForecastReport = FORECAST) {
       if (url.endsWith("/admin/forecast")) return jsonResponse(forecast);
       if (url.endsWith("/admin/churn-risk/evaluation/runs")) {
         return jsonResponse(
-          method === "POST" ? { ...CHURN_RUN, id: "run-2" } : [CHURN_RUN],
+          method === "POST" ? { ...CHURN_RUN, id: "run-2" } : runs,
         );
       }
-      if (url.endsWith("/review")) {
+      if (url.endsWith("/review/amendments")) {
+        const body = JSON.parse(String(init?.body));
+        const review = {
+          id: "review-1",
+          decision: "hold",
+          note: null,
+          reviewer_email: "admin@example.com",
+          created_at: "2026-12-01T00:05:00+00:00",
+          kind: "review" as const,
+        };
+        const amendment = {
+          id: "amendment-1",
+          decision: body.decision,
+          note: body.note,
+          reviewer_email: "admin@example.com",
+          created_at: "2026-12-01T00:10:00+00:00",
+          kind: "amendment" as const,
+        };
         return jsonResponse({
           ...CHURN_RUN,
-          review: {
-            id: "review-1",
-            decision: JSON.parse(String(init?.body)).decision,
-            note: null,
-            reviewer_email: "admin@example.com",
-            created_at: "2026-12-01T00:05:00+00:00",
-          },
+          review,
+          review_history: [review, amendment],
+          effective_decision: body.decision,
+        });
+      }
+      if (url.endsWith("/review")) {
+        const body = JSON.parse(String(init?.body));
+        const review = {
+          id: "review-1",
+          decision: body.decision,
+          note: body.note,
+          reviewer_email: "admin@example.com",
+          created_at: "2026-12-01T00:05:00+00:00",
+          kind: "review" as const,
+        };
+        return jsonResponse({
+          ...CHURN_RUN,
+          review,
+          review_history: [review],
+          effective_decision: body.decision,
         });
       }
       if (url.endsWith("/admin/churn-risk/evaluation")) {
@@ -513,6 +574,28 @@ describe("AdminIntelligence", () => {
     expect(post).toBeTruthy();
     expect((post?.[1] as RequestInit).body).toBe(
       JSON.stringify({ decision: "hold", note: "Need more data." }),
+    );
+  });
+
+  it("appends an amendment without editing the original review", async () => {
+    const fetchMock = stubApi(FORECAST, [REVIEWED_RUN]);
+    render(<AdminIntelligence />);
+    await screen.findByText("Recent evaluation runs");
+
+    fireEvent.change(screen.getByLabelText("Review note"), {
+      target: { value: "Reconsidered." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Amend to reject" }));
+
+    expect(
+      await screen.findByText(/effective decision by admin@example.com/),
+    ).toBeTruthy();
+    const post = fetchMock.mock.calls.find(([input]) =>
+      String(input).endsWith("/evaluation/runs/run-1/review/amendments"),
+    );
+    expect(post).toBeTruthy();
+    expect((post?.[1] as RequestInit).body).toBe(
+      JSON.stringify({ decision: "reject", note: "Reconsidered." }),
     );
   });
 
