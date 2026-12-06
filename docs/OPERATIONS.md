@@ -503,6 +503,30 @@ marking and plan changes lock the subscription row. Overlapping triggers
 to `/admin/billing/run`, `/admin/dunning/run` and the worker are therefore
 safe; the loser reports `skipped_locked` and does nothing.
 
+### Invoice document immutability (Phase 74)
+
+Once issued, `invoices` and `invoice_line_items` are protected by
+`BEFORE UPDATE/DELETE` triggers (DECISIONS-083). Only `status`,
+`amount_paid_minor`, `paid_at`, `voided_at`, `due_date` and `updated_at` may
+change; `DELETE` is refused and line items cannot be edited or deleted.
+`billing_snapshot` is write-once and can be rewritten only by GDPR erasure,
+which sets the transaction-local `app.invoice_snapshot_erasure = 'on'` setting
+before anonymizing the customer block.
+
+Operational consequences:
+
+- A manual "fix" of an invoice total or line item is no longer possible with
+  `UPDATE` (by design). Issue a credit note/refund instead; if historical data
+  is genuinely wrong, use a reviewed migration, not ad-hoc SQL.
+- A migration that must rewrite invoice rows has to disable the trigger
+  explicitly (`ALTER TABLE invoices DISABLE TRIGGER invoices_immutable`) and
+  re-enable it in the same migration. Set the erasure opt-in only when the
+  change is exclusively personal data.
+- The ledger invariant checker still detects inconsistent historical rows; the
+  trigger does not re-validate data written before this phase.
+- The test suite disables the trigger for two legacy-corruption simulations;
+  production code never does.
+
 ## Data protection tooling (Stage D Phase 28)
 
 Data-subject rights (GDPR/DPDP) ship as API endpoints; there is no admin
@@ -523,7 +547,10 @@ therefore replaces the email with `deleted+<id>@erased.example.com`
 (IANA-reserved, never deliverable), blanks the name, renders the
 password unusable, deactivates the account, deletes password-reset
 tokens, and **revokes every issued session server-side**. The
-financial rows survive but now reference an anonymized user. Admin
+financial rows survive but now reference an anonymized user. Erasure is
+also the only path allowed to rewrite an already-frozen
+`billing_snapshot`, under the transaction-local opt-in described above.
+Admin
 accounts cannot be erased through this flow (they are operators, not
 customers; a departing admin is removed by a fellow admin after
 demotion).

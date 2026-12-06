@@ -3554,3 +3554,83 @@ rejected: it needs a check-constraint migration and the monthly delta already
 classifies the revenue direction correctly.
 
 ---
+
+## DECISIONS-083 - Enforce invoice document immutability in PostgreSQL with a narrow GDPR erasure opt-in (Phase 74)
+
+**Date**: 2026-12-06
+
+**Context**: Phase 56 froze `invoices.billing_snapshot` at issuance and made
+PDF rendering read only that object, but the freeze was application-enforced.
+A direct `UPDATE invoices SET billing_snapshot = ...`, a changed total or a
+deleted line item could still rewrite an issued financial document, and the
+docs said so. At the same time, GDPR erasure must be able to remove the
+customer block from a retained invoice, so a blanket "rows never change" rule
+would break a legal obligation.
+
+**Decision**:
+
+1. **Invoices reject DELETE and non-lifecycle updates.** A `BEFORE UPDATE OR
+   DELETE` row trigger compares `to_jsonb(OLD/NEW)` with a small allow-list
+   removed. The allow-list is `status`, `amount_paid_minor`, `paid_at`,
+   `voided_at`, `due_date` and `updated_at` - the fields payment, refund, void
+   and dunning paths legitimately write. `number`, party ids, currency, period
+   bounds, all money totals, `kind`, `issued_at` and `created_at` are frozen.
+2. **`billing_snapshot` is write-once.** It may move from `NULL` to a value
+   after insert (issuance attaches it), but a change after it is non-null is
+   allowed only when the transaction sets
+   `app.invoice_snapshot_erasure = 'on'`. Only GDPR erasure sets that setting;
+   it replaces the customer block with an anonymized one and leaves every
+   financial field and the rest of the snapshot intact. The setting is
+   transaction-local, so it cannot leak into a later edit.
+3. **Line items are fully immutable.** `invoice_line_items` reject `UPDATE`
+   and `DELETE`. Refunds create separate credit notes; there is no legitimate
+   edit path, and deleting a line would break the evidence behind a charge.
+4. **The trigger is installed by both schema paths.** `create_all` (tests)
+   installs it through the existing audit listener; production installs it in
+   migration `0031_invoice_immutability`, whose SQL is pinned so a later code
+   edit cannot silently rewrite history.
+5. **Tests that simulate forbidden states bypass explicitly.** The ledger
+   test that corrupts a total and the PDF test that simulates a pre-snapshot
+   invoice disable the trigger for that statement with `ALTER TABLE ... DISABLE
+   TRIGGER`. The escape hatch stays in the test, not in production code.
+
+**Why**: An append-only audit log is not enough if the audited row can be
+rewritten to match. The financial document is the primary evidence; the log is
+secondary. PostgreSQL is the only layer every writer passes through, including
+scripts and direct SQL. A narrow allow-list keeps the real lifecycle workable
+while making the document's identity non-negotiable. The erasure opt-in is
+deliberately a transaction-local setting rather than a mutable row or a
+service flag: it is visible in the SQL that uses it, dies with the transaction
+and cannot be turned on by request data.
+
+**Rules**:
+- Never widen the allow-list for convenience; add a lifecycle field only when a
+  shipped code path writes it for every invoice.
+- Rewrite a frozen snapshot only inside GDPR erasure, and always leave the
+  money fields untouched.
+- Do not add a line-item edit or delete path; issue a credit note instead.
+- Keep the `create_all` DDL and the migration SQL in sync, but never edit the
+  migration's pinned copy.
+- Tests that need to simulate pre-Phase-74 corruption must disable the trigger
+  locally and say why.
+
+**Verification (measured)**: **608 backend tests pass** with
+**94.66%** coverage against the 92% gate; `ruff` and `mypy`
+clean (135 source files). New tests cover a rejected total
+update, a rejected delete, rejected line-item update/delete, successful payment
+and void, GDPR erasure changing only the customer block, and the opt-in not
+surviving its transaction. Migration `0031_invoice_immutability` applies,
+reverts to `0030_usage_period_cursor`, and re-applies on the
+`brightloop_mig_check` scratch database.
+
+**Alternatives**: (a) keep application-only enforcement - rejected: it does
+not cover scripts or direct SQL; (b) make every column immutable - rejected:
+payment, refund and dunning paths must update status/paid/due fields; (c) use a
+separate snapshots table with insert-only rows - rejected: the invoice row is
+already the document and a second table would need its own retention and
+erasure story; (d) allow snapshot rewrites unconditionally - rejected: it is
+exactly the hole this phase closes; (e) store the erasure authorization in a
+row or environment flag - rejected: it would outlive the transaction and be
+harder to audit than a transaction-local setting.
+
+---

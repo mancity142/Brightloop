@@ -85,7 +85,10 @@ Rules the layers enforce:
   price at issue time; `amount_paid_minor` advances with payments. Void
   takes the invoice row lock before checking, so it cannot race a payment.
   At issuance the invoice also freezes `billing_snapshot` (JSONB), the only
-  input to deterministic PDF rendering (DECISIONS-062).
+  input to deterministic PDF rendering (DECISIONS-062). A database trigger
+  makes that freeze real: `DELETE` and non-lifecycle updates are rejected,
+  `billing_snapshot` is write-once (GDPR erasure is the sole opt-in), and
+  line items cannot be updated or deleted (DECISIONS-083, Phase 74).
 - **Payments**: every attempted capture; `(gateway, gateway_payment_id)`
   unique (webhook replay = no double money). Application rules live in
   `PaymentService`: payments apply only to open invoices, manual

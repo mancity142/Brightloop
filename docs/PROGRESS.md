@@ -2473,8 +2473,9 @@ alert pack, and live gateway test keys.
 - Deterministic PDFs use built-in Helvetica and Latin-1; non-Latin
   customer names are replaced rather than embedded with a Unicode font.
   The frozen snapshot still holds the exact original strings.
-- Invoice snapshots are immutable by convention and application code,
-  not by a database trigger; a direct SQL edit can still change one.
+- Invoice snapshots were immutable by convention and application code only;
+  a direct SQL edit could still change one. **Closed by Phase 74**, which
+  enforces the freeze with a database trigger.
 - The `unapplied` capture is recorded but there is no automated
   gateway-side refund for it; an operator must reconcile it manually.
 - All concurrency evidence comes from unit/integration tests and local
@@ -4055,5 +4056,70 @@ DECISIONS-082.
   usage events backdated after the close are not picked up.
 - **No rollup table.** Aggregates are still computed at read time.
 - **Product and platform gaps remain.** Entitlement enforcement, audit
-  retention/archival, the admin audit page and a served churn model are still
-  absent; the Phase 72 honest gaps are unchanged.
+  retention/archival and a served churn model are still absent; the admin
+  audit page already exists. The Phase 72 honest gaps are unchanged.
+
+## Phase 74 - Freeze issued invoices and their lines in the database (2026-12-06)
+
+**Status**: Done as **financial-integrity hardening**. Phase 56 froze
+`billing_snapshot` in application code and rendered only that object, but a
+direct SQL edit could still rewrite an issued invoice, its totals or a line
+item. This phase moves the guarantee into PostgreSQL and gives GDPR erasure a
+narrow, auditable exception. Rationale in DECISIONS-083.
+
+**Done**
+
+- **Invoices reject financial edits and deletes.** A `BEFORE UPDATE OR DELETE`
+  trigger raises unless an update touches only the lifecycle/courtesy fields
+  that payment, refund, void and dunning paths actually need: `status`,
+  `amount_paid_minor`, `paid_at`, `voided_at`, `due_date`, `updated_at`.
+  Everything else, including `number`, customer/subscription ids, currency,
+  period bounds, subtotal/discount/tax/total, `kind` and `issued_at`, is
+  frozen.
+- **The snapshot is write-once.** `billing_snapshot` may be set while it is
+  still `NULL` (issuance attaches it just after insert) and may be rewritten
+  afterwards only when the transaction sets
+  `app.invoice_snapshot_erasure = 'on'`. GDPR erasure sets that setting, strips
+  the customer block to an anonymized one and leaves every financial field
+  intact; the setting disappears with the transaction, so a later direct edit
+  is refused again.
+- **Line items are immutable.** `invoice_line_items` reject `UPDATE` and
+  `DELETE`; refunds already create credit notes instead of editing the
+  original lines.
+- **Installed on every path.** The trigger DDL lives in
+  `app/core/invoice_immutability.py`, is installed by the same
+  `create_all` listener that installs the audit triggers, and is pinned in
+  migration `0031_invoice_immutability`.
+- **Legacy-corruption tests bypass explicitly.** The ledger-invariant test
+  that simulates a corrupted total and the PDF test that simulates a
+  pre-snapshot invoice now disable the trigger for that one statement, so the
+  legacy-data checks keep their meaning instead of being silently prevented.
+
+**Verification (measured)**
+
+- **608 backend tests pass**, coverage **94.66%**
+  against the 92% gate; `ruff` clean; `mypy` clean (135 source files).
+- New tests assert that a direct total update, invoice delete and line-item
+  update/delete all raise; that paying and voiding still work; that GDPR
+  erasure changes only the customer block; and that the erasure opt-in does
+  not leak to a later transaction.
+- Existing payment, refund, dunning, ledger, PDF, usage and billing suites pass
+  with the trigger installed.
+- Migration `0031_invoice_immutability` applies, reverts to
+  `0030_usage_period_cursor`, and re-applies on the `brightloop_mig_check`
+  scratch database.
+
+**Known issues**
+
+- **`due_date` stays writable.** A full refund reopens an invoice with a fresh
+  due date and the dunning clock is driven by it, so it is a courtesy field,
+  not part of the frozen financial identity.
+- **A database owner can disable the trigger.** That is already game over for
+  any in-database guarantee; the test suite uses the escape hatch deliberately
+  to simulate legacy data.
+- **Historical rows are not re-checked.** The trigger protects future writes;
+  it does not prove that every invoice already stored is internally
+  consistent - the ledger invariant checker remains the tool for that.
+- **Product and platform gaps remain.** Entitlement enforcement, audit
+  retention/archival, observability/tracing and a served churn model are still
+  absent; the Phase 72/73 honest gaps are unchanged.

@@ -235,10 +235,13 @@ path.
   built-in Helvetica family, so non-Latin customer text is replaced on
   the PDF (the exact original strings remain in the JSONB snapshot). No
   embedded Unicode font or typographic layout engine ships yet.
-- **Snapshot immutability is application-enforced.** No database
-  trigger prevents a direct `UPDATE invoices SET billing_snapshot = ...`;
-  the guarantee is that application code writes it once at issuance and
-  renders only that value.
+- **Invoice immutability is database-enforced (Phase 74).** A row trigger
+  rejects `DELETE` and any `UPDATE` that changes a field other than the
+  lifecycle/courtesy fields (`status`, `amount_paid_minor`, `paid_at`,
+  `voided_at`, `due_date`, `updated_at`). `billing_snapshot` is write-once at
+  issuance and may be rewritten only by GDPR erasure under a transaction-local
+  opt-in; line items reject `UPDATE`/`DELETE` outright. The renderer is still
+  limited to Latin-1 Helvetica text as described above.
 - **A late `unapplied` gateway capture is recorded, not refunded.**
   Phase 56 prevents ledger double-crediting, but reversing the excess is
   still a manual gateway/operator action; there is no automated
@@ -566,4 +569,29 @@ path.
   overage bands), a segment that had no billable usage is closed without a row
   so backdated events after the close are not picked up, there is no rollup
   table, and the model/churn/audit/observability gaps from Phase 72 are
+  unchanged.
+
+### Phase 74 update (measured, 2026-12-06)
+
+- Backend: **608 backend tests passed**, `ruff` clean, `mypy`
+  clean (135 source files), coverage **94.66%**
+  against the 92% gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- Migration `0031_invoice_immutability` applied, reverted to
+  `0030_usage_period_cursor`, and re-applied on the `brightloop_mig_check`
+  scratch database; `invoices_immutable` and
+  `invoice_line_items_immutable` are present after each upgrade and absent
+  after the downgrade.
+- Phase 74 closes the documented "application-enforced snapshot" gap: a direct
+  `UPDATE invoices SET total_minor = ...` or `DELETE` now fails in the
+  database, line items cannot be edited or removed, and the snapshot can only
+  be rewritten by the GDPR erasure path, which sets
+  `app.invoice_snapshot_erasure` for one transaction. Payment, refund, void and
+  dunning paths still work because their columns remain writable.
+- Honest gaps that remain: `due_date` is writable because refunds and the
+  dunning clock legitimately adjust it, so it is not part of the frozen
+  financial identity; the trigger is bypassable by a database owner who
+  disables it (the test suite does this deliberately to simulate legacy
+  corruption); and the model/churn/entitlement/observability gaps are
   unchanged.
