@@ -466,9 +466,23 @@ Cross-interval changes therefore charge the honest slice, not the old
 period's fraction. A change never invoices more than one new period up
 front (`prorate_minor` clamps the window).
 
-**Resume never back-bills.** Resuming a paused subscription whose paid
-period has already ended starts a fresh period at `now` and invoices it
-immediately. The elapsed paused window is never billed.
+**Resume never back-bills the plan fee.** Resuming a paused subscription whose
+paid period has already ended starts a fresh period at `now` and invoices it
+immediately. The elapsed paused window is never charged a subscription fee.
+Metered usage from that window is still billed in arrears (Phase 73).
+
+**Usage is billed by segment, not by billing period.**
+`subscriptions.usage_period_start` is the first unbilled usage instant.
+Renewal, scheduled or immediate cancellation, a plan change, a resume after an
+elapsed period and the worker's paused-forever step (2b) each close exactly one
+`[usage_period_start, until)` segment under the plan that governed it and
+advance the cursor. A plan change therefore produces an old-plan usage invoice
+at the change instant and a new-plan segment after it; a paused subscription
+whose period elapsed gets one final usage invoice even if it never resumes. The
+cursor advances even when the segment had no billable amount, so re-running the
+worker is a no-op. A plan change or cancellation followed by a renewal cannot
+bill the same instant twice because the next segment starts exactly where the
+previous one ended.
 
 **`past_due` is account-level.** A subscription becomes `past_due` when it
 has an open invoice past its due date. It returns to `active` only when

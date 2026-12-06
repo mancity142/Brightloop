@@ -3990,3 +3990,70 @@ Rationale in DECISIONS-081.
 - **Amendments are not separately audited.** The amendment row is itself the
   immutable record and there is no update/delete route, so the audit trigger is
   on the run and initial review tables only.
+
+## Phase 73 - Bill every usage segment under the right plan, close paused periods, record quantity changes (2026-12-06)
+
+**Status**: Done as **billing-correctness hardening**. Phase 68 priced metered
+usage in arrears but only for the exact `[current_period_start,
+current_period_end)` window. A plan change mid-period either priced the old
+segment under the new plan or skipped it entirely, a subscription paused
+forever never closed its final window, and a quantity-only change updated the
+column without leaving history. This phase adds a usage cursor, closes exactly
+one segment per lifecycle event, and records quantity changes. Rationale in
+DECISIONS-082.
+
+**Done**
+
+- **Usage cursor.** `subscriptions.usage_period_start` is the first instant of
+  metered usage not yet billed. `bill_open_usage` closes
+  `[usage_period_start, until)` under the plan currently on the subscription
+  and advances the cursor to `until`, even when nothing was billable. A closed
+  segment can therefore never overlap or be visited twice.
+- **Plan changes bill the old segment first.** `change_plan` closes the
+  old-plan segment at the change instant under the old plan and prices, then
+  switches the plan and starts the new segment at the same instant. The old
+  plan's usage is no longer lost or mispriced.
+- **Lifecycle closure is uniform.** Renewal, scheduled cancellation, immediate
+  cancellation, resume after an elapsed paused period and the new paused-forever
+  step all use the cursor. The worker step (2b) closes a paused subscription's
+  final usage window once; a later resume starts a new period and cannot bill
+  the old window again.
+- **Trial usage is not back-billed.** When a trial activates, the cursor moves
+  to the trial end just like the billing period, preserving the prepaid
+  policy.
+- **Quantity-only history.** `change_quantity` now writes a
+  `subscription_plan_changes` row with the same from/to plan and price and the
+  changed quantity, so seat growth/contraction is visible to the forecast and
+  analytics. A no-op quantity change writes nothing.
+- **Estimate follows the cursor.** The usage estimate starts at the first
+  unbilled instant instead of the period start, so it cannot re-count usage
+  that a plan change or cancellation already invoiced.
+- **Migration.** `0030_usage_period_cursor` adds the nullable cursor and
+  backfills existing subscriptions to `COALESCE(current_period_start,
+  created_at)`.
+
+**Verification (measured)**
+
+- **603 backend tests pass**, coverage **94.64%**
+  against the 92% gate; `ruff` clean; `mypy` clean (134 source files).
+- New tests: a frozen-clock plan change bills two non-overlapping segments at
+  the old and new unit prices; a paused-forever subscription's final usage
+  window is closed once by the worker and a later resume does not re-bill it;
+  a quantity-only change writes history with the correct monthly delta; a
+  no-op quantity change writes none. Existing usage, plan-change, billing,
+  cancellation and usage-API suites still pass.
+- Migration `0030_usage_period_cursor` applies, reverts to
+  `0029_review_amendments`, and re-applies on the `brightloop_mig_check`
+  scratch database; the column is present.
+
+**Known issues**
+
+- **Still linear usage pricing.** No tiers, volume discounts, commitments,
+  overage bands or minimums.
+- **Closed empty segments leave no row.** A segment with no billable amount has
+  nothing to invoice, so the cursor advances without a `usage_charges` row;
+  usage events backdated after the close are not picked up.
+- **No rollup table.** Aggregates are still computed at read time.
+- **Product and platform gaps remain.** Entitlement enforcement, audit
+  retention/archival, the admin audit page and a served churn model are still
+  absent; the Phase 72 honest gaps are unchanged.

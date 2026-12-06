@@ -245,19 +245,22 @@ path.
   gateway-side refund API call.
 - **Entitlements are descriptive.** Plan features resolve from live
   subscription state, but no shipped product surface enforces them.
-- **Usage is metered (Phase 63) and priced linearly in arrears (Phase 68).**
-  `usage_events` records per-subscription measurements (metric key, positive
-  whole quantity, occurrence time) with replay-safe idempotency, and the API
-  exposes per-metric totals and a per-UTC-day series. A plan can now carry one
-  `usage_prices` row per currency/metric with a unit price and a per-period
-  free allowance; the price in force at the period start governs the whole
-  period, and the closed window is invoiced once at renewal, scheduled
-  cancellation, immediate cancellation or resume-after-elapsed-period. What
-  does not exist: tiers, volume discounts, commitments, overage bands,
-  minimums, per-metric currency overrides or FX, overlap-aware billing, a
-  background job that closes a paused-forever period, and a rollup table -
-  aggregates are computed at read time. The estimate endpoint returns a
-  pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
+- **Usage is metered (Phase 63) and priced linearly in arrears (Phases 68 and
+  73).** `usage_events` records per-subscription measurements (metric key,
+  positive whole quantity, occurrence time) with replay-safe idempotency, and
+  the API exposes per-metric totals and a per-UTC-day series. A plan can now
+  carry one `usage_prices` row per currency/metric with a unit price and a
+  per-period free allowance; the price in force at the start of each usage
+  segment governs that segment. A cursor
+  (`subscriptions.usage_period_start`) closes exactly one non-overlapping
+  segment at renewal, scheduled cancellation, immediate cancellation, plan
+  change, resume-after-elapsed-period, and when the worker sees a paused
+  subscription whose paid period has elapsed. What does not exist: tiers,
+  volume discounts, commitments, overage bands, minimums, per-metric currency
+  overrides or FX, and a rollup table - aggregates are computed at read time.
+  The estimate endpoint starts at the cursor (so already-billed usage is not
+  counted twice), returns a pre-tax, pre-discount subtotal and lists unpriced
+  metrics explicitly.
 - **Churn risk is a rule; a model is evaluated, scheduled and reviewed but not
   served (Phases 64, 69, 70 and 71).** The live score is 0-100 from scheduled
   cancellation, past-due age, failed payments and a usage drop; the weights are
@@ -539,3 +542,28 @@ path.
   report is still duplicated into headline columns, amendments are not
   separately audited (the amendment row is the record), and there is still no
   production telemetry or evidence of retention lift.
+
+### Phase 73 update (measured, 2026-12-06)
+
+- Backend: **603 backend tests passed**, `ruff` clean, `mypy`
+  clean (134 source files), coverage **94.64%** against the 92%
+  gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- Migration `0030_usage_period_cursor` applied, reverted to
+  `0029_review_amendments`, and re-applied on the `brightloop_mig_check`
+  scratch database; `subscriptions.usage_period_start` is present and
+  backfilled to `COALESCE(current_period_start, created_at)`.
+- Phase 73 fixes the recurring-billing correctness gaps: a mid-period plan
+  change now closes the old-plan usage segment at the change instant under the
+  old prices, then starts a new segment under the new plan; scheduled
+  cancellation, immediate cancellation, renewal and resume all close the
+  cursor exactly once; the worker closes the final usage window of a
+  subscription paused forever; and a quantity-only change now writes a
+  `subscription_plan_changes` row (it previously changed the column with no
+  history).
+- Honest gaps that remain: usage is still linear (no tiers, commitments or
+  overage bands), a segment that had no billable usage is closed without a row
+  so backdated events after the close are not picked up, there is no rollup
+  table, and the model/churn/audit/observability gaps from Phase 72 are
+  unchanged.

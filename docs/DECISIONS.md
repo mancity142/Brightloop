@@ -3456,3 +3456,101 @@ rejected for the Phase 71 reasons: no artifact registry, rollback or production
 telemetry (DECISIONS-071, DECISIONS-078).
 
 ---
+
+## DECISIONS-082 - Close metered-usage segments with a cursor so plan changes and paused periods are billed correctly (Phase 73)
+
+**Date**: 2026-12-06
+
+**Context**: Phase 68 billed metered usage in arrears only for the exact
+`[current_period_start, current_period_end)` window. That assumed the plan and
+the window were stable until the period closed. Neither is true: a plan change
+rebinds `subscription.plan_id` mid-period, so the old plan's usage was either
+priced under the new plan at renewal or, when the window had already advanced,
+never billed at all. A subscription paused forever never reached renewal,
+scheduled cancellation or resume, so its final usage window stayed open
+forever. Separately, `change_quantity` updated `subscription.quantity`
+immediately but wrote no `subscription_plan_changes` row, so the forecast could
+not distinguish seat growth from a plan upgrade.
+
+**Decision**:
+
+1. **The subscription carries a usage cursor.** New nullable
+   `subscriptions.usage_period_start` is the first instant of metered usage not
+   yet billed. `bill_open_usage(subscription, until)` closes
+   `[cursor, until)` under the plan currently on the subscription and advances
+   the cursor to `until`. It advances even when the segment had no billable
+   amount; the cursor, not a `usage_charges` row, is the proof that a segment
+   was closed.
+2. **A plan change closes two segments.** `change_plan` first bills the old
+   segment at `[cursor, now)` under the old plan and prices, then switches the
+   plan, then leaves `usage_period_start = now` for the new segment. The two
+   windows meet at the change instant and never overlap.
+3. **Every lifecycle path uses the same helper.** Renewal and scheduled
+   cancellation close at the period end; immediate cancellation closes at
+   `now`; resume-after-elapsed closes at the old period end and starts the new
+   period at `now`. The worker gains step 2b: a paused subscription whose
+   `current_period_end <= now` closes its final segment once and leaves the
+   cursor at the old period end, so the next tick is a no-op and a later resume
+   cannot re-bill.
+4. **Trials do not accrue metered arrears.** When a trial activates, the
+   cursor jumps to the trial end with the billing period. Recording trial usage
+   stays possible, but it is not invoiced, preserving the prepaid trial policy
+   and avoiding a first active invoice that silently includes trial days.
+5. **Quantity changes are plan-change history.** `change_quantity` writes the
+   same immutable `subscription_plan_changes` row as a plan change, with
+   identical from/to plan and price and the old/new quantity. The existing
+   `upgrade`/`downgrade`/`lateral` kind is derived from the monthly delta, so a
+   seat increase is an upgrade in revenue terms. A no-op change writes nothing.
+6. **The estimate follows the cursor.** `estimate_current_period` starts at the
+   first unbilled instant, so a plan change or cancellation that already
+   invoiced part of the period is not counted again.
+7. **Existing rows are backfilled.** Migration `0030_usage_period_cursor` sets
+   `usage_period_start = COALESCE(current_period_start, created_at)`; the
+   column stays nullable so a hand-built row without a period still works, and
+   `open_usage_start` falls back to the period start or creation time.
+
+**Why**: The period is a billing concept, not a usage boundary. A plan change
+is exactly the moment the price authority changes, so it has to be the moment
+the usage segment changes too. A cursor makes "what has been billed" a stored
+fact on the subscription instead of an inference from `current_period_start`,
+which any lifecycle transition can move. Advancing the cursor even with no
+charges is what makes the guarantee non-overlapping; relying on the
+`usage_charges` unique key alone would let an empty or fully-free segment be
+re-evaluated after the next transition. Writing quantity changes into the
+existing history table costs one row and removes a blind spot the forecast was
+already meant to consume.
+
+**Rules**:
+- Close the old segment before mutating `plan_id`; never price old usage with
+  the new plan.
+- Advance the cursor in the same transaction as the charge and never move it
+  backwards.
+- Use one helper for every closure so renewal, cancellation, resume, plan
+  change and the paused-forever worker step cannot disagree.
+- Do not bill metered usage for the trial window when the trial activates.
+- Record a quantity change as history even though it creates no proration
+  invoice; do not record a no-op.
+- Keep the estimate anchored to the cursor, not the period start.
+
+**Verification (measured)**: **603 backend tests pass** with
+**94.64%** coverage against the 92% gate; `ruff` and `mypy` clean
+(134 source files). Migration `0030_usage_period_cursor` applies, reverts to
+`0029_review_amendments`, and re-applies on the `brightloop_mig_check` scratch
+database. Tests cover a frozen-clock plan change producing two non-overlapping
+usage invoices at the old and new unit prices, the worker closing a
+paused-forever window exactly once with a later resume not re-billing it, and a
+quantity-only change (and a no-op) writing the expected history.
+
+**Alternatives**: (a) bill only at renewal and recompute the old plan from
+history - rejected: the old price and plan are not snapshotted per period, and
+the new plan already replaced them; (b) add a separate usage-period table -
+rejected: a cursor on the subscription is enough, stays in the existing row
+lock and needs no new join; (c) bill on pause immediately - rejected: the
+customer has already prepaid the period and may resume within it; closing only
+an elapsed period keeps the paid window intact; (d) make the cursor non-null -
+rejected: hand-built and pre-Phase-73 rows need the fallback, and the migration
+already backfills every real row; (e) add a new `quantity_change` enum value -
+rejected: it needs a check-constraint migration and the monthly delta already
+classifies the revenue direction correctly.
+
+---
