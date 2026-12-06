@@ -483,10 +483,13 @@ export interface ChurnDrift {
   score_mean_test: number | null;
   score_mean_delta: number | null;
   score_mean_p_value: number | null;
+  score_mean_p_adjusted: number | null;
   churn_rate_train: number | null;
   churn_rate_test: number | null;
   churn_rate_delta: number | null;
   churn_rate_p_value: number | null;
+  churn_rate_p_adjusted: number | null;
+  p_value_adjustment: string | null;
   max_tier_share_delta: number;
   drift_detected: boolean;
   method: string | null;
@@ -528,6 +531,7 @@ export interface ChurnPromotionReview {
   note: string | null;
   reviewer_email: string | null;
   created_at: string;
+  kind: "review" | "amendment";
 }
 
 export interface ChurnEvaluationRun {
@@ -557,6 +561,8 @@ export interface ChurnEvaluationRun {
   created_by_email: string | null;
   created_at: string;
   review: ChurnPromotionReview | null;
+  review_history: ChurnPromotionReview[];
+  effective_decision: ChurnPromotionDecision | null;
 }
 
 export interface ChurnEvaluationRunDetail extends ChurnEvaluationRun {

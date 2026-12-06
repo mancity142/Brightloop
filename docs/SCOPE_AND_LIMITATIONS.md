@@ -272,6 +272,11 @@ path.
   reports churn-rate and mean-score significance tests alongside the effect
   sizes, and exposes the latest run and pending reviews as Prometheus gauges
   with alerts for a missing, stale, low-coverage, drifting or unreviewed run.
+  Phase 72 claims each UTC day in a database row so two worker replicas cannot
+  both store a run, replaces the approximations with a two-sided Fisher exact
+  test, Welch's t-test and a Holm multiple-comparison adjustment, adds the run
+  and review tables to the database-enforced audit trail, and lets an admin
+  append a correction to a review without editing the original decision.
   The model is never persisted or served, and `served` is always false. What
   does not exist: production telemetry, a scheduled retraining loop, a
   persisted model artifact, a rollback story for a served model, raw
@@ -509,3 +514,28 @@ path.
   from timestamps, the alerts are informational and depend on the scrape, a
   review cannot be amended, and the model is still not served. There is still
   no production telemetry or evidence of retention lift.
+
+### Phase 72 update (measured, 2026-12-06)
+
+- Backend: **599 tests passed**, `ruff` clean, `mypy` clean (134 source
+  files), coverage **94.24%** against the 92% gate (measured locally, full
+  suite with `--cov=app`).
+- Frontend: **42 vitest tests passed**, `tsc -b` clean.
+- Migrations `0027_churn_eval_day_locks`, `0028_audit_churn_eval` and
+  `0029_review_amendments` applied, reverted to `0026_churn_evaluation_runs`,
+  and re-applied on the `brightloop_mig_check` scratch database. Both new
+  tables and both audit triggers are present.
+- Phase 72 closes four documented gaps: the worker now claims the UTC day in
+  `churn_evaluation_day_locks` inside the run transaction, so two replicas
+  cannot both store a run; drift uses a two-sided Fisher exact test for the
+  churn-rate table (pooled z fallback above 5,000 rows), Welch's t-test for the
+  mean score, and Holm-adjusted p-values for the decision; the run and review
+  tables are in `AUDITED_TABLES`; and an admin can append a correction to a
+  review without editing the original. The UI shows raw and adjusted
+  p-values, the effective decision, the review/amendment history and
+  amend controls.
+- Honest gaps that remain: the model is still not served (`served` is always
+  false), customer-day coverage still infers pauses from timestamps, the full
+  report is still duplicated into headline columns, amendments are not
+  separately audited (the amendment row is the record), and there is still no
+  production telemetry or evidence of retention lift.

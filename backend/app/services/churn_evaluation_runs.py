@@ -1,14 +1,16 @@
-"""Persist churn evaluation runs and record a human promotion review (Phase 70).
+"""Persist churn evaluation runs and record human promotion decisions.
 
 Phase 69's evaluation was ephemeral. This service stores a run, lists past
-runs and records exactly one append-only decision per run. It deliberately does
-not touch the live score:
+runs and records one initial decision per run. Phase 72 adds append-only
+amendments so a wrong call can be corrected without editing the original. It
+deliberately does not touch the live score:
 
 - ``promote`` is allowed only for a run that is sufficient *and* whose model
   beat the rule by the Phase 69 margin. It records a recommendation.
 - ``hold`` and ``reject`` are always allowed.
 - ``served`` is copied from the report (always false today) and never flipped
-  by a review. Changing what the platform serves is a separate code change.
+  by a review or an amendment. Changing what the platform serves is a separate
+  code change.
 """
 
 from __future__ import annotations
@@ -18,19 +20,23 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.metrics import increment_counter
 from app.models.churn_evaluation import (
+    ChurnEvaluationDayLock,
     ChurnEvaluationRun,
     ChurnPromotionDecision,
     ChurnPromotionReview,
+    ChurnPromotionReviewAmendment,
 )
 from app.models.user import User
 from app.services.churn_evaluation import ChurnEvaluationService
 
 _DECISION_DOC = "Churn promotion reviews recorded, by decision."
+_AMENDMENT_DOC = "Churn promotion review amendments recorded, by decision."
 
 
 def _date(value: str) -> date:
@@ -100,6 +106,22 @@ class ChurnEvaluationRunService:
             is not None
         )
 
+    def _claim_day(self, day: date) -> bool:
+        """Atomically claim a UTC day for the scheduled run.
+
+        The day is the primary key of ``churn_evaluation_day_locks``, so two
+        worker replicas cannot both win: the second insert conflicts and gets
+        no row. The claim lives in the same transaction as the run and is
+        rolled back if the evaluation fails, letting the next cycle retry.
+        """
+        result = self._session.execute(
+            pg_insert(ChurnEvaluationDayLock)
+            .values(day=day)
+            .on_conflict_do_nothing(index_elements=[ChurnEvaluationDayLock.day])
+            .returning(ChurnEvaluationDayLock.day)
+        )
+        return result.first() is not None
+
     def maybe_persist_daily(
         self,
         *,
@@ -110,11 +132,15 @@ class ChurnEvaluationRunService:
     ) -> ChurnEvaluationRun | None:
         """Persist at most one run per business day (worker entry point).
 
-        The worker calls this every minute. The cheap day check runs first, so
-        the evaluation is only computed once per UTC day. An insufficient run
-        is still stored: the history is how an operator sees coverage improve.
+        The worker calls this every minute. The database claim runs first, so
+        two replicas cannot both compute and store a run for the same UTC day.
+        An insufficient run is still stored: the history is how an operator
+        sees coverage improve.
         """
-        if self.has_run_for(now.astimezone(UTC).date()):
+        day = now.astimezone(UTC).date()
+        if self.has_run_for(day):
+            return None
+        if not self._claim_day(day):
             return None
         report = ChurnEvaluationService(self._session, now=now).run(
             train_days=train_days,
@@ -161,6 +187,51 @@ class ChurnEvaluationRunService:
         )
         return row
 
+    def amend_review(
+        self,
+        run_id: uuid.UUID,
+        *,
+        decision: ChurnPromotionDecision,
+        note: str | None,
+        actor: User,
+    ) -> ChurnPromotionReviewAmendment:
+        """Append a correction to an existing review.
+
+        The original decision is never edited. ``promote`` is still gated on the
+        run's evidence, so an amendment cannot bypass the Phase 69 margin.
+        """
+        run = self._get(run_id, for_update=True)
+        if decision is ChurnPromotionDecision.promote and (
+            run.insufficient_data or not run.promotion_recommended
+        ):
+            raise ConflictError(
+                "This run does not meet the promotion gate; it is insufficient "
+                "or the model did not beat the rule. Record hold or reject."
+            )
+        review = self._session.scalar(
+            select(ChurnPromotionReview).where(
+                ChurnPromotionReview.run_id == run.id
+            )
+        )
+        if review is None:
+            raise ConflictError(
+                "Review the run before amending the decision."
+            )
+        row = ChurnPromotionReviewAmendment(
+            review_id=review.id,
+            decision=decision,
+            note=note,
+            reviewer_id=actor.id,
+        )
+        self._session.add(row)
+        self._session.flush()
+        increment_counter(
+            "bl_churn_promotion_amendments_total",
+            doc=_AMENDMENT_DOC,
+            decision=decision.value,
+        )
+        return row
+
     # -- Reads ------------------------------------------------------------
 
     def list_runs(self, *, limit: int = 50) -> list[ChurnEvaluationRun]:
@@ -189,31 +260,47 @@ class ChurnEvaluationRunService:
                 )
             )
         }
+        amendments = self._amendments_for(
+            [review.id for review in reviews.values()]
+        )
         reviewer_ids = {
             review.reviewer_id for review in reviews.values()
+        } | {
+            amendment.reviewer_id
+            for rows in amendments.values()
+            for amendment in rows
         }
         reviewer_emails = self._emails(reviewer_ids)
         creator_ids = {
             run.created_by_id for run in runs if run.created_by_id is not None
         }
         creator_emails = self._emails(creator_ids)
-        return [
-            self.run_as_dict(
-                run,
-                review=reviews.get(run.id),
-                reviewer_email=(
-                    reviewer_emails.get(reviews[run.id].reviewer_id)
-                    if run.id in reviews
-                    else None
-                ),
-                creator_email=(
-                    creator_emails.get(run.created_by_id)
-                    if run.created_by_id is not None
-                    else None
-                ),
+        result: list[dict[str, Any]] = []
+        for run in runs:
+            review = reviews.get(run.id)
+            result.append(
+                self.run_as_dict(
+                    run,
+                    review=review,
+                    reviewer_email=(
+                        reviewer_emails.get(review.reviewer_id)
+                        if review is not None
+                        else None
+                    ),
+                    amendments=(
+                        amendments.get(review.id, [])
+                        if review is not None
+                        else []
+                    ),
+                    amendment_reviewer_emails=reviewer_emails,
+                    creator_email=(
+                        creator_emails.get(run.created_by_id)
+                        if run.created_by_id is not None
+                        else None
+                    ),
+                )
             )
-            for run in runs
-        ]
+        return result
 
     def get_run(self, run_id: uuid.UUID) -> ChurnEvaluationRun:
         return self._get(run_id)
@@ -224,11 +311,17 @@ class ChurnEvaluationRunService:
                 ChurnPromotionReview.run_id == run.id
             )
         )
-        reviewer_email = (
-            self._emails({review.reviewer_id}).get(review.reviewer_id)
+        amendments = (
+            self._amendments_for([review.id]).get(review.id, [])
             if review is not None
-            else None
+            else []
         )
+        reviewer_ids = (
+            {review.reviewer_id} | {row.reviewer_id for row in amendments}
+            if review is not None
+            else set()
+        )
+        reviewer_emails = self._emails(reviewer_ids)
         creator_email = (
             self._emails({run.created_by_id}).get(run.created_by_id)
             if run.created_by_id is not None
@@ -237,7 +330,13 @@ class ChurnEvaluationRunService:
         return self.run_as_dict(
             run,
             review=review,
-            reviewer_email=reviewer_email,
+            reviewer_email=(
+                reviewer_emails.get(review.reviewer_id)
+                if review is not None
+                else None
+            ),
+            amendments=amendments,
+            amendment_reviewer_emails=reviewer_emails,
             creator_email=creator_email,
             include_report=True,
         )
@@ -249,8 +348,34 @@ class ChurnEvaluationRunService:
         review: ChurnPromotionReview | None,
         reviewer_email: str | None,
         creator_email: str | None,
+        amendments: list[ChurnPromotionReviewAmendment] | None = None,
+        amendment_reviewer_emails: dict[uuid.UUID, str] | None = None,
         include_report: bool = False,
     ) -> dict[str, Any]:
+        review_dict: dict[str, Any] | None = None
+        history: list[dict[str, Any]] = []
+        if review is not None:
+            review_dict = {
+                "id": str(review.id),
+                "decision": review.decision.value,
+                "note": review.note,
+                "reviewer_email": reviewer_email,
+                "created_at": review.created_at.isoformat(),
+            }
+            history.append({**review_dict, "kind": "review"})
+            for amendment in amendments or []:
+                history.append(
+                    {
+                        "id": str(amendment.id),
+                        "decision": amendment.decision.value,
+                        "note": amendment.note,
+                        "reviewer_email": (amendment_reviewer_emails or {}).get(
+                            amendment.reviewer_id
+                        ),
+                        "created_at": amendment.created_at.isoformat(),
+                        "kind": "amendment",
+                    }
+                )
         result: dict[str, Any] = {
             "id": str(run.id),
             "as_of": run.as_of.isoformat(),
@@ -277,16 +402,10 @@ class ChurnEvaluationRunService:
             "drift": run.drift,
             "created_by_email": creator_email,
             "created_at": run.created_at.isoformat(),
-            "review": (
-                None
-                if review is None
-                else {
-                    "id": str(review.id),
-                    "decision": review.decision.value,
-                    "note": review.note,
-                    "reviewer_email": reviewer_email,
-                    "created_at": review.created_at.isoformat(),
-                }
+            "review": review_dict,
+            "review_history": history,
+            "effective_decision": (
+                history[-1]["decision"] if history else None
             ),
         }
         if include_report:
@@ -294,6 +413,23 @@ class ChurnEvaluationRunService:
         return result
 
     # -- Internals --------------------------------------------------------
+
+    def _amendments_for(
+        self, review_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, list[ChurnPromotionReviewAmendment]]:
+        grouped: dict[uuid.UUID, list[ChurnPromotionReviewAmendment]] = {}
+        if not review_ids:
+            return grouped
+        for amendment in self._session.scalars(
+            select(ChurnPromotionReviewAmendment)
+            .where(ChurnPromotionReviewAmendment.review_id.in_(review_ids))
+            .order_by(
+                ChurnPromotionReviewAmendment.created_at,
+                ChurnPromotionReviewAmendment.id,
+            )
+        ):
+            grouped.setdefault(amendment.review_id, []).append(amendment)
+        return grouped
 
     def _get(
         self, run_id: uuid.UUID, *, for_update: bool = False

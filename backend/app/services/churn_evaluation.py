@@ -317,10 +317,17 @@ def _tier_shares(samples: list[ChurnSample]) -> dict[str, float]:
     }
 
 
+_FISHER_EXACT_MAX_N = 5000
+
+
 def _two_proportion_p(
     successes_a: int, total_a: int, successes_b: int, total_b: int
 ) -> float | None:
-    """Two-sided p-value for a difference in proportions (pooled z-test)."""
+    """Two-sided p-value for a difference in proportions (pooled z-test).
+
+    Kept as the large-sample fallback for :func:`_fisher_exact_p`; the exact
+    test is used whenever the table is small enough to enumerate.
+    """
     if total_a == 0 or total_b == 0:
         return None
     rate_a = successes_a / total_a
@@ -335,33 +342,156 @@ def _two_proportion_p(
     return round(math.erfc(z / math.sqrt(2)), 6)
 
 
-def _mean_z_p(values_a: list[int], values_b: list[int]) -> float | None:
-    """Two-sided p-value for a difference in means (normal approximation)."""
+def _fisher_exact_p(
+    churned_a: int, retained_a: int, churned_b: int, retained_b: int
+) -> float | None:
+    """Two-sided Fisher exact p-value for a 2x2 churn table.
+
+    The table is ``[[churned_a, retained_a], [churned_b, retained_b]]``. The
+    exact test is the right choice for the small windows this platform has;
+    above :data:`_FISHER_EXACT_MAX_N` rows the pooled normal approximation is
+    used instead, because enumerating the hypergeometric tail stops being
+    cheap. The report states which method ran.
+    """
+    row_a = churned_a + retained_a
+    row_b = churned_b + retained_b
+    churned = churned_a + churned_b
+    retained = retained_a + retained_b
+    total = row_a + row_b
+    if row_a == 0 or row_b == 0 or churned == 0 or retained == 0:
+        return None
+    if total > _FISHER_EXACT_MAX_N:
+        return _two_proportion_p(churned_a, row_a, churned_b, row_b)
+    low = max(0, churned - row_b)
+    high = min(row_a, churned)
+    denominator = math.comb(total, churned)
+    observed = math.comb(row_a, churned_a) * math.comb(
+        row_b, churned - churned_a
+    )
+    tail = sum(
+        numerator
+        for x in range(low, high + 1)
+        if (
+            numerator := math.comb(row_a, x) * math.comb(row_b, churned - x)
+        )
+        <= observed
+    )
+    return min(1.0, round(tail / denominator, 6))
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction for the incomplete beta function (Lentz's method)."""
+    max_iterations = 200
+    epsilon = 3e-14
+    tiny = 1e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < tiny:
+        d = tiny
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iterations + 1):
+        m2 = 2 * m
+        coefficient = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + coefficient * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + coefficient / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        h *= d * c
+        coefficient = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + coefficient * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + coefficient / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < epsilon:
+            break
+    return h
+
+
+def _regularized_incomplete_beta(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta ``I_x(a, b)``."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_beta = math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b)
+    if x < (a + 1.0) / (a + b + 2.0):
+        front = math.exp(a * math.log(x) + b * math.log(1.0 - x) - log_beta)
+        return front * _betacf(a, b, x) / a
+    front = math.exp(b * math.log(1.0 - x) + a * math.log(x) - log_beta)
+    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
+
+
+def _student_t_two_sided_p(t: float, df: float) -> float:
+    """Two-sided p-value for a Student t statistic."""
+    if df <= 0.0:
+        return 1.0
+    if t == 0.0:
+        return 1.0
+    x = df / (df + t * t)
+    return _regularized_incomplete_beta(df / 2.0, 0.5, x)
+
+
+def _welch_t_p(values_a: list[int], values_b: list[int]) -> float | None:
+    """Two-sided p-value for a difference in means (Welch's t-test)."""
     if len(values_a) < 2 or len(values_b) < 2:
         return None
-    mean_a = sum(values_a) / len(values_a)
-    mean_b = sum(values_b) / len(values_b)
+    n_a = len(values_a)
+    n_b = len(values_b)
+    mean_a = sum(values_a) / n_a
+    mean_b = sum(values_b) / n_b
     variance_a = statistics.variance(values_a)
     variance_b = statistics.variance(values_b)
-    standard_error = math.sqrt(
-        variance_a / len(values_a) + variance_b / len(values_b)
-    )
+    standard_error = math.sqrt(variance_a / n_a + variance_b / n_b)
     if standard_error == 0:
         return 1.0 if mean_a == mean_b else 0.0
-    z = abs(mean_b - mean_a) / standard_error
-    return round(math.erfc(z / math.sqrt(2)), 6)
+    t = abs(mean_b - mean_a) / standard_error
+    denominator = (variance_a / n_a) ** 2 / (n_a - 1) + (
+        variance_b / n_b
+    ) ** 2 / (n_b - 1)
+    if denominator == 0:
+        return 0.0
+    degrees_of_freedom = (variance_a / n_a + variance_b / n_b) ** 2 / denominator
+    return round(min(1.0, _student_t_two_sided_p(t, degrees_of_freedom)), 6)
+
+
+def _holm(p_values: list[float | None]) -> list[float | None]:
+    """Holm-Bonferroni adjusted p-values, preserving input order."""
+    indexed = [(index, value) for index, value in enumerate(p_values) if value is not None]
+    adjusted: list[float | None] = [None] * len(p_values)
+    running = 0.0
+    total = len(indexed)
+    for rank, (index, value) in enumerate(
+        sorted(indexed, key=lambda item: item[1])
+    ):
+        running = max(running, min(1.0, (total - rank) * value))
+        adjusted[index] = round(running, 6)
+    return adjusted
 
 
 def _drift(split: _Split) -> dict[str, Any]:
     """Compare the train and test populations and flag a distribution shift.
 
-    Two significance tests are reported alongside the effect sizes: a pooled
-    two-proportion z-test for the churn rate and a two-sample z-test (normal
-    approximation) for the mean score. Drift is flagged when a test is
-    significant (p < 0.05) *and* the effect is not trivial, or when a delta is
-    large enough to be operationally alarming on its own. Tier-share movement
-    is descriptive; with four tiers a chi-square test adds little over the
-    maximum share delta on samples this small.
+    Two significance tests are reported alongside the effect sizes: a
+    two-sided Fisher exact test for the churn-rate table (exact for the small
+    windows this platform has) and Welch's t-test for the mean score. Both
+    p-values are Holm-Bonferroni adjusted for the two comparisons, and drift is
+    flagged only when an adjusted test is significant (p < 0.05) *and* the
+    effect is not trivial, or when a delta is large enough to be operationally
+    alarming on its own. Tier-share movement is descriptive; with four tiers a
+    chi-square test adds little over the maximum share delta on samples this
+    small.
     """
     train_scores = [sample.score for sample in split.train]
     test_scores = [sample.score for sample in split.test]
@@ -393,14 +523,18 @@ def _drift(split: _Split) -> dict[str, Any]:
         ),
         4,
     )
-    churn_p = _two_proportion_p(
-        train_churned, len(split.train), test_churned, len(split.test)
+    churn_p = _fisher_exact_p(
+        train_churned,
+        len(split.train) - train_churned,
+        test_churned,
+        len(split.test) - test_churned,
     )
-    score_p = _mean_z_p(train_scores, test_scores)
+    score_p = _welch_t_p(train_scores, test_scores)
+    churn_p_adjusted, score_p_adjusted = _holm([churn_p, score_p])
     both_present = bool(split.train and split.test)
-    significant = (churn_p is not None and churn_p < 0.05) or (
-        score_p is not None and score_p < 0.05
-    )
+    significant = (
+        churn_p_adjusted is not None and churn_p_adjusted < 0.05
+    ) or (score_p_adjusted is not None and score_p_adjusted < 0.05)
     meaningful = (
         (churn_delta is not None and abs(churn_delta) >= 0.05)
         or (score_delta is not None and abs(score_delta) >= 5)
@@ -423,15 +557,19 @@ def _drift(split: _Split) -> dict[str, Any]:
         "score_mean_test": test_mean,
         "score_mean_delta": score_delta,
         "score_mean_p_value": score_p,
+        "score_mean_p_adjusted": score_p_adjusted,
         "churn_rate_train": train_rate,
         "churn_rate_test": test_rate,
         "churn_rate_delta": churn_delta,
         "churn_rate_p_value": churn_p,
+        "churn_rate_p_adjusted": churn_p_adjusted,
+        "p_value_adjustment": "holm",
         "max_tier_share_delta": max_tier_delta,
         "drift_detected": detected,
         "method": (
-            "Two-proportion z-test on churn rate and two-sample z-test on mean "
-            "score (normal approximation); tier-share delta is descriptive."
+            "Two-sided Fisher exact test on the churn-rate table and Welch's "
+            "t-test on the mean score; p-values are Holm-Bonferroni adjusted "
+            "for the two comparisons. Tier-share delta is descriptive."
         ),
         "warning": warning,
     }

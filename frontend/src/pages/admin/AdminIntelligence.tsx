@@ -187,6 +187,25 @@ export function AdminIntelligence({
     }
   }
 
+  async function amendRun(runId: string, decision: ChurnPromotionDecision) {
+    if (runBusy !== null) return;
+    setRunBusy(runId);
+    setRunError(null);
+    try {
+      const updated = await intelligenceApi.amendChurnEvaluationRunReview(
+        runId,
+        decision,
+        reviewNote.trim() === "" ? null : reviewNote.trim(),
+      );
+      setRuns((rows) => rows.map((row) => (row.id === runId ? updated : row)));
+      setReviewNote("");
+    } catch (error) {
+      setRunError(describeError(error));
+    } finally {
+      setRunBusy(null);
+    }
+  }
+
   if (loadError !== null) return <ErrorNote message={loadError} />;
   if (
     anomalies === null ||
@@ -439,10 +458,14 @@ export function AdminIntelligence({
           />
         </div>
         <p className="muted">
-          Drift tests: churn-rate p={pValue(evaluation.drift.churn_rate_p_value)}
-          {" · "}score-mean p={pValue(evaluation.drift.score_mean_p_value)}
-          {" · "}
-          {evaluation.drift.method ?? "Method not recorded in this run."}
+          Drift tests: churn-rate p={pValue(evaluation.drift.churn_rate_p_value)}{" "}
+          (adjusted {pValue(evaluation.drift.churn_rate_p_adjusted)}) · score-mean
+          p={pValue(evaluation.drift.score_mean_p_value)} (adjusted{" "}
+          {pValue(evaluation.drift.score_mean_p_adjusted)}) ·{" "}
+          {evaluation.drift.p_value_adjustment === "holm"
+            ? "Holm-adjusted"
+            : "no adjustment"}{" "}
+          · {evaluation.drift.method ?? "Method not recorded in this run."}
         </p>
         {evaluation.coverage.warning && (
           <p className="muted">
@@ -490,6 +513,14 @@ export function AdminIntelligence({
               {runs.map((run) => {
                 const gateOpen =
                   !run.insufficient_data && run.promotion_recommended;
+                const history =
+                  (run.review_history ?? []).length > 0
+                    ? run.review_history
+                    : run.review !== null
+                      ? [{ ...run.review, kind: "review" as const }]
+                      : [];
+                const effective =
+                  history.length > 0 ? history[history.length - 1] : null;
                 return (
                   <li key={run.id}>
                     <div>
@@ -512,15 +543,66 @@ export function AdminIntelligence({
                       {run.coverage.warning ? " (warning)" : ""}
                       {run.drift.drift_detected ? " · drift detected" : ""}
                     </div>
-                    {run.review !== null ? (
+                    {effective !== null ? (
                       <div>
-                        <StatusBadge value={run.review.decision} />{" "}
+                        <StatusBadge value={effective.decision} />{" "}
                         <span className="muted">
-                          by {run.review.reviewer_email ?? "unknown"}
-                          {run.review.note !== null
-                            ? ` · ${run.review.note}`
+                          effective decision by{" "}
+                          {effective.reviewer_email ?? "unknown"}
+                          {effective.note !== null
+                            ? ` · ${effective.note}`
+                            : ""}
+                          {history.length > 1
+                            ? ` · ${history.length - 1} amendment(s)`
                             : ""}
                         </span>
+                        {history.length > 1 && (
+                          <ul className="muted">
+                            {history.map((entry) => (
+                              <li key={entry.id}>
+                                {entry.kind === "amendment"
+                                  ? "Amended"
+                                  : "Reviewed"}{" "}
+                                to {titleCase(entry.decision)} by{" "}
+                                {entry.reviewer_email ?? "unknown"} on{" "}
+                                {formatDate(entry.created_at)}
+                                {entry.note !== null
+                                  ? ` · ${entry.note}`
+                                  : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {canReview && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => amendRun(run.id, "promote")}
+                              disabled={runBusy !== null || !gateOpen}
+                              title={
+                                gateOpen
+                                  ? undefined
+                                  : "Only a sufficient run that beat the rule can be promoted."
+                              }
+                            >
+                              Amend to promote
+                            </button>{" "}
+                            <button
+                              type="button"
+                              onClick={() => amendRun(run.id, "hold")}
+                              disabled={runBusy !== null}
+                            >
+                              Amend to hold
+                            </button>{" "}
+                            <button
+                              type="button"
+                              onClick={() => amendRun(run.id, "reject")}
+                              disabled={runBusy !== null}
+                            >
+                              Amend to reject
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : canReview ? (
                       <div>

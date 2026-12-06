@@ -95,10 +95,13 @@ class ChurnDriftOut(BaseModel):
     score_mean_delta: float | None
     # Added in Phase 71; null on runs that used the Phase 70 threshold only.
     score_mean_p_value: float | None = None
+    score_mean_p_adjusted: float | None = None
     churn_rate_train: float | None
     churn_rate_test: float | None
     churn_rate_delta: float | None
     churn_rate_p_value: float | None = None
+    churn_rate_p_adjusted: float | None = None
+    p_value_adjustment: str | None = None
     max_tier_share_delta: float
     drift_detected: bool
     method: str | None = None
@@ -138,6 +141,7 @@ class ChurnPromotionReviewOut(BaseModel):
     note: str | None
     reviewer_email: str | None
     created_at: datetime
+    kind: str = "review"
 
 
 class ChurnEvaluationRunOut(BaseModel):
@@ -167,6 +171,8 @@ class ChurnEvaluationRunOut(BaseModel):
     created_by_email: str | None
     created_at: datetime
     review: ChurnPromotionReviewOut | None
+    review_history: list[ChurnPromotionReviewOut] = Field(default_factory=list)
+    effective_decision: str | None = None
 
 
 class ChurnEvaluationRunDetailOut(ChurnEvaluationRunOut):

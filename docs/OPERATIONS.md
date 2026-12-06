@@ -139,6 +139,22 @@ warns when no run has ever been stored (72 h), the latest run is older than
 has waited 24 h for a review. These are informational/warning rules: they
 never page and they never change a live score.
 
+Phase 72 makes the scheduled gate safe to run on more than one worker: the
+worker claims the UTC day in `churn_evaluation_day_locks` (primary key `day`)
+inside the same transaction as the run, so a second replica gets no claim and
+stores nothing; a failed evaluation rolls the claim back and the next cycle
+retries. Drift now reports a two-sided Fisher exact p-value for the churn-rate
+table (pooled z fallback above 5,000 rows), a Welch t-test p-value for the mean
+score, and Holm-adjusted values for both (`*_p_adjusted`,
+`p_value_adjustment: "holm"`); the drift flag uses the adjusted values. The
+`churn_evaluation_runs` and `churn_promotion_reviews` tables are now in
+`AUDITED_TABLES` (migration `0028_audit_churn_eval`), so every run and review
+insert appears in `audit_logs`. An admin can append a correction with
+`POST /api/v1/admin/churn-risk/evaluation/runs/{run_id}/review/amendments`;
+the original review is untouched, `effective_decision` is the latest entry in
+`review_history`, `promote` is still gated, and
+`bl_churn_promotion_amendments_total` counts amendments by decision.
+
 View them at http://localhost:9090/alerts or the Grafana "Active alerts"
 panel. **Thresholds marked "demo default" are starting points, not tuned
 values.**
