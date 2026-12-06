@@ -154,13 +154,39 @@ def review_churn_evaluation_run(
     session: Annotated[Session, Depends(get_db)],
     actor: Annotated[User, Depends(_ADMIN)],
 ) -> dict[str, object]:
-    """Record one terminal decision on a run.
+    """Record one initial decision on a run.
 
     ``promote`` is gated on a sufficient run whose model beat the rule;
-    ``hold`` and ``reject`` are always allowed. A run can be reviewed once.
+    ``hold`` and ``reject`` are always allowed. A run gets one initial review;
+    later corrections go through the amendments endpoint.
     """
     service = ChurnEvaluationRunService(session)
     service.review(
+        run_id,
+        decision=ChurnPromotionDecision(payload.decision),
+        note=payload.note,
+        actor=actor,
+    )
+    return service.describe_run(service.get_run(run_id))
+
+
+@router.post(
+    "/churn-risk/evaluation/runs/{run_id}/review/amendments",
+    response_model=ChurnEvaluationRunDetailOut,
+)
+def amend_churn_evaluation_review(
+    run_id: uuid.UUID,
+    payload: ChurnPromotionReviewIn,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_ADMIN)],
+) -> dict[str, object]:
+    """Append a correction to an existing review without editing history.
+
+    The original decision stays in the record; the latest amendment is the
+    effective decision. ``promote`` is still gated on the run's evidence.
+    """
+    service = ChurnEvaluationRunService(session)
+    service.amend_review(
         run_id,
         decision=ChurnPromotionDecision(payload.decision),
         note=payload.note,

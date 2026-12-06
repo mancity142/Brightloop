@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +12,12 @@ from sqlalchemy import func, select
 from app import worker
 from app.core.clock import FrozenClock, SystemClock
 from app.core.db import get_session_factory
-from app.models.churn_evaluation import ChurnEvaluationRun
+from app.models.audit import AuditLog
+from app.models.churn_evaluation import (
+    ChurnEvaluationDayLock,
+    ChurnEvaluationRun,
+    ChurnPromotionReviewAmendment,
+)
 from app.services.churn_evaluation_runs import ChurnEvaluationRunService
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
     ADMIN,
@@ -164,6 +169,13 @@ def test_review_and_run_reads_are_role_gated(
         ).status_code
         == 403
     )
+    assert (
+        client.post(
+            f"{RUNS}/{body['id']}/review/amendments",
+            json={"decision": "hold"},
+        ).status_code
+        == 403
+    )
 
     _login(client, STAFF)
     assert client.get(RUNS).status_code == 200
@@ -172,6 +184,13 @@ def test_review_and_run_reads_are_role_gated(
     assert (
         client.post(
             f"{RUNS}/{staff_run['id']}/review", json={"decision": "hold"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"{RUNS}/{staff_run['id']}/review/amendments",
+            json={"decision": "hold"},
         ).status_code
         == 403
     )
@@ -323,3 +342,145 @@ def test_worker_cycle_persists_the_daily_evaluation_once(
         session.close()
 
     assert count == 1
+
+
+def test_review_amendment_appends_history_and_keeps_the_original(
+    client: TestClient, frozen: None
+) -> None:
+    _login(client, ADMIN)
+    body = _persist(client)
+    reviewed = client.post(
+        f"{RUNS}/{body['id']}/review",
+        json={"decision": "hold", "note": "Original call."},
+    )
+    assert reviewed.status_code == 200, reviewed.text
+
+    amended = client.post(
+        f"{RUNS}/{body['id']}/review/amendments",
+        json={"decision": "reject", "note": "Reconsidered."},
+    )
+
+    assert amended.status_code == 200, amended.text
+    data = amended.json()
+    # The original review is untouched; the amendment is appended.
+    assert data["review"]["decision"] == "hold"
+    assert data["review"]["note"] == "Original call."
+    assert data["effective_decision"] == "reject"
+    assert [entry["kind"] for entry in data["review_history"]] == [
+        "review",
+        "amendment",
+    ]
+    assert data["review_history"][0]["decision"] == "hold"
+    assert data["review_history"][1]["decision"] == "reject"
+    assert data["review_history"][1]["note"] == "Reconsidered."
+    assert data["review_history"][1]["reviewer_email"] == ADMIN
+    assert data["served"] is False
+
+    listed = client.get(RUNS).json()[0]
+    assert listed["effective_decision"] == "reject"
+    assert len(listed["review_history"]) == 2
+
+    session = _session()
+    try:
+        amendments = session.scalars(
+            select(ChurnPromotionReviewAmendment)
+        ).all()
+    finally:
+        session.close()
+    assert len(amendments) == 1
+    assert amendments[0].decision.value == "reject"
+
+
+def test_amendment_cannot_bypass_the_promotion_gate(
+    client: TestClient, frozen: None
+) -> None:
+    _login(client, ADMIN)
+    body = _persist(client)
+    assert body["insufficient_data"] is True
+    client.post(f"{RUNS}/{body['id']}/review", json={"decision": "hold"})
+
+    response = client.post(
+        f"{RUNS}/{body['id']}/review/amendments",
+        json={"decision": "promote"},
+    )
+
+    assert response.status_code == 409, response.text
+
+
+def test_amendment_requires_an_existing_review(
+    client: TestClient, frozen: None
+) -> None:
+    _login(client, ADMIN)
+    body = _persist(client)
+
+    response = client.post(
+        f"{RUNS}/{body['id']}/review/amendments",
+        json={"decision": "hold"},
+    )
+
+    assert response.status_code == 409, response.text
+
+
+def test_day_lock_blocks_a_second_worker_on_the_same_day(
+    client: TestClient,
+) -> None:
+    session = _session()
+    try:
+        _seed_separable_dataset(client, session)
+        service = ChurnEvaluationRunService(session)
+        # Simulate another replica having already claimed today.
+        session.add(ChurnEvaluationDayLock(day=NOW.astimezone(UTC).date()))
+        session.commit()
+
+        assert service.maybe_persist_daily(now=NOW) is None
+        assert (
+            session.scalar(
+                select(func.count()).select_from(ChurnEvaluationRun)
+            )
+            == 0
+        )
+    finally:
+        session.close()
+
+
+def test_run_and_review_inserts_are_audited(
+    client: TestClient, frozen: None
+) -> None:
+    _login(client, ADMIN)
+    body = _persist(client)
+    reviewed = client.post(
+        f"{RUNS}/{body['id']}/review", json={"decision": "hold"}
+    )
+    assert reviewed.status_code == 200, reviewed.text
+
+    session = _session()
+    try:
+        rows = session.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.entity_type.in_(
+                    ["churn_evaluation_runs", "churn_promotion_reviews"]
+                )
+            )
+            .order_by(AuditLog.id)
+        ).all()
+    finally:
+        session.close()
+
+    assert {row.entity_type for row in rows} == {
+        "churn_evaluation_runs",
+        "churn_promotion_reviews",
+    }
+    assert any(
+        row.entity_type == "churn_evaluation_runs"
+        and row.entity_id == body["id"]
+        and row.action == "insert"
+        for row in rows
+    )
+    review_rows = [
+        row for row in rows if row.entity_type == "churn_promotion_reviews"
+    ]
+    assert review_rows
+    assert all(row.action == "insert" for row in review_rows)
+    assert review_rows[0].after_state is not None
+    assert review_rows[0].after_state["decision"] == "hold"

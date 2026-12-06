@@ -38,6 +38,9 @@ AUDITED_TABLES: tuple[str, ...] = (
     "dunning_attempts",
     "bank_statements",
     "bank_statement_rows",
+    # Phase 72: the churn gate's measurements and decisions are auditable too.
+    "churn_evaluation_runs",
+    "churn_promotion_reviews",
 )
 
 AUDIT_ROW_CHANGE_FUNCTION = """

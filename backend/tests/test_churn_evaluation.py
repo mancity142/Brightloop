@@ -20,7 +20,10 @@ from app.services.churn_evaluation import (
     ChurnSample,
     _coverage,
     _drift,
+    _fisher_exact_p,
+    _holm,
     _Split,
+    _welch_t_p,
 )
 from app.services.churn_service import tier_for
 from tests.test_billing_engine import (  # noqa: F401  (fixture registration)
@@ -437,13 +440,48 @@ def test_drift_tests_detect_a_clear_shift_and_ignore_identical_windows() -> None
     assert shifted_report["score_mean_delta"] == 70.0
     assert shifted_report["score_mean_p_value"] is not None
     assert shifted_report["score_mean_p_value"] < 0.05
+    assert shifted_report["score_mean_p_adjusted"] is not None
+    assert shifted_report["score_mean_p_adjusted"] < 0.05
     # The churn rate is identical in both windows, so that test should not fire.
     assert shifted_report["churn_rate_delta"] == 0.0
     assert shifted_report["churn_rate_p_value"] == 1.0
-    assert "z-test" in shifted_report["method"]
+    assert shifted_report["churn_rate_p_adjusted"] == 1.0
+    assert shifted_report["p_value_adjustment"] == "holm"
+    assert "Fisher" in shifted_report["method"]
 
     stable_report = _drift(split_for(identical))
     assert stable_report["drift_detected"] is False
     assert stable_report["score_mean_p_value"] == 1.0
     assert stable_report["churn_rate_p_value"] == 1.0
     assert stable_report["warning"] is None
+
+
+def test_fisher_exact_matches_the_known_two_by_two_tables() -> None:
+    # Identical rates cannot reject the null.
+    assert _fisher_exact_p(10, 10, 10, 10) == 1.0
+    # A table with no churners has no testable difference.
+    assert _fisher_exact_p(0, 20, 0, 20) is None
+    # Strongly separated tables reject; the exact p-value is far below 0.05.
+    separated = _fisher_exact_p(10, 0, 0, 10)
+    assert separated is not None
+    assert separated < 0.001
+    # The p-value is symmetric in the two rows.
+    assert separated == _fisher_exact_p(0, 10, 10, 0)
+
+
+def test_welch_and_holm_report_adjusted_p_values() -> None:
+    # Identical samples: no evidence of a difference.
+    assert _welch_t_p([10, 20, 10, 20], [10, 20, 10, 20]) == 1.0
+    # A clear shift produces a tiny p-value.
+    shifted = _welch_t_p([10, 20, 10, 20], [80, 90, 80, 90])
+    assert shifted is not None
+    assert shifted < 0.001
+    # Too few observations cannot be tested.
+    assert _welch_t_p([10], [20]) is None
+
+    adjusted = _holm([0.01, 0.04, None])
+    assert adjusted[0] == pytest.approx(0.02)
+    assert adjusted[1] == pytest.approx(0.04)
+    assert adjusted[2] is None
+    # Holm never reports a value below the raw p-value or above 1.
+    assert _holm([0.9, 0.8]) == [pytest.approx(1.0), pytest.approx(1.0)]
