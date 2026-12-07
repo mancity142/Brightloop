@@ -4055,9 +4055,10 @@ DECISIONS-082.
   nothing to invoice, so the cursor advances without a `usage_charges` row;
   usage events backdated after the close are not picked up.
 - **No rollup table.** Aggregates are still computed at read time.
-- **Product and platform gaps remain.** Entitlement enforcement, audit
-  retention/archival and a served churn model are still absent; the admin
-  audit page already exists. The Phase 72 honest gaps are unchanged.
+- **Product and platform gaps remain.** Entitlement enforcement is limited to
+  the webhook surface since Phase 75; audit retention/archival and a served
+  churn model are still absent; the admin audit page already exists. The Phase
+  72 honest gaps are unchanged.
 
 ## Phase 74 - Freeze issued invoices and their lines in the database (2026-12-06)
 
@@ -4120,6 +4121,61 @@ narrow, auditable exception. Rationale in DECISIONS-083.
 - **Historical rows are not re-checked.** The trigger protects future writes;
   it does not prove that every invoice already stored is internally
   consistent - the ledger invariant checker remains the tool for that.
-- **Product and platform gaps remain.** Entitlement enforcement, audit
-  retention/archival, observability/tracing and a served churn model are still
-  absent; the Phase 72/73 honest gaps are unchanged.
+- **Product and platform gaps remain.** Entitlement enforcement is limited to
+  the webhook surface (Phase 75); audit retention/archival,
+  observability/tracing and a served churn model are still absent; the Phase
+  72/73 honest gaps are unchanged.
+
+## Phase 75 - Enforce a plan feature on a shipped surface (2026-12-07)
+
+**Status**: Done as **entitlement enforcement, one surface**. Entitlements
+resolved from live subscriptions but no shipped product surface enforced them.
+Phase 75 makes webhook endpoint creation respect a declared `webhooks` limit,
+with an explicit legacy policy instead of a silent cutoff. Rationale in
+DECISIONS-084.
+
+**Done**
+
+- **One enforcement primitive.**
+  `EntitlementService.enforce_limit(customer_id, feature_key, current=...)`
+  resolves only granting subscriptions (`trialing`, `active`, `past_due`),
+  treats any `None` (unlimited) source as uncapped, otherwise applies the
+  largest limit and raises `ConflictError` with
+  `{feature_key, limit, current}`.
+- **Webhook creation is enforced.** `WebhookService.create_endpoint` counts
+  every endpoint the customer owns (active and inactive) and applies the
+  `webhooks` limit before creating another. Counting inactive rows prevents a
+  pause/reactivate trick from exceeding the cap.
+- **Staff actions are enforced against the customer.** A staff member creating
+  for a customer is checked against that customer's plan, not the staff
+  account.
+- **Downgrades are non-destructive.** Existing endpoints are never deleted;
+  only new creation is refused. Customers keep the integrations they already
+  configured.
+- **Absence is documented as uncapped.** A plan that never declares
+  `webhooks` keeps the surface open for customers who predate the feature
+  table. This differs from resolution ("absence means not granted") and is
+  stated in the service docstring, SCOPE and OPERATIONS rather than hidden.
+
+**Verification (measured)**
+
+- **615 backend tests pass**, coverage **94.79%**
+  against the 92% gate; `ruff` clean; `mypy` clean (**135**
+  source files).
+- New tests cover: limit 1 permits the first endpoint and refuses the second;
+  limit 0 refuses the first; `null` is unlimited; an absent key is uncapped;
+  inactive endpoints still count; a downgrade keeps existing rows but blocks
+  creation; staff creating for a customer is enforced.
+- Existing webhook and entitlement suites pass with enforcement installed.
+
+**Known issues**
+
+- **Only one surface is enforced.** Usage quotas, seats, API access and other
+  features remain descriptive; each needs its own surface and error semantics.
+- **Limits are count-based.** `webhooks` counts endpoints, not deliveries or
+  events, and no usage-period reset applies.
+- **A stricter absence policy needs a backfill.** Treating an absent feature as
+  "not granted" would cut off every existing plan that has no `webhooks` row;
+  that requires a deliberate data migration, not a code default.
+- **Other gaps remain.** Audit retention/archival, observability/tracing and a
+  served churn model are still absent.

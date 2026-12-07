@@ -246,8 +246,13 @@ path.
   Phase 56 prevents ledger double-crediting, but reversing the excess is
   still a manual gateway/operator action; there is no automated
   gateway-side refund API call.
-- **Entitlements are descriptive.** Plan features resolve from live
-  subscription state, but no shipped product surface enforces them.
+- **Entitlement enforcement is opt-in by plan (Phase 75).** Plan features
+  resolve from live subscription state, and webhook-endpoint creation now
+  enforces a declared `webhooks` limit, including zero and unlimited. A plan
+  that never declares the key leaves that surface uncapped for customers who
+  predate the feature table; a downgrade never deletes existing endpoints and
+  only refuses new creation. Inactive endpoints still count. Other product
+  surfaces remain descriptive, not enforced.
 - **Usage is metered (Phase 63) and priced linearly in arrears (Phases 68 and
   73).** `usage_events` records per-subscription measurements (metric key,
   positive whole quantity, occurrence time) with replay-safe idempotency, and
@@ -593,5 +598,25 @@ path.
   dunning clock legitimately adjust it, so it is not part of the frozen
   financial identity; the trigger is bypassable by a database owner who
   disables it (the test suite does this deliberately to simulate legacy
-  corruption); and the model/churn/entitlement/observability gaps are
+  corruption); entitlement enforcement is limited to the webhook surface since
+  Phase 75; and the model/churn/observability gaps are unchanged.
+
+### Phase 75 update (measured, 2026-12-07)
+
+- Backend: **615 backend tests passed**, `ruff` clean, `mypy`
+  clean (**135** source files), coverage **94.79%**
+  against the 92% gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- No migration: the feature tables already existed; this phase adds
+  enforcement, not schema.
+- Phase 75 closes the "entitlements are descriptive" gap on one surface:
+  `POST /api/v1/webhook-endpoints` now enforces a declared `webhooks` limit
+  (including zero and unlimited), counts inactive endpoints, checks the
+  customer's plan even when staff act for them, and never deletes existing
+  endpoints on a downgrade.
+- Honest gaps that remain: only the webhook surface is enforced; an absent
+  feature key means uncapped at enforcement (legacy policy), which differs from
+  the resolver's "absence means not granted"; limits are count-based and do not
+  reset per period; and the model/churn/audit-retention/observability gaps are
   unchanged.

@@ -70,7 +70,10 @@ Rules the layers enforce:
   carry plan/price snapshots, currency, quantity, optional discount/tax,
   and `cancel_at_period_end` for a scheduled, no-renewal cancellation
   (DECISIONS-061). Plan features are templates; a customer's entitlements
-  are resolved from live subscription rows, not copied.
+  are resolved from live subscription rows, not copied. Phase 75 enforces a
+  declared `webhooks` limit when an endpoint is created; a plan that never
+  declares the feature keeps that surface uncapped for legacy customers
+  (DECISIONS-084).
 - **Billing engine** (`services/billing_engine.py`): one worker cycle
   activates trials, ends scheduled cancellations without an invoice,
   issues renewal/first invoices (sequential `INV-######` numbers via the

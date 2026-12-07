@@ -3634,3 +3634,78 @@ row or environment flag - rejected: it would outlive the transaction and be
 harder to audit than a transaction-local setting.
 
 ---
+
+## DECISIONS-084 - Enforce a declared plan feature on a shipped surface, with an explicit legacy-absence policy (Phase 75)
+
+**Date**: 2026-12-07
+
+**Context**: Phase 51 added plan features and a resolver, but the docs said
+openly that no product surface enforced them. The resolver treats an absent
+row as "not granted", which is correct for describing what a plan includes but
+would cut off every existing customer whose plan predates the feature table if
+used directly as an enforcement default. Phase 75 needed one real enforcement
+point without breaking those customers or silently deleting their integrations.
+
+**Decision**:
+
+1. **One enforcement primitive.**
+   `EntitlementService.enforce_limit` resolves the feature over granting
+   subscriptions, returns `None` (uncapped) when no granting subscription
+   declares it, returns `None` when any declared source is unlimited, and
+   otherwise applies the largest limit. It raises `ConflictError` with
+   `{feature_key, limit, current}` when `current + requested` exceeds it.
+2. **Webhook endpoint creation is the first enforced surface.**
+   `WebhookService.create_endpoint` counts every endpoint the customer owns,
+   including inactive ones, and enforces the `webhooks` feature before creating
+   another. Inactive rows must count or a customer could pause one endpoint and
+   create another to bypass the cap.
+3. **Staff actions use the customer's plan.** The target customer is resolved
+   by the existing `_target_customer` path, so a staff member creating on a
+   customer's behalf is checked against that customer, not the staff account.
+4. **Downgrades are non-destructive.** A plan change that removes or lowers the
+   feature does not delete existing endpoints. Only new creation is refused;
+   the customer keeps working integrations and can delete them if they choose.
+5. **Absence means uncapped at enforcement, and is stated openly.** This
+   deliberately differs from the resolver's "absence means not granted". A
+   stricter absence policy requires a deliberate backfill of every existing
+   plan; making it a code default would be a silent breaking change. SCOPE,
+   OPERATIONS and the service docstring say which surfaces are enforced and
+   which are not.
+
+**Why**: An entitlement system with no enforcement is documentation, not a
+product control. At the same time, turning a descriptive resolver into a hard
+gate without a migration would break customers retroactively. Picking one
+surface with a narrow, count-based resource, an explicit legacy policy and a
+non-destructive downgrade proves the mechanism end-to-end without pretending
+the whole platform is enforced. The primitive is reusable when other surfaces
+(seats, API access, usage quotas) gain their own semantics.
+
+**Rules**:
+- Enforce only where a request creates or consumes a countable resource; never
+  gate reads of resources the customer already owns.
+- Always count the resources that still exist, including disabled ones, unless
+  the feature explicitly describes active-only limits.
+- Never delete customer data on downgrade; refuse new creation instead.
+- Keep the absence policy explicit per surface and update SCOPE when a new
+  surface starts enforcing.
+- Do not reuse the resolver's "absence = not granted" as an enforcement
+  default without a data migration.
+
+**Verification (measured)**: **615 backend tests pass** with
+**94.79%** coverage against the 92% gate; `ruff` and `mypy`
+clean (**135** source files). New tests cover limit 1 (first
+allowed, second refused), limit 0, unlimited (`null`), absent feature
+(uncapped), inactive endpoints counting, a non-destructive downgrade, and staff
+acting for a customer. Existing webhook and entitlement suites pass.
+
+**Alternatives**: (a) enforce every resolved entitlement immediately -
+rejected: it would cut off existing customers and break legacy plans without a
+backfill; (b) delete endpoints beyond the new limit on downgrade - rejected: it
+destroys customer configuration and is surprising; (c) enforce only at the API
+layer - rejected: the service is the shared path for staff and future callers;
+(d) add a separate quota table - rejected: the resolved feature is already the
+authority and a second copy would drift; (e) use 403 for quota exhaustion -
+rejected: the conflict is a state/limit conflict, and 409 matches the existing
+URL/duplicate semantics.
+
+---

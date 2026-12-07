@@ -527,6 +527,19 @@ Operational consequences:
 - The test suite disables the trigger for two legacy-corruption simulations;
   production code never does.
 
+### Entitlement limits on webhook endpoints (Phase 75)
+
+A plan may declare `webhooks` with an integer limit or `null` (unlimited).
+When declared, `POST /api/v1/webhook-endpoints` refuses a new endpoint beyond
+the limit with `409 conflict` and details
+`{feature_key, limit, current}`. A plan that never declares the key leaves the
+surface uncapped: this is the documented legacy policy for customers whose
+plans predate the feature table. Existing endpoints are not deleted when a plan
+is downgraded; they keep working and only new creation is refused. Inactive
+endpoints still count towards the limit, so pausing one cannot be used to
+create another. Other product surfaces still do not enforce features
+(SCOPE_AND_LIMITATIONS states this openly).
+
 ## Data protection tooling (Stage D Phase 28)
 
 Data-subject rights (GDPR/DPDP) ship as API endpoints; there is no admin
