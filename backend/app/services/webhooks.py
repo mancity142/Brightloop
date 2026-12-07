@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 
 import httpx
 import structlog
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
@@ -57,6 +57,7 @@ from app.models.webhooks import (
     WebhookEndpoint,
     WebhookEvent,
 )
+from app.services.entitlement_service import EntitlementService
 
 logger = structlog.get_logger(__name__)
 
@@ -271,6 +272,18 @@ class WebhookService:
                 "This customer already has a webhook endpoint with that URL.",
                 details={"endpoint_id": str(existing.id)},
             )
+        # Phase 75: enforce the plan's declared "webhooks" limit. A plan that
+        # never declares the feature leaves the surface uncapped for customers
+        # who predate the feature table; the policy is stated in
+        # EntitlementService.enforce_limit.
+        endpoint_count = self._session.scalar(
+            select(func.count())
+            .select_from(WebhookEndpoint)
+            .where(WebhookEndpoint.customer_id == target)
+        ) or 0
+        EntitlementService(self._session).enforce_limit(
+            target, "webhooks", current=endpoint_count
+        )
         plaintext = secrets.token_urlsafe(32)
         endpoint = WebhookEndpoint(
             customer_id=target,
