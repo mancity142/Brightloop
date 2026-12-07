@@ -246,3 +246,7 @@ Notes that matter for reading the diagram:
   row lock (`SELECT ... FOR UPDATE`).
 - Line items and prices snapshot amounts at issue/creation time; later
   catalog edits never reprice historical documents.
+- Phase 74 adds database triggers: issued `invoices` reject `DELETE` and any
+  non-lifecycle `UPDATE`, `billing_snapshot` is write-once (only GDPR erasure
+  may rewrite it), and `invoice_line_items` reject `UPDATE`/`DELETE`
+  (DECISIONS-083).

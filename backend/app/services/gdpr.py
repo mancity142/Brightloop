@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from app.core.errors import ConflictError, PermissionDeniedError, ValidationError
 from app.core.session_revocation import RevocationStore
@@ -291,6 +291,12 @@ def erase_customer(
     # Issued invoice PDFs are immutable financial documents, but the customer
     # block inside the snapshot is personal data. Replace it in place so a
     # retained invoice no longer carries the erased identity (Phase 56).
+    # Phase 74 makes the database reject snapshot rewrites, so erasure sets the
+    # transaction-local opt-in that the immutability trigger recognises. The
+    # setting dies with this transaction; no other path turns it on.
+    session.execute(
+        text("SELECT set_config('app.invoice_snapshot_erasure', 'on', true)")
+    )
     for invoice in session.scalars(
         select(Invoice).where(Invoice.customer_id == user.id)
     ):

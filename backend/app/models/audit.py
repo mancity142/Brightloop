@@ -35,6 +35,10 @@ from app.core.audit_ddl import (
     audit_trigger_statements,
 )
 from app.core.db import Base
+from app.core.invoice_immutability import (
+    INVOICE_IMMUTABILITY_FUNCTION_STATEMENTS,
+    invoice_immutability_statements,
+)
 
 
 class AuditLog(Base):
@@ -98,3 +102,12 @@ def _install_audit_triggers(
         table for table in AUDITED_TABLES if table in created
     ):
         connection.execute(text(statement))
+    # Phase 74: issued invoices and their lines are immutable documents. The
+    # trigger is installed here as well so the disposable test schema matches
+    # production instead of testing a weaker database.
+    invoice_tables = {"invoices", "invoice_line_items"}
+    if invoice_tables <= created:
+        for statement in INVOICE_IMMUTABILITY_FUNCTION_STATEMENTS:
+            connection.execute(text(statement))
+        for statement in invoice_immutability_statements(invoice_tables):
+            connection.execute(text(statement))

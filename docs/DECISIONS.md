@@ -3456,3 +3456,256 @@ rejected for the Phase 71 reasons: no artifact registry, rollback or production
 telemetry (DECISIONS-071, DECISIONS-078).
 
 ---
+
+## DECISIONS-082 - Close metered-usage segments with a cursor so plan changes and paused periods are billed correctly (Phase 73)
+
+**Date**: 2026-12-06
+
+**Context**: Phase 68 billed metered usage in arrears only for the exact
+`[current_period_start, current_period_end)` window. That assumed the plan and
+the window were stable until the period closed. Neither is true: a plan change
+rebinds `subscription.plan_id` mid-period, so the old plan's usage was either
+priced under the new plan at renewal or, when the window had already advanced,
+never billed at all. A subscription paused forever never reached renewal,
+scheduled cancellation or resume, so its final usage window stayed open
+forever. Separately, `change_quantity` updated `subscription.quantity`
+immediately but wrote no `subscription_plan_changes` row, so the forecast could
+not distinguish seat growth from a plan upgrade.
+
+**Decision**:
+
+1. **The subscription carries a usage cursor.** New nullable
+   `subscriptions.usage_period_start` is the first instant of metered usage not
+   yet billed. `bill_open_usage(subscription, until)` closes
+   `[cursor, until)` under the plan currently on the subscription and advances
+   the cursor to `until`. It advances even when the segment had no billable
+   amount; the cursor, not a `usage_charges` row, is the proof that a segment
+   was closed.
+2. **A plan change closes two segments.** `change_plan` first bills the old
+   segment at `[cursor, now)` under the old plan and prices, then switches the
+   plan, then leaves `usage_period_start = now` for the new segment. The two
+   windows meet at the change instant and never overlap.
+3. **Every lifecycle path uses the same helper.** Renewal and scheduled
+   cancellation close at the period end; immediate cancellation closes at
+   `now`; resume-after-elapsed closes at the old period end and starts the new
+   period at `now`. The worker gains step 2b: a paused subscription whose
+   `current_period_end <= now` closes its final segment once and leaves the
+   cursor at the old period end, so the next tick is a no-op and a later resume
+   cannot re-bill.
+4. **Trials do not accrue metered arrears.** When a trial activates, the
+   cursor jumps to the trial end with the billing period. Recording trial usage
+   stays possible, but it is not invoiced, preserving the prepaid trial policy
+   and avoiding a first active invoice that silently includes trial days.
+5. **Quantity changes are plan-change history.** `change_quantity` writes the
+   same immutable `subscription_plan_changes` row as a plan change, with
+   identical from/to plan and price and the old/new quantity. The existing
+   `upgrade`/`downgrade`/`lateral` kind is derived from the monthly delta, so a
+   seat increase is an upgrade in revenue terms. A no-op change writes nothing.
+6. **The estimate follows the cursor.** `estimate_current_period` starts at the
+   first unbilled instant, so a plan change or cancellation that already
+   invoiced part of the period is not counted again.
+7. **Existing rows are backfilled.** Migration `0030_usage_period_cursor` sets
+   `usage_period_start = COALESCE(current_period_start, created_at)`; the
+   column stays nullable so a hand-built row without a period still works, and
+   `open_usage_start` falls back to the period start or creation time.
+
+**Why**: The period is a billing concept, not a usage boundary. A plan change
+is exactly the moment the price authority changes, so it has to be the moment
+the usage segment changes too. A cursor makes "what has been billed" a stored
+fact on the subscription instead of an inference from `current_period_start`,
+which any lifecycle transition can move. Advancing the cursor even with no
+charges is what makes the guarantee non-overlapping; relying on the
+`usage_charges` unique key alone would let an empty or fully-free segment be
+re-evaluated after the next transition. Writing quantity changes into the
+existing history table costs one row and removes a blind spot the forecast was
+already meant to consume.
+
+**Rules**:
+- Close the old segment before mutating `plan_id`; never price old usage with
+  the new plan.
+- Advance the cursor in the same transaction as the charge and never move it
+  backwards.
+- Use one helper for every closure so renewal, cancellation, resume, plan
+  change and the paused-forever worker step cannot disagree.
+- Do not bill metered usage for the trial window when the trial activates.
+- Record a quantity change as history even though it creates no proration
+  invoice; do not record a no-op.
+- Keep the estimate anchored to the cursor, not the period start.
+
+**Verification (measured)**: **603 backend tests pass** with
+**94.64%** coverage against the 92% gate; `ruff` and `mypy` clean
+(134 source files). Migration `0030_usage_period_cursor` applies, reverts to
+`0029_review_amendments`, and re-applies on the `brightloop_mig_check` scratch
+database. Tests cover a frozen-clock plan change producing two non-overlapping
+usage invoices at the old and new unit prices, the worker closing a
+paused-forever window exactly once with a later resume not re-billing it, and a
+quantity-only change (and a no-op) writing the expected history.
+
+**Alternatives**: (a) bill only at renewal and recompute the old plan from
+history - rejected: the old price and plan are not snapshotted per period, and
+the new plan already replaced them; (b) add a separate usage-period table -
+rejected: a cursor on the subscription is enough, stays in the existing row
+lock and needs no new join; (c) bill on pause immediately - rejected: the
+customer has already prepaid the period and may resume within it; closing only
+an elapsed period keeps the paid window intact; (d) make the cursor non-null -
+rejected: hand-built and pre-Phase-73 rows need the fallback, and the migration
+already backfills every real row; (e) add a new `quantity_change` enum value -
+rejected: it needs a check-constraint migration and the monthly delta already
+classifies the revenue direction correctly.
+
+---
+
+## DECISIONS-083 - Enforce invoice document immutability in PostgreSQL with a narrow GDPR erasure opt-in (Phase 74)
+
+**Date**: 2026-12-06
+
+**Context**: Phase 56 froze `invoices.billing_snapshot` at issuance and made
+PDF rendering read only that object, but the freeze was application-enforced.
+A direct `UPDATE invoices SET billing_snapshot = ...`, a changed total or a
+deleted line item could still rewrite an issued financial document, and the
+docs said so. At the same time, GDPR erasure must be able to remove the
+customer block from a retained invoice, so a blanket "rows never change" rule
+would break a legal obligation.
+
+**Decision**:
+
+1. **Invoices reject DELETE and non-lifecycle updates.** A `BEFORE UPDATE OR
+   DELETE` row trigger compares `to_jsonb(OLD/NEW)` with a small allow-list
+   removed. The allow-list is `status`, `amount_paid_minor`, `paid_at`,
+   `voided_at`, `due_date` and `updated_at` - the fields payment, refund, void
+   and dunning paths legitimately write. `number`, party ids, currency, period
+   bounds, all money totals, `kind`, `issued_at` and `created_at` are frozen.
+2. **`billing_snapshot` is write-once.** It may move from `NULL` to a value
+   after insert (issuance attaches it), but a change after it is non-null is
+   allowed only when the transaction sets
+   `app.invoice_snapshot_erasure = 'on'`. Only GDPR erasure sets that setting;
+   it replaces the customer block with an anonymized one and leaves every
+   financial field and the rest of the snapshot intact. The setting is
+   transaction-local, so it cannot leak into a later edit.
+3. **Line items are fully immutable.** `invoice_line_items` reject `UPDATE`
+   and `DELETE`. Refunds create separate credit notes; there is no legitimate
+   edit path, and deleting a line would break the evidence behind a charge.
+4. **The trigger is installed by both schema paths.** `create_all` (tests)
+   installs it through the existing audit listener; production installs it in
+   migration `0031_invoice_immutability`, whose SQL is pinned so a later code
+   edit cannot silently rewrite history.
+5. **Tests that simulate forbidden states bypass explicitly.** The ledger
+   test that corrupts a total and the PDF test that simulates a pre-snapshot
+   invoice disable the trigger for that statement with `ALTER TABLE ... DISABLE
+   TRIGGER`. The escape hatch stays in the test, not in production code.
+
+**Why**: An append-only audit log is not enough if the audited row can be
+rewritten to match. The financial document is the primary evidence; the log is
+secondary. PostgreSQL is the only layer every writer passes through, including
+scripts and direct SQL. A narrow allow-list keeps the real lifecycle workable
+while making the document's identity non-negotiable. The erasure opt-in is
+deliberately a transaction-local setting rather than a mutable row or a
+service flag: it is visible in the SQL that uses it, dies with the transaction
+and cannot be turned on by request data.
+
+**Rules**:
+- Never widen the allow-list for convenience; add a lifecycle field only when a
+  shipped code path writes it for every invoice.
+- Rewrite a frozen snapshot only inside GDPR erasure, and always leave the
+  money fields untouched.
+- Do not add a line-item edit or delete path; issue a credit note instead.
+- Keep the `create_all` DDL and the migration SQL in sync, but never edit the
+  migration's pinned copy.
+- Tests that need to simulate pre-Phase-74 corruption must disable the trigger
+  locally and say why.
+
+**Verification (measured)**: **608 backend tests pass** with
+**94.66%** coverage against the 92% gate; `ruff` and `mypy`
+clean (135 source files). New tests cover a rejected total
+update, a rejected delete, rejected line-item update/delete, successful payment
+and void, GDPR erasure changing only the customer block, and the opt-in not
+surviving its transaction. Migration `0031_invoice_immutability` applies,
+reverts to `0030_usage_period_cursor`, and re-applies on the
+`brightloop_mig_check` scratch database.
+
+**Alternatives**: (a) keep application-only enforcement - rejected: it does
+not cover scripts or direct SQL; (b) make every column immutable - rejected:
+payment, refund and dunning paths must update status/paid/due fields; (c) use a
+separate snapshots table with insert-only rows - rejected: the invoice row is
+already the document and a second table would need its own retention and
+erasure story; (d) allow snapshot rewrites unconditionally - rejected: it is
+exactly the hole this phase closes; (e) store the erasure authorization in a
+row or environment flag - rejected: it would outlive the transaction and be
+harder to audit than a transaction-local setting.
+
+---
+
+## DECISIONS-084 - Enforce a declared plan feature on a shipped surface, with an explicit legacy-absence policy (Phase 75)
+
+**Date**: 2026-12-07
+
+**Context**: Phase 51 added plan features and a resolver, but the docs said
+openly that no product surface enforced them. The resolver treats an absent
+row as "not granted", which is correct for describing what a plan includes but
+would cut off every existing customer whose plan predates the feature table if
+used directly as an enforcement default. Phase 75 needed one real enforcement
+point without breaking those customers or silently deleting their integrations.
+
+**Decision**:
+
+1. **One enforcement primitive.**
+   `EntitlementService.enforce_limit` resolves the feature over granting
+   subscriptions, returns `None` (uncapped) when no granting subscription
+   declares it, returns `None` when any declared source is unlimited, and
+   otherwise applies the largest limit. It raises `ConflictError` with
+   `{feature_key, limit, current}` when `current + requested` exceeds it.
+2. **Webhook endpoint creation is the first enforced surface.**
+   `WebhookService.create_endpoint` counts every endpoint the customer owns,
+   including inactive ones, and enforces the `webhooks` feature before creating
+   another. Inactive rows must count or a customer could pause one endpoint and
+   create another to bypass the cap.
+3. **Staff actions use the customer's plan.** The target customer is resolved
+   by the existing `_target_customer` path, so a staff member creating on a
+   customer's behalf is checked against that customer, not the staff account.
+4. **Downgrades are non-destructive.** A plan change that removes or lowers the
+   feature does not delete existing endpoints. Only new creation is refused;
+   the customer keeps working integrations and can delete them if they choose.
+5. **Absence means uncapped at enforcement, and is stated openly.** This
+   deliberately differs from the resolver's "absence means not granted". A
+   stricter absence policy requires a deliberate backfill of every existing
+   plan; making it a code default would be a silent breaking change. SCOPE,
+   OPERATIONS and the service docstring say which surfaces are enforced and
+   which are not.
+
+**Why**: An entitlement system with no enforcement is documentation, not a
+product control. At the same time, turning a descriptive resolver into a hard
+gate without a migration would break customers retroactively. Picking one
+surface with a narrow, count-based resource, an explicit legacy policy and a
+non-destructive downgrade proves the mechanism end-to-end without pretending
+the whole platform is enforced. The primitive is reusable when other surfaces
+(seats, API access, usage quotas) gain their own semantics.
+
+**Rules**:
+- Enforce only where a request creates or consumes a countable resource; never
+  gate reads of resources the customer already owns.
+- Always count the resources that still exist, including disabled ones, unless
+  the feature explicitly describes active-only limits.
+- Never delete customer data on downgrade; refuse new creation instead.
+- Keep the absence policy explicit per surface and update SCOPE when a new
+  surface starts enforcing.
+- Do not reuse the resolver's "absence = not granted" as an enforcement
+  default without a data migration.
+
+**Verification (measured)**: **615 backend tests pass** with
+**94.79%** coverage against the 92% gate; `ruff` and `mypy`
+clean (**135** source files). New tests cover limit 1 (first
+allowed, second refused), limit 0, unlimited (`null`), absent feature
+(uncapped), inactive endpoints counting, a non-destructive downgrade, and staff
+acting for a customer. Existing webhook and entitlement suites pass.
+
+**Alternatives**: (a) enforce every resolved entitlement immediately -
+rejected: it would cut off existing customers and break legacy plans without a
+backfill; (b) delete endpoints beyond the new limit on downgrade - rejected: it
+destroys customer configuration and is surprising; (c) enforce only at the API
+layer - rejected: the service is the shared path for staff and future callers;
+(d) add a separate quota table - rejected: the resolved feature is already the
+authority and a second copy would drift; (e) use 403 for quota exhaustion -
+rejected: the conflict is a state/limit conflict, and 409 matches the existing
+URL/duplicate semantics.
+
+---

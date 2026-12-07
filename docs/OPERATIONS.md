@@ -466,9 +466,23 @@ Cross-interval changes therefore charge the honest slice, not the old
 period's fraction. A change never invoices more than one new period up
 front (`prorate_minor` clamps the window).
 
-**Resume never back-bills.** Resuming a paused subscription whose paid
-period has already ended starts a fresh period at `now` and invoices it
-immediately. The elapsed paused window is never billed.
+**Resume never back-bills the plan fee.** Resuming a paused subscription whose
+paid period has already ended starts a fresh period at `now` and invoices it
+immediately. The elapsed paused window is never charged a subscription fee.
+Metered usage from that window is still billed in arrears (Phase 73).
+
+**Usage is billed by segment, not by billing period.**
+`subscriptions.usage_period_start` is the first unbilled usage instant.
+Renewal, scheduled or immediate cancellation, a plan change, a resume after an
+elapsed period and the worker's paused-forever step (2b) each close exactly one
+`[usage_period_start, until)` segment under the plan that governed it and
+advance the cursor. A plan change therefore produces an old-plan usage invoice
+at the change instant and a new-plan segment after it; a paused subscription
+whose period elapsed gets one final usage invoice even if it never resumes. The
+cursor advances even when the segment had no billable amount, so re-running the
+worker is a no-op. A plan change or cancellation followed by a renewal cannot
+bill the same instant twice because the next segment starts exactly where the
+previous one ended.
 
 **`past_due` is account-level.** A subscription becomes `past_due` when it
 has an open invoice past its due date. It returns to `active` only when
@@ -488,6 +502,43 @@ the subscription row when a lifecycle change is involved; `past_due`
 marking and plan changes lock the subscription row. Overlapping triggers
 to `/admin/billing/run`, `/admin/dunning/run` and the worker are therefore
 safe; the loser reports `skipped_locked` and does nothing.
+
+### Invoice document immutability (Phase 74)
+
+Once issued, `invoices` and `invoice_line_items` are protected by
+`BEFORE UPDATE/DELETE` triggers (DECISIONS-083). Only `status`,
+`amount_paid_minor`, `paid_at`, `voided_at`, `due_date` and `updated_at` may
+change; `DELETE` is refused and line items cannot be edited or deleted.
+`billing_snapshot` is write-once and can be rewritten only by GDPR erasure,
+which sets the transaction-local `app.invoice_snapshot_erasure = 'on'` setting
+before anonymizing the customer block.
+
+Operational consequences:
+
+- A manual "fix" of an invoice total or line item is no longer possible with
+  `UPDATE` (by design). Issue a credit note/refund instead; if historical data
+  is genuinely wrong, use a reviewed migration, not ad-hoc SQL.
+- A migration that must rewrite invoice rows has to disable the trigger
+  explicitly (`ALTER TABLE invoices DISABLE TRIGGER invoices_immutable`) and
+  re-enable it in the same migration. Set the erasure opt-in only when the
+  change is exclusively personal data.
+- The ledger invariant checker still detects inconsistent historical rows; the
+  trigger does not re-validate data written before this phase.
+- The test suite disables the trigger for two legacy-corruption simulations;
+  production code never does.
+
+### Entitlement limits on webhook endpoints (Phase 75)
+
+A plan may declare `webhooks` with an integer limit or `null` (unlimited).
+When declared, `POST /api/v1/webhook-endpoints` refuses a new endpoint beyond
+the limit with `409 conflict` and details
+`{feature_key, limit, current}`. A plan that never declares the key leaves the
+surface uncapped: this is the documented legacy policy for customers whose
+plans predate the feature table. Existing endpoints are not deleted when a plan
+is downgraded; they keep working and only new creation is refused. Inactive
+endpoints still count towards the limit, so pausing one cannot be used to
+create another. Other product surfaces still do not enforce features
+(SCOPE_AND_LIMITATIONS states this openly).
 
 ## Data protection tooling (Stage D Phase 28)
 
@@ -509,7 +560,10 @@ therefore replaces the email with `deleted+<id>@erased.example.com`
 (IANA-reserved, never deliverable), blanks the name, renders the
 password unusable, deactivates the account, deletes password-reset
 tokens, and **revokes every issued session server-side**. The
-financial rows survive but now reference an anonymized user. Admin
+financial rows survive but now reference an anonymized user. Erasure is
+also the only path allowed to rewrite an already-frozen
+`billing_snapshot`, under the transaction-local opt-in described above.
+Admin
 accounts cannot be erased through this flow (they are operators, not
 customers; a departing admin is removed by a fellow admin after
 demotion).

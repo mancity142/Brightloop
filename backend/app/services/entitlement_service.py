@@ -15,6 +15,12 @@ Rules:
   reported, so the answer is auditable.
 - Absence of a row means "not granted". The service never invents a
   default entitlement.
+
+Enforcement (Phase 75) is deliberately opt-in per surface: a plan that never
+declares a feature leaves that surface uncapped, because customers predate the
+feature table and a missing row must not cut them off. Once a plan declares the
+feature, :meth:`EntitlementService.enforce_limit` applies the resolved limit;
+``None`` means unlimited and a downgrade never deletes existing resources.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
-from app.core.errors import NotFoundError, ValidationError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.models.catalog import Plan, PlanFeature
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
@@ -160,6 +166,51 @@ class EntitlementService:
             entitlements=entitlements,
             generated_at=utcnow(),
         )
+
+    # -- Enforcement ------------------------------------------------------
+
+    def enforce_limit(
+        self,
+        customer_id: uuid.UUID,
+        feature_key: str,
+        *,
+        current: int,
+        requested: int = 1,
+    ) -> int | None:
+        """Apply a declared feature limit to a customer surface.
+
+        Returns the effective limit (``None`` for unlimited) and raises
+        :class:`ConflictError` when ``current + requested`` exceeds it. When no
+        granting subscription declares ``feature_key`` the surface stays
+        uncapped: that is the backward-compatible policy for customers whose
+        plans predate the feature table, and it is stated openly rather than
+        pretending the feature is universally enforced.
+        """
+        limits = self._session.scalars(
+            select(PlanFeature.limit_value)
+            .join(Subscription, Subscription.plan_id == PlanFeature.plan_id)
+            .where(
+                Subscription.customer_id == customer_id,
+                Subscription.status.in_(GRANTING_STATUSES),
+                PlanFeature.feature_key == feature_key,
+            )
+        ).all()
+        if not limits:
+            return None
+        if any(value is None for value in limits):
+            return None
+        limit = max(value for value in limits if value is not None)
+        if current + requested > limit:
+            raise ConflictError(
+                f"The current plan allows at most {limit} "
+                f"{feature_key} resource(s).",
+                details={
+                    "feature_key": feature_key,
+                    "limit": limit,
+                    "current": current,
+                },
+            )
+        return limit
 
     # -- Internals --------------------------------------------------------
 

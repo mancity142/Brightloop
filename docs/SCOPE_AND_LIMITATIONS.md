@@ -235,29 +235,40 @@ path.
   built-in Helvetica family, so non-Latin customer text is replaced on
   the PDF (the exact original strings remain in the JSONB snapshot). No
   embedded Unicode font or typographic layout engine ships yet.
-- **Snapshot immutability is application-enforced.** No database
-  trigger prevents a direct `UPDATE invoices SET billing_snapshot = ...`;
-  the guarantee is that application code writes it once at issuance and
-  renders only that value.
+- **Invoice immutability is database-enforced (Phase 74).** A row trigger
+  rejects `DELETE` and any `UPDATE` that changes a field other than the
+  lifecycle/courtesy fields (`status`, `amount_paid_minor`, `paid_at`,
+  `voided_at`, `due_date`, `updated_at`). `billing_snapshot` is write-once at
+  issuance and may be rewritten only by GDPR erasure under a transaction-local
+  opt-in; line items reject `UPDATE`/`DELETE` outright. The renderer is still
+  limited to Latin-1 Helvetica text as described above.
 - **A late `unapplied` gateway capture is recorded, not refunded.**
   Phase 56 prevents ledger double-crediting, but reversing the excess is
   still a manual gateway/operator action; there is no automated
   gateway-side refund API call.
-- **Entitlements are descriptive.** Plan features resolve from live
-  subscription state, but no shipped product surface enforces them.
-- **Usage is metered (Phase 63) and priced linearly in arrears (Phase 68).**
-  `usage_events` records per-subscription measurements (metric key, positive
-  whole quantity, occurrence time) with replay-safe idempotency, and the API
-  exposes per-metric totals and a per-UTC-day series. A plan can now carry one
-  `usage_prices` row per currency/metric with a unit price and a per-period
-  free allowance; the price in force at the period start governs the whole
-  period, and the closed window is invoiced once at renewal, scheduled
-  cancellation, immediate cancellation or resume-after-elapsed-period. What
-  does not exist: tiers, volume discounts, commitments, overage bands,
-  minimums, per-metric currency overrides or FX, overlap-aware billing, a
-  background job that closes a paused-forever period, and a rollup table -
-  aggregates are computed at read time. The estimate endpoint returns a
-  pre-tax, pre-discount subtotal and lists unpriced metrics explicitly.
+- **Entitlement enforcement is opt-in by plan (Phase 75).** Plan features
+  resolve from live subscription state, and webhook-endpoint creation now
+  enforces a declared `webhooks` limit, including zero and unlimited. A plan
+  that never declares the key leaves that surface uncapped for customers who
+  predate the feature table; a downgrade never deletes existing endpoints and
+  only refuses new creation. Inactive endpoints still count. Other product
+  surfaces remain descriptive, not enforced.
+- **Usage is metered (Phase 63) and priced linearly in arrears (Phases 68 and
+  73).** `usage_events` records per-subscription measurements (metric key,
+  positive whole quantity, occurrence time) with replay-safe idempotency, and
+  the API exposes per-metric totals and a per-UTC-day series. A plan can now
+  carry one `usage_prices` row per currency/metric with a unit price and a
+  per-period free allowance; the price in force at the start of each usage
+  segment governs that segment. A cursor
+  (`subscriptions.usage_period_start`) closes exactly one non-overlapping
+  segment at renewal, scheduled cancellation, immediate cancellation, plan
+  change, resume-after-elapsed-period, and when the worker sees a paused
+  subscription whose paid period has elapsed. What does not exist: tiers,
+  volume discounts, commitments, overage bands, minimums, per-metric currency
+  overrides or FX, and a rollup table - aggregates are computed at read time.
+  The estimate endpoint starts at the cursor (so already-billed usage is not
+  counted twice), returns a pre-tax, pre-discount subtotal and lists unpriced
+  metrics explicitly.
 - **Churn risk is a rule; a model is evaluated, scheduled and reviewed but not
   served (Phases 64, 69, 70 and 71).** The live score is 0-100 from scheduled
   cancellation, past-due age, failed payments and a usage drop; the weights are
@@ -539,3 +550,73 @@ path.
   report is still duplicated into headline columns, amendments are not
   separately audited (the amendment row is the record), and there is still no
   production telemetry or evidence of retention lift.
+
+### Phase 73 update (measured, 2026-12-06)
+
+- Backend: **603 backend tests passed**, `ruff` clean, `mypy`
+  clean (134 source files), coverage **94.64%** against the 92%
+  gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- Migration `0030_usage_period_cursor` applied, reverted to
+  `0029_review_amendments`, and re-applied on the `brightloop_mig_check`
+  scratch database; `subscriptions.usage_period_start` is present and
+  backfilled to `COALESCE(current_period_start, created_at)`.
+- Phase 73 fixes the recurring-billing correctness gaps: a mid-period plan
+  change now closes the old-plan usage segment at the change instant under the
+  old prices, then starts a new segment under the new plan; scheduled
+  cancellation, immediate cancellation, renewal and resume all close the
+  cursor exactly once; the worker closes the final usage window of a
+  subscription paused forever; and a quantity-only change now writes a
+  `subscription_plan_changes` row (it previously changed the column with no
+  history).
+- Honest gaps that remain: usage is still linear (no tiers, commitments or
+  overage bands), a segment that had no billable usage is closed without a row
+  so backdated events after the close are not picked up, there is no rollup
+  table, and the model/churn/audit/observability gaps from Phase 72 are
+  unchanged.
+
+### Phase 74 update (measured, 2026-12-06)
+
+- Backend: **608 backend tests passed**, `ruff` clean, `mypy`
+  clean (135 source files), coverage **94.66%**
+  against the 92% gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- Migration `0031_invoice_immutability` applied, reverted to
+  `0030_usage_period_cursor`, and re-applied on the `brightloop_mig_check`
+  scratch database; `invoices_immutable` and
+  `invoice_line_items_immutable` are present after each upgrade and absent
+  after the downgrade.
+- Phase 74 closes the documented "application-enforced snapshot" gap: a direct
+  `UPDATE invoices SET total_minor = ...` or `DELETE` now fails in the
+  database, line items cannot be edited or removed, and the snapshot can only
+  be rewritten by the GDPR erasure path, which sets
+  `app.invoice_snapshot_erasure` for one transaction. Payment, refund, void and
+  dunning paths still work because their columns remain writable.
+- Honest gaps that remain: `due_date` is writable because refunds and the
+  dunning clock legitimately adjust it, so it is not part of the frozen
+  financial identity; the trigger is bypassable by a database owner who
+  disables it (the test suite does this deliberately to simulate legacy
+  corruption); entitlement enforcement is limited to the webhook surface since
+  Phase 75; and the model/churn/observability gaps are unchanged.
+
+### Phase 75 update (measured, 2026-12-07)
+
+- Backend: **615 backend tests passed**, `ruff` clean, `mypy`
+  clean (**135** source files), coverage **94.79%**
+  against the 92% gate (measured locally, full suite with `--cov=app`).
+- Frontend: no production code changed in this phase; the last recorded run is
+  **42 vitest tests passed**, `tsc -b` clean.
+- No migration: the feature tables already existed; this phase adds
+  enforcement, not schema.
+- Phase 75 closes the "entitlements are descriptive" gap on one surface:
+  `POST /api/v1/webhook-endpoints` now enforces a declared `webhooks` limit
+  (including zero and unlimited), counts inactive endpoints, checks the
+  customer's plan even when staff act for them, and never deletes existing
+  endpoints on a downgrade.
+- Honest gaps that remain: only the webhook surface is enforced; an absent
+  feature key means uncapped at enforcement (legacy policy), which differs from
+  the resolver's "absence means not granted"; limits are count-based and do not
+  reset per period; and the model/churn/audit-retention/observability gaps are
+  unchanged.

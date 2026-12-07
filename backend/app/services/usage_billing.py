@@ -2,15 +2,19 @@
 
 Fixed plan fees are prepaid at the start of a period. Metered usage is only
 knowable when the period closes, so it is billed **in arrears**: at renewal, at
-a scheduled cancellation, and at an immediate cancellation (for the elapsed
-part of the period).
+a scheduled cancellation, at an immediate cancellation (for the elapsed part of
+the period), when a plan changes, when a paused period elapses, and when a
+paused subscription resumes after its period. Phase 73 adds a cursor
+(``subscription.usage_period_start``) so each of those events closes exactly
+one non-overlapping segment and the segment is priced under the plan that
+governed it.
 
 The pricing policy is deliberately simple and stated in the response:
 
 - one :class:`~app.models.catalog.UsagePrice` per plan/currency/metric, with a
   per-period free ``included_quantity``;
-- the price in force at the *start* of the usage period governs the whole
-  period, so a mid-period price change applies from the next period;
+- the price in force at the *start* of the usage segment governs that segment,
+  so a mid-segment price change applies from the next segment;
 - ``amount = max(0, quantity - included) * unit_amount_minor`` in integer minor
   units, with no rounding;
 - only positive billable amounts produce a line and a charge.
@@ -18,7 +22,9 @@ The pricing policy is deliberately simple and stated in the response:
 Idempotency is a database constraint, not a convention: one
 ``usage_charges`` row per ``(subscription, metric, period_start, period_end)``
 and the renewal path already holds a row lock on the subscription. A second
-run for the same window therefore bills nothing.
+run for the same window therefore bills nothing. The cursor is advanced in the
+same transaction as the charge, so a segment that produced no billable amount
+is still closed and cannot be counted again.
 """
 
 from __future__ import annotations
@@ -162,6 +168,20 @@ def _window_already_billed(
     ) > 0
 
 
+def open_usage_start(subscription: Subscription) -> datetime | None:
+    """First instant of this subscription's not-yet-billed metered usage.
+
+    ``usage_period_start`` is the cursor Phase 73 wrote; older rows and
+    hand-built test rows fall back to the current period start or creation
+    time, which is exactly the window the pre-Phase-73 code billed.
+    """
+    return (
+        subscription.usage_period_start
+        or subscription.current_period_start
+        or subscription.created_at
+    )
+
+
 def bill_usage_period(
     session: Session,
     subscription: Subscription,
@@ -255,6 +275,38 @@ def bill_usage_period(
     return UsageBillingResult(invoice=invoice, charges=len(charges))
 
 
+def bill_open_usage(
+    session: Session,
+    subscription: Subscription,
+    *,
+    until: datetime,
+    now: datetime | None = None,
+) -> UsageBillingResult:
+    """Price and invoice the open usage segment up to ``until``, exactly once.
+
+    The segment starts at the subscription's cursor and is priced under the
+    plan currently on the subscription, so callers must invoke this *before*
+    changing the plan. The cursor advances to ``until`` even when the segment
+    had no billable usage, which is what makes plan changes, renewals and
+    cancellations non-overlapping: the next segment can never include an
+    instant that was already closed.
+
+    The caller owns the transaction.
+    """
+    start = open_usage_start(subscription)
+    if start is None or until <= start:
+        return UsageBillingResult(invoice=None, charges=0)
+    result = bill_usage_period(
+        session,
+        subscription,
+        period_start=start,
+        period_end=until,
+        now=now,
+    )
+    subscription.usage_period_start = until
+    return result
+
+
 def estimate_current_period(
     session: Session,
     subscription_id: uuid.UUID,
@@ -270,7 +322,7 @@ def estimate_current_period(
     """
     subscription = _authorized_subscription(session, subscription_id, actor=actor)
     as_of = now or utcnow()
-    start = subscription.current_period_start or subscription.created_at
+    start = open_usage_start(subscription) or subscription.created_at
     end = subscription.current_period_end
     lines: list[UsageEstimateLine] = []
     total = 0
@@ -329,7 +381,9 @@ __all__ = [
     "UsageBillingResult",
     "UsageEstimate",
     "UsageEstimateLine",
+    "bill_open_usage",
     "bill_usage_period",
     "estimate_current_period",
+    "open_usage_start",
     "resolve_usage_price",
 ]
