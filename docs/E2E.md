@@ -75,10 +75,11 @@ ignored or marked flaky to go green; fix the spec or the product.
   `canceled` subscriptions with a null `canceled_at`. Backfill them once
   so the restore drill's ledger check stays strict:
   `UPDATE subscriptions SET canceled_at = created_at WHERE status = 'canceled' AND canceled_at IS NULL;`
-- The mock gateway webhook in `helpers.ts` signs
+- The mock gateway webhook in `helpers.ts` signs `"<timestamp>.<body>"` for
   `POST /webhooks/mock` with the dev webhook secret
   (`dev-only-webhook-secret-0123456789abcdef`, see
-  `backend/.env.example`), exactly like a real gateway integration would.
+  `backend/.env.example`) and sends `X-Webhook-Timestamp`, exactly like a real
+  gateway integration would (Phase 76's replay window).
 
 ## Suites
 

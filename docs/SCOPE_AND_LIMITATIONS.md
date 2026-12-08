@@ -626,7 +626,9 @@ path.
 - Backend: **645 backend tests passed** (30 new), `ruff` clean, `mypy`
   clean (**135** source files), coverage **94.90%** against the 92% gate
   (measured locally, full suite with `--cov=app`).
-- Frontend: **42 vitest tests passed**; `tsc -b` and `vite build` succeed.
+- Frontend: **42 vitest tests passed**; `tsc -b` and `vite build` succeed;
+  **20 Playwright e2e tests passed** against a freshly migrated and seeded
+  `brightloop_e2e` database (including the timestamped mock webhook helper).
 - Migration `0032_invoice_period_uniqueness` applied, reverted to
   `0031_invoice_immutability`, and re-applied on the `brightloop_mig_check`
   scratch database; partial unique index

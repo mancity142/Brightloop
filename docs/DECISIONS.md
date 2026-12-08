@@ -3800,8 +3800,9 @@ preserves the ledger invariant while allowing real re-payment.
 
 **Verification (measured)**: **645 backend tests pass** (30 new) with
 **94.90%** coverage against the 92% gate; `ruff` and `mypy` are clean (135
-source files). Frontend: 42 vitest tests pass and `tsc -b`/`vite build`
-succeed. Migration `0032_invoice_period_uniqueness` was applied, downgraded to
+source files). Frontend: 42 vitest tests pass, `tsc -b`/`vite build`
+succeed, and 20 Playwright e2e tests pass against a freshly migrated and
+seeded database. Migration `0032_invoice_period_uniqueness` was applied, downgraded to
 `0031_invoice_immutability`, and re-applied on `brightloop_mig_check`; the
 partial index exists after each upgrade and is absent after the downgrade.
 

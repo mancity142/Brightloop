@@ -4245,7 +4245,9 @@ in DECISIONS-085.
 
 - **645 backend tests pass** (30 new), coverage **94.90%** against the 92%
   gate; `ruff` clean; `mypy` clean (135 source files).
-- **Frontend**: 42 vitest tests pass; `tsc -b` and `vite build` succeed.
+- **Frontend**: 42 vitest tests pass; `tsc -b` and `vite build` succeed;
+  **20 Playwright e2e tests pass** against a freshly migrated and seeded
+  `brightloop_e2e` database.
 - New tests cover: deactivation/expiry/cap equality/over-cap discounting and
   the atomic counter; zero-total settle plus `invoice.paid`; no dunning of a
   settled invoice; recurring period uniqueness with other kinds allowed;
