@@ -158,9 +158,14 @@ export async function createQuote(
   return { quote_id: quote.id, total_minor: quote.total_minor };
 }
 
-/** HMAC-SHA256 hex of the raw body, as the backend verifies it. */
-export function sign(body: string): string {
-  return createHmac("sha256", DEV_WEBHOOK_SECRET).update(body).digest("hex");
+/**
+ * HMAC-SHA256 hex of ``"<timestamp>.<body>"``, matching the backend's
+ * timestamped webhook contract (Phase 76).
+ */
+export function sign(body: string, timestamp: string): string {
+  return createHmac("sha256", DEV_WEBHOOK_SECRET)
+    .update(`${timestamp}.${body}`)
+    .digest("hex");
 }
 
 /** Complete a pending mock payment through the signed webhook. */
@@ -174,8 +179,13 @@ export async function completeMockPayment(
     amount_minor: amountMinor,
     status: "succeeded",
   });
+  const timestamp = Math.floor(Date.now() / 1000).toString();
   const resp = await request.post(WEBHOOK_URL, {
-    headers: { "X-Signature": sign(body), "Content-Type": "application/json" },
+    headers: {
+      "X-Signature": sign(body, timestamp),
+      "X-Webhook-Timestamp": timestamp,
+      "Content-Type": "application/json",
+    },
     data: body,
   });
   expect(resp.status(), await resp.text()).toBe(200);

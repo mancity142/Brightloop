@@ -101,7 +101,7 @@ def test_production_requires_stripe_credentials(
         monkeypatch,
         GATEWAY_DEFAULT="stripe",
         STRIPE_SECRET_KEY="",
-        STRIPE_WEBHOOK_SECRET="whsec",
+        STRIPE_WEBHOOK_SECRET="test-stripe-wh-secret",
     )
     try:
         with pytest.raises(RuntimeError, match="STRIPE_SECRET_KEY"):
