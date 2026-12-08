@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -112,17 +113,24 @@ def _invoice(client: TestClient, sub_id: str) -> dict:
     return invoices[0]
 
 
-def _sign(payload: dict) -> str:
+def _sign(payload: dict, timestamp: str) -> str:
     raw = json.dumps(payload, separators=(",", ":")).encode()
+    signed = f"{timestamp}.".encode() + raw
     return hmac.new(
-        get_settings().payment_webhook_secret.encode(), raw, hashlib.sha256
+        get_settings().payment_webhook_secret.encode(), signed, hashlib.sha256
     ).hexdigest()
 
 
 def _send_webhook(client: TestClient, payload: dict):
+    timestamp = str(int(time.time()))
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return client.post(
-        "/webhooks/mock", content=raw, headers={"X-Signature": _sign(payload)}
+        "/webhooks/mock",
+        content=raw,
+        headers={
+            "X-Signature": _sign(payload, timestamp),
+            "X-Webhook-Timestamp": timestamp,
+        },
     )
 
 

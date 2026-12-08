@@ -36,7 +36,10 @@ class ManualPaymentCreate(BaseModel):
 
 
 class CheckoutRequest(BaseModel):
-    gateway: Literal["mock", "chaos", "razorpay", "stripe"] = "mock"
+    # Omitted -> GATEWAY_DEFAULT, which production requires to be a real
+    # gateway. The field stays typed so an explicit unknown name is rejected
+    # before any gateway code runs (Phase 76).
+    gateway: Literal["mock", "chaos", "razorpay", "stripe"] | None = None
 
 
 class CheckoutResponse(BaseModel):

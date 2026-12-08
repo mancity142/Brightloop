@@ -51,7 +51,11 @@ from app.services.billing_engine import (
     invoice_event_data,
 )
 from app.services.declines import CODE_TO_CLASS, classify_decline
-from app.services.gateways import MANUAL_GATEWAY, get_gateway
+from app.services.gateways import (
+    MANUAL_GATEWAY,
+    get_gateway,
+    verify_webhook_timestamp,
+)
 from app.services.webhooks import emit_event
 
 logger = structlog.get_logger(__name__)
@@ -229,14 +233,29 @@ class PaymentService:
 
     # -- Webhooks ----------------------------------------------------------------
 
-    def verify_webhook_signature(self, *, body: bytes, signature: str) -> None:
-        expected = hmac.new(
-            get_settings().payment_webhook_secret.encode(), body, hashlib.sha256
-        ).hexdigest()
+    def verify_webhook_signature(
+        self,
+        *,
+        body: bytes,
+        signature: str,
+        timestamp: str | None = None,
+    ) -> None:
+        """Authenticate the generic/mock webhook.
+
+        With a timestamp (the HTTP route always requires one, Phase 76) the
+        signed payload is ``"<timestamp>.<raw body>"``, binding the timestamp
+        to the signature so an attacker cannot freshen a captured replay. A
+        missing timestamp keeps the legacy body-only contract for direct
+        callers; stale timestamps are always rejected.
+        """
+        secret = get_settings().payment_webhook_secret.encode()
+        signed = body if timestamp is None else f"{timestamp}.".encode() + body
+        expected = hmac.new(secret, signed, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, signature):
             raise ValidationError(
                 "Invalid webhook signature.", details={"field": "X-Signature"}
             )
+        verify_webhook_timestamp(timestamp, field="X-Webhook-Timestamp")
 
     def process_webhook(
         self,
@@ -521,16 +540,6 @@ class PaymentService:
         ).all()
         return {payment_id: int(total) for payment_id, total in rows}
 
-    def _invoice_refunded_minor(self, invoice_id: uuid.UUID) -> int:
-        return int(
-            self._session.scalar(
-                select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(
-                    Refund.invoice_id == invoice_id
-                )
-            )
-            or 0
-        )
-
     def _payments_for_refund(self, invoice: Invoice, payment_id: uuid.UUID | None) -> list[Payment]:
         stmt = (
             select(Payment)
@@ -583,14 +592,18 @@ class PaymentService:
             payment.amount_minor - refunded_per_payment.get(payment.id, 0)
             for payment in candidate_payments
         )
-        already_refunded = self._invoice_refunded_minor(invoice.id)
-        if amount_minor > room_total or already_refunded + amount_minor > invoice.total_minor:
+        # Refund room is defined by money still captured on this invoice, not
+        # by a lifetime sum of refunds (Phase 76). A lifetime cap wrongly
+        # blocked refunding a legitimate second payment after an earlier full
+        # refund and re-payment. Allocation is bounded per payment below, so
+        # the ledger can never be refunded beyond what was captured.
+        if amount_minor > room_total:
             raise UnprocessableError(
                 "Refund exceeds the refundable amount.",
                 details={
                     "field": "amount_minor",
                     "requested_minor": amount_minor,
-                    "refundable_minor": min(room_total, invoice.total_minor - already_refunded),
+                    "refundable_minor": room_total,
                 },
             )
 
@@ -627,13 +640,25 @@ class PaymentService:
                 payment.refunded_at = now
             remaining -= take
 
-        total_refunded = already_refunded + amount_minor
-        if total_refunded >= invoice.total_minor:
-            # Whole invoice refunded: the money is back with the customer
-            # and the debt is restored. Give the reopened invoice a FRESH
-            # due date: keeping the original one (often long past) would
-            # make the next cycle mark past_due and the same dunning tick
-            # could suspend the customer (Phase 49).
+        self._session.flush()
+        # Reopen only when no succeeded payment remains (Phase 76). Using
+        # lifetime refund history reopened an invoice during a partial refund
+        # of a fresh re-payment after an earlier full refund. The payment
+        # rows are the authority: a succeeded row still holds captured money.
+        remaining_succeeded = self._session.scalar(
+            select(func.count())
+            .select_from(Payment)
+            .where(
+                Payment.invoice_id == invoice.id,
+                Payment.status == PaymentStatus.succeeded,
+            )
+        ) or 0
+        if int(remaining_succeeded) == 0:
+            # Everything captured has been refunded: the money is back with
+            # the customer and the debt is restored. Give the reopened invoice
+            # a FRESH due date: keeping the original one (often long past)
+            # would make the next cycle mark past_due and the same dunning
+            # tick could suspend the customer (Phase 49).
             invoice.status = InvoiceStatus.open
             invoice.paid_at = None
             invoice.amount_paid_minor = 0

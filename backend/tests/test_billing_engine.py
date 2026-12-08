@@ -7,12 +7,15 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.db import get_session_factory
 from app.core.security import hash_password
-from app.models.invoices import Invoice
+from app.models.invoices import Invoice, InvoiceStatus
 from app.models.subscriptions import Subscription
 from app.models.user import User, UserRole
+from app.models.webhooks import WebhookEndpoint, WebhookEvent
 from app.services.billing_engine import issue_invoice, run_billing_cycle
 
 ADMIN = "admin@example.com"
@@ -353,6 +356,143 @@ def test_customer_cannot_change_quantity(client: TestClient) -> None:
 # --------------------------------------------------------------------------- #
 # issue_invoice direct unit check
 # --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# Phase 76: zero-invoice auto-settle and period uniqueness
+# --------------------------------------------------------------------------- #
+
+
+def _free_subscription(client: TestClient) -> tuple[dict, str]:
+    """A subscription whose invoice totals zero (100% discount)."""
+    catalog = _catalog(client)
+    _login(client, ADMIN)
+    discount = client.post(
+        "/api/v1/discounts",
+        json={
+            "code": "FREE100",
+            "name": "Free forever",
+            "type": "percent",
+            "value": 10_000,
+        },
+    ).json()
+    customer = _customer_id(client)
+    resp = client.post(
+        "/api/v1/subscriptions",
+        json={
+            "customer_id": customer,
+            "plan_id": catalog["plan_id"],
+            "price_id": catalog["price_id"],
+            "tax_rate_id": catalog["tax_rate_id"],
+            "discount_id": discount["id"],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json(), customer
+
+
+def test_zero_total_invoice_is_settled_at_issuance_and_never_dunned(
+    client: TestClient,
+) -> None:
+    sub, _customer = _free_subscription(client)
+    invoice = client.get(
+        "/api/v1/invoices", params={"subscription_id": sub["id"]}
+    ).json()[0]
+    assert invoice["total_minor"] == 0
+    assert invoice["status"] == "paid"
+    assert invoice["amount_paid_minor"] == 0
+    assert invoice["paid_at"] is not None
+
+    # Even if the document is somehow overdue, a settled invoice is not a
+    # dunning target and the subscription must stay active.
+    factory = get_session_factory()
+    session = factory()
+    try:
+        row = session.get(Invoice, UUID(invoice["id"]))
+        assert row is not None
+        row.due_date = datetime.now(UTC) - timedelta(days=10)
+        session.commit()
+    finally:
+        session.close()
+    stats = _run_cycle()
+    assert stats["past_due_marked"] == 0
+    assert client.get(f"/api/v1/subscriptions/{sub['id']}").json()["status"] == "active"
+
+
+def test_zero_total_invoice_emits_invoice_paid(client: TestClient) -> None:
+    # Subscribe an endpoint before issuance so the event is persisted.
+    _login(client, ADMIN)
+    sub_customer = _customer_id(client)
+    factory = get_session_factory()
+    session = factory()
+    try:
+        session.add(
+            WebhookEndpoint(
+                customer_id=UUID(sub_customer),
+                url="https://example.com/invoice-paid",
+                events=["invoice.paid"],
+                secret_encrypted="test",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    sub, _ = _free_subscription(client)
+    session = factory()
+    try:
+        types = {
+            event.type
+            for event in session.scalars(
+                select(WebhookEvent).where(
+                    WebhookEvent.customer_id == UUID(sub["customer_id"])
+                )
+            )
+        }
+    finally:
+        session.close()
+    assert "invoice.paid" in types
+    # The subscription is valid (the fixture produced it, not a stray row).
+    assert sub["id"]
+
+
+def test_recurring_invoice_period_unique_but_other_kinds_allowed(
+    client: TestClient,
+) -> None:
+    sub = _create_subscription(client)
+    factory = get_session_factory()
+    session = factory()
+    try:
+        original = session.scalars(
+            select(Invoice).where(Invoice.subscription_id == UUID(sub["id"]))
+        ).one()
+        fields = {
+            "subscription_id": original.subscription_id,
+            "customer_id": original.customer_id,
+            "currency": original.currency,
+            "period_start": original.period_start,
+            "period_end": original.period_end,
+            "subtotal_minor": 1,
+            "discount_minor": 0,
+            "tax_minor": 0,
+            "total_minor": 1,
+            "amount_paid_minor": 0,
+            "status": InvoiceStatus.open,
+            "issued_at": original.issued_at,
+            "due_date": original.due_date,
+        }
+
+        session.add(Invoice(number="INV-DUP-SUB", kind="subscription", **fields))
+        with pytest.raises(IntegrityError):
+            session.flush()
+        session.rollback()
+
+        # A usage invoice for the same period is a legitimate second document.
+        session.add(Invoice(number="INV-DUP-USE", kind="usage", **fields))
+        session.flush()
+        session.rollback()
+    finally:
+        session.close()
 
 
 def test_issue_invoice_stamps_due_date_from_config() -> None:

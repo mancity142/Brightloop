@@ -53,6 +53,19 @@ class Invoice(Base):
             "due_date",
             postgresql_where=text("status = 'open'"),
         ),
+        # Phase 76: one recurring invoice per subscription period. Usage and
+        # proration invoices legitimately share a period with the recurring
+        # invoice, so the uniqueness is partial by ``kind``. The row lock in
+        # the billing cycle remains the first defence; this is the database
+        # backstop against a second recurring invoice for the same window.
+        Index(
+            "uq_invoices_subscription_period",
+            "subscription_id",
+            "period_start",
+            "period_end",
+            unique=True,
+            postgresql_where=text("kind = 'subscription'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

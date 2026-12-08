@@ -137,6 +137,18 @@ def _run_cycle() -> None:
         session.close()
 
 
+def _expire_period(sub_id: str) -> None:
+    factory = get_session_factory()
+    session = factory()
+    try:
+        sub = session.get(Subscription, UUID(sub_id))
+        assert sub is not None
+        sub.current_period_end = datetime.now(UTC) - timedelta(days=1)
+        session.commit()
+    finally:
+        session.close()
+
+
 # --------------------------------------------------------------------------- #
 # Discount CRUD + validation
 # --------------------------------------------------------------------------- #
@@ -365,3 +377,142 @@ def test_compute_discount_minor_rules() -> None:
                                   has_prior_invoice=False) == 300
     assert compute_discount_minor(once_percent, subtotal_minor=99900,
                                   has_prior_invoice=True) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Phase 76: discount eligibility is re-checked at every invoice
+# --------------------------------------------------------------------------- #
+
+
+def test_deactivated_discount_stops_applying_to_renewal(client: TestClient) -> None:
+    discount = _discount(client, code="STOPRENEW")
+    sub = _subscription(client, discount_id=discount["id"])
+    first = _invoices(client, sub["id"])[0]
+    assert first["discount_minor"] == 9_990
+
+    _login(client, ADMIN)
+    assert client.patch(
+        f"/api/v1/discounts/{discount['id']}", json={"is_active": False}
+    ).status_code == 200
+    _expire_period(sub["id"])
+    _run_cycle()
+
+    renewal = next(
+        i for i in _invoices(client, sub["id"]) if i["id"] != first["id"]
+    )
+    assert renewal["discount_minor"] == 0
+    assert renewal["total_minor"] == 999_00 + 179_820 // 10
+
+
+def test_expired_discount_stops_applying_to_renewal(client: TestClient) -> None:
+    discount = _discount(
+        client,
+        code="EXPIRERENEW",
+        expires_at=(datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    )
+    sub = _subscription(client, discount_id=discount["id"])
+    first = _invoices(client, sub["id"])[0]
+    assert first["discount_minor"] == 9_990
+
+    # Expire the row after the subscription already carries the discount.
+    factory = get_session_factory()
+    session = factory()
+    try:
+        row = session.get(Discount, UUID(discount["id"]))
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        session.commit()
+    finally:
+        session.close()
+
+    _expire_period(sub["id"])
+    _run_cycle()
+    renewal = next(
+        i for i in _invoices(client, sub["id"]) if i["id"] != first["id"]
+    )
+    assert renewal["discount_minor"] == 0
+
+
+def test_cap_equality_keeps_existing_subscription_discounting(
+    client: TestClient,
+) -> None:
+    """``times_redeemed == max_redemptions`` is exhausted for NEW redemptions
+    but must keep discounting the subscription that already consumed the cap."""
+    discount = _discount(client, code="CAPEQ", max_redemptions=1)
+    sub = _subscription(client, discount_id=discount["id"])
+    assert client.get(
+        f"/api/v1/discounts/{discount['id']}"
+    ).json()["times_redeemed"] == 1
+
+    _expire_period(sub["id"])
+    _run_cycle()
+    invoices = _invoices(client, sub["id"])
+    assert len(invoices) == 2
+    renewal = next(i for i in invoices if i["period_start"] != sub["current_period_start"])
+    assert renewal["discount_minor"] == 9_990
+
+
+def test_over_cap_and_eligibility_rules_in_the_pure_helper() -> None:
+    now = datetime.now(UTC)
+    over_cap = Discount(
+        code="OVER", name="Over", type="percent", value=1000,
+        max_redemptions=1, times_redeemed=2,
+    )
+    at_cap = Discount(
+        code="ATCAP", name="At cap", type="percent", value=1000,
+        max_redemptions=1, times_redeemed=1,
+    )
+    inactive = Discount(
+        code="OFF", name="Off", type="percent", value=1000, is_active=False,
+    )
+    expired = Discount(
+        code="EXP", name="Expired", type="percent", value=1000,
+        expires_at=now - timedelta(seconds=1),
+    )
+    future = Discount(
+        code="FUT", name="Future", type="percent", value=1000,
+        expires_at=now + timedelta(days=1),
+    )
+
+    assert compute_discount_minor(over_cap, subtotal_minor=1000,
+                                  has_prior_invoice=False) == 0
+    assert compute_discount_minor(at_cap, subtotal_minor=1000,
+                                  has_prior_invoice=False) == 100
+    assert compute_discount_minor(inactive, subtotal_minor=1000,
+                                  has_prior_invoice=False) == 0
+    assert compute_discount_minor(expired, subtotal_minor=1000,
+                                  has_prior_invoice=False) == 0
+    assert compute_discount_minor(future, subtotal_minor=1000,
+                                  has_prior_invoice=False) == 100
+
+
+def test_record_redemption_is_atomic_and_refuses_past_the_cap(
+    client: TestClient,
+) -> None:
+    from app.core.errors import ValidationError
+    from app.services.discount_service import DiscountService
+
+    factory = get_session_factory()
+    session = factory()
+    try:
+        discount = Discount(
+            code="ATOMIC1", name="Atomic", type="percent", value=1000,
+            max_redemptions=1, times_redeemed=0,
+        )
+        session.add(discount)
+        session.commit()
+        service = DiscountService(session)
+
+        service.record_redemption(discount)
+        assert discount.times_redeemed == 1
+        session.commit()
+
+        # A second redemption must be refused by the conditional UPDATE, not
+        # by a stale in-memory pre-check.
+        with pytest.raises(ValidationError):
+            service.record_redemption(discount)
+        session.rollback()
+        session.refresh(discount)
+        assert discount.times_redeemed == 1
+    finally:
+        session.close()

@@ -83,6 +83,45 @@ def _create_subscription(client: TestClient) -> dict:
     return resp.json()
 
 
+def _create_priced_subscription(client: TestClient, *, unit: int = 25) -> dict:
+    """A subscription whose plan already has a usage price (Phase 76)."""
+    _login(client, ADMIN)
+    product = client.post("/api/v1/products", json={"name": "Dun Metered"}).json()
+    plan = client.post(
+        f"/api/v1/products/{product['id']}/plans",
+        json={"name": "Dun Metered Pro", "interval_unit": "month"},
+    ).json()
+    client.patch(f"/api/v1/plans/{plan['id']}", json={"status": "active"})
+    price = client.post(
+        f"/api/v1/plans/{plan['id']}/prices",
+        json={"currency": "USD", "unit_amount_minor": 499_00},
+    ).json()
+    created = client.post(
+        f"/api/v1/plans/{plan['id']}/usage-prices",
+        json={
+            "currency": "USD",
+            "metric_key": "api.calls",
+            "unit_amount_minor": unit,
+            "included_quantity": 0,
+        },
+    )
+    assert created.status_code == 201, created.text
+    resp = client.post(
+        "/api/v1/subscriptions",
+        json={
+            "customer_id": next(
+                u
+                for u in client.get("/api/v1/admin/users").json()
+                if u["email"] == CUSTOMER
+            )["id"],
+            "plan_id": plan["id"],
+            "price_id": price["id"],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
 def _invoice(client: TestClient, sub_id: str) -> dict:
     invoices = client.get(
         "/api/v1/invoices", params={"subscription_id": sub_id}
@@ -198,6 +237,8 @@ def test_full_ladder_through_suspension(
         "final_notices": 1,
         "suspensions": 1,
         "emails_queued": 4,
+        "usage_invoices": 0,
+        "usage_charges": 0,
         "skipped_locked": 0,
     }
     assert _subscription_status(client, sub["id"]) == "expired"
@@ -221,6 +262,50 @@ def test_full_ladder_through_suspension(
     suspension = next(m for m in email_sender.sent if "suspended" in m["subject"])
     assert "reactivate" not in suspension["body"].lower()
     assert "does not restart" in suspension["body"]
+
+
+def test_suspension_bills_open_usage_before_expiring(
+    client: TestClient, email_sender
+) -> None:
+    """Phase 76: service-close must not swallow metered usage.
+
+    The subscription becomes terminal (``expired``) inside the ladder, so a
+    later billing cycle would never pick its open usage segment up.
+    """
+    sub = _create_priced_subscription(client, unit=25)
+    invoice = _invoice(client, sub["id"])
+    _login(client, ADMIN)
+    recorded = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/usage",
+        json={
+            "samples": [
+                {
+                    "metric_key": "api.calls",
+                    "quantity": 4,
+                    "occurred_at": sub["current_period_start"],
+                }
+            ]
+        },
+    )
+    assert recorded.status_code == 200, recorded.text
+
+    _set_due_date(invoice["id"], _overdue(10))
+    stats = _run_ladder(email_sender)
+    assert stats["suspensions"] == 1
+    assert stats["usage_invoices"] == 1
+    assert stats["usage_charges"] == 1
+    assert _subscription_status(client, sub["id"]) == "expired"
+
+    _login(client, ADMIN)
+    usage = [
+        inv
+        for inv in client.get(
+            "/api/v1/invoices", params={"subscription_id": sub["id"]}
+        ).json()
+        if inv["kind"] == "usage"
+    ]
+    assert len(usage) == 1
+    assert usage[0]["subtotal_minor"] == 4 * 25
 
 
 def test_ladder_steps_progressively(client: TestClient, email_sender) -> None:

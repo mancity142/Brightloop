@@ -20,6 +20,7 @@ from app.core.periods import add_interval
 from app.core.proration import prorate_minor
 from app.core.security import hash_password
 from app.models.catalog import IntervalUnit, Price
+from app.models.invoices import Invoice
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.billing_engine import run_billing_cycle
@@ -234,6 +235,48 @@ def test_upgrade_preview_is_read_only_and_commit_invoices_the_difference(
     again = client.post(url, json=_change_body(setup, "Max"))
     assert again.status_code == 409
     assert len(_invoices(client, sub["id"])) == 2
+
+
+def test_proration_invoice_snapshots_the_new_plan_and_quantity(
+    client: TestClient,
+) -> None:
+    """Phase 76: the proration document must freeze the plan it pays for.
+
+    The change used to issue the invoice before mutating the subscription, so
+    the JSONB snapshot named the OLD plan/price/quantity on a charge computed
+    from the NEW plan.
+    """
+    setup = _setup(client)
+    sub = _subscribe(client, setup, "Pro")
+    _shift_period(sub["id"], start_days=-20, end_days=10)
+
+    commit = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/plan-change",
+        json={"plan_id": setup["plans"]["Max"]["plan_id"], "quantity": 3},
+    )
+    assert commit.status_code == 200, commit.text
+    body = commit.json()
+    assert body["invoice"] is not None
+
+    factory = get_session_factory()
+    session = factory()
+    try:
+        invoice = session.get(Invoice, UUID(body["invoice"]["id"]))
+        assert invoice is not None
+        snapshot = invoice.billing_snapshot
+        assert snapshot is not None
+        subscription_snapshot = snapshot["subscription"]
+        assert subscription_snapshot["plan_name"] == "Max"
+        assert subscription_snapshot["plan_id"] == setup["plans"]["Max"]["plan_id"]
+        assert subscription_snapshot["price_id"] == setup["plans"]["Max"]["price_id"]
+        assert subscription_snapshot["quantity"] == 3
+        assert subscription_snapshot["unit_amount_minor"] == 2999_00
+        assert (
+            snapshot["totals"]["subtotal_minor"]
+            == body["preview"]["charge_today"]["subtotal_minor"]
+        )
+    finally:
+        session.close()
 
 
 def test_next_invoice_preview_equals_the_real_renewal(client: TestClient) -> None:

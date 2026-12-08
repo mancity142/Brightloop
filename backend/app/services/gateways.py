@@ -36,6 +36,10 @@ STRIPE_API_BASE = "https://api.stripe.com/v1"
 STRIPE_TIMEOUT_SECONDS = 15.0
 STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300  # replay window for the signed timestamp
 
+# Deterministic sandbox gateways. They are available in development/test only:
+# a production checkout must reach a real, configured gateway (Phase 76).
+SANDBOX_GATEWAY_NAMES = frozenset({"mock", "chaos"})
+
 
 class PaymentIntent(Protocol):
     gateway_payment_id: str
@@ -266,12 +270,53 @@ MANUAL_GATEWAY = "manual"
 
 
 def get_gateway(name: str) -> PaymentGateway:
+    if name in SANDBOX_GATEWAY_NAMES and get_settings().app_env == "production":
+        raise ValidationError(
+            f"Gateway {name!r} is available only outside production; configure "
+            "a real gateway for checkout.",
+            details={"field": "gateway"},
+        )
     gateway = _GATEWAYS.get(name)
     if gateway is None:
         raise ValidationError(
             f"Unknown gateway {name!r}.", details={"field": "gateway"}
         )
     return gateway
+
+
+def verify_webhook_timestamp(
+    timestamp: str | None,
+    *,
+    field: str,
+    tolerance_seconds: int | None = None,
+    clock: Callable[[], float] = time.time,
+) -> None:
+    """Reject a webhook delivery whose timestamp is stale or in the future.
+
+    Razorpay and the generic gateway send a Unix-seconds timestamp header.
+    The window is measured against the configured tolerance (default 300s).
+    A missing header is tolerated by this helper for callers that do not use
+    timestamps; the HTTP routes require it (Phase 76).
+    """
+    if timestamp is None:
+        return
+    try:
+        value = int(timestamp)
+    except (TypeError, ValueError):
+        raise ValidationError(
+            "Malformed webhook timestamp.",
+            details={"field": field},
+        ) from None
+    tolerance = (
+        tolerance_seconds
+        if tolerance_seconds is not None
+        else get_settings().webhook_timestamp_tolerance_seconds
+    )
+    if abs(clock() - value) > tolerance:
+        raise ValidationError(
+            "Webhook timestamp outside the tolerance window.",
+            details={"field": field},
+        )
 
 
 def set_razorpay_gateway(gateway: RazorpayGateway) -> None:
@@ -284,9 +329,21 @@ def set_stripe_gateway(gateway: StripeGateway) -> None:
     _GATEWAYS["stripe"] = gateway
 
 
-def verify_razorpay_signature(body: bytes, signature: str) -> None:
+def verify_razorpay_signature(
+    body: bytes,
+    signature: str,
+    *,
+    timestamp: str | None = None,
+    tolerance_seconds: int | None = None,
+    clock: Callable[[], float] = time.time,
+) -> None:
     """Authenticate a Razorpay webhook: HMAC-SHA256(raw body, webhook secret)
-    in ``X-Razorpay-Signature`` (hex)."""
+    in ``X-Razorpay-Signature`` (hex).
+
+    Razorpay's signature covers the body only. Its ``X-Razorpay-Timestamp``
+    header is checked against the replay window when supplied; the HTTP route
+    requires it (Phase 76).
+    """
     secret = get_settings().razorpay_webhook_secret
     if not secret:
         raise ValidationError(
@@ -298,6 +355,12 @@ def verify_razorpay_signature(body: bytes, signature: str) -> None:
         raise ValidationError(
             "Invalid webhook signature.", details={"field": "X-Razorpay-Signature"}
         )
+    verify_webhook_timestamp(
+        timestamp,
+        field="X-Razorpay-Timestamp",
+        tolerance_seconds=tolerance_seconds,
+        clock=clock,
+    )
 
 
 def parse_razorpay_webhook(

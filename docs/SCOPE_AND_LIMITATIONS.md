@@ -620,3 +620,37 @@ path.
   the resolver's "absence means not granted"; limits are count-based and do not
   reset per period; and the model/churn/audit-retention/observability gaps are
   unchanged.
+
+### Phase 76 update (measured, 2026-12-08)
+
+- Backend: **645 backend tests passed** (30 new), `ruff` clean, `mypy`
+  clean (**135** source files), coverage **94.90%** against the 92% gate
+  (measured locally, full suite with `--cov=app`).
+- Frontend: **42 vitest tests passed**; `tsc -b` and `vite build` succeed;
+  **20 Playwright e2e tests passed** against a freshly migrated and seeded
+  `brightloop_e2e` database (including the timestamped mock webhook helper).
+- Migration `0032_invoice_period_uniqueness` applied, reverted to
+  `0031_invoice_immutability`, and re-applied on the `brightloop_mig_check`
+  scratch database; partial unique index
+  `uq_invoices_subscription_period` is present after each upgrade and absent
+  after the downgrade.
+- Phase 76 fixes the Sprint 1 P0 financial/security defects: discounts are
+  re-checked for active/expiry/cap on every invoice and the redemption counter
+  is an atomic conditional update; zero-total invoices settle at issuance and
+  emit `invoice.paid`; recurring invoices are unique per subscription period
+  at the schema level; a plan change bills old-plan usage, mutates the plan,
+  and only then issues the proration invoice so its snapshot names the new
+  plan; trial usage is free on every cancellation path; dunning bills open
+  usage before expiry; refunds are capped by captured payment capacity and
+  re-open only when no succeeded payment remains; `mock`/`chaos` gateways are
+  refused in production and production requires a configured real gateway;
+  SMTP uses an explicit verified TLS context; and generic/Razorpay webhooks
+  require a fresh timestamp within a configurable tolerance.
+- Honest gaps that remain: timestamp tolerance bounds but does not eliminate
+  same-second replay (idempotency is the second layer); discount value/expiry
+  are still immutable after creation; trial usage is free rather than metered
+  against an allowance; duplicate-period protection is partial by document
+  kind, so application paths still own usage/proration uniqueness; sandbox
+  gating is a supported-code guard, not a network egress policy; only the
+  webhook entitlement surface is enforced (Phase 75); and the model/churn/
+  audit-retention/observability gaps from Phases 72-74 are unchanged.

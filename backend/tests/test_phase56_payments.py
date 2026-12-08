@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -31,11 +33,17 @@ def _checkout(client: TestClient, invoice_id: str, gateway: str = "mock") -> dic
 def _chaos_webhook(client: TestClient, payload: dict, *, forged: bool = False):
     import json
 
+    timestamp = str(int(time.time()))
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return client.post(
         "/webhooks/chaos",
         content=raw,
-        headers={"X-Signature": "00" * 32 if forged else _sign(payload)},
+        headers={
+            "X-Signature": (
+                "00" * 32 if forged else _sign(payload, timestamp)
+            ),
+            "X-Webhook-Timestamp": timestamp,
+        },
     )
 
 

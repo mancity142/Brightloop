@@ -177,6 +177,46 @@ def test_full_refund_reopens_invoice_and_marks_payment_refunded(client: TestClie
     assert repaid["status"] == "paid"
 
 
+def test_refund_after_full_refund_and_repayment_uses_the_new_capture(
+    client: TestClient,
+) -> None:
+    """Phase 76: the refund cap is captured money, not lifetime refunds.
+
+    Previously a lifetime ``already_refunded + amount > total`` check blocked
+    refunding a legitimate second payment after an earlier full refund.
+    """
+    invoice = _paid_invoice(client)
+    total = invoice["total_minor"]
+    assert _refund(client, invoice["id"], {"amount_minor": total}).status_code == 201
+
+    # Re-pay the reopened debt with a fresh capture.
+    _login(client, STAFF)
+    repaid = client.post(
+        f"/api/v1/invoices/{invoice['id']}/payments",
+        json={"amount_minor": total},
+    )
+    assert repaid.status_code == 201, repaid.text
+    assert (
+        client.get(f"/api/v1/invoices/{invoice['id']}").json()["status"] == "paid"
+    )
+
+    # A partial refund of the NEW capture must be allowed.
+    partial = _refund(client, invoice["id"], {"amount_minor": 10_000})
+    assert partial.status_code == 201, partial.text
+    after = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert after["status"] == "paid"
+    assert _invariants()["total"] == 0
+
+    # Refunding the remainder empties the capture: the invoice reopens.
+    rest = _refund(client, invoice["id"], {"amount_minor": total - 10_000})
+    assert rest.status_code == 201, rest.text
+    reopened = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert reopened["status"] == "open"
+    assert reopened["paid_at"] is None
+    assert reopened["amount_paid_minor"] == 0
+    assert _invariants()["total"] == 0
+
+
 def test_full_refund_grants_a_fresh_due_date(client: TestClient) -> None:
     """A reopened (refunded) debt must not be instantly overdue.
 

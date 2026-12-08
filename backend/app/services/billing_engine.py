@@ -250,12 +250,18 @@ def write_invoice(
     kind: str = "subscription",
     lines: Sequence[InvoiceLineSpec] | None = None,
 ) -> Invoice:
-    """Persist an open invoice plus its line items.
+    """Persist an invoice plus its line items.
 
     ``lines`` is for metered invoices that carry one line per metric; the
     single-line arguments are the fixed/proration path. ``amounts.subtotal``
     must equal the sum of the lines - the caller computes it from them.
+
+    A zero-total invoice is settled at issuance (Phase 76): it is written
+    ``paid`` with ``amount_paid_minor == total_minor == 0`` and ``paid_at``
+    set. Otherwise a fully discounted invoice would sit ``open`` and the
+    dunning ladder would chase a customer who owes nothing.
     """
+    settled = amounts.total_minor == 0
     invoice = Invoice(
         number=next_invoice_number(session),
         subscription_id=subscription.id,
@@ -268,10 +274,11 @@ def write_invoice(
         tax_minor=amounts.tax_minor,
         total_minor=amounts.total_minor,
         amount_paid_minor=0,
-        status=InvoiceStatus.open,
+        status=InvoiceStatus.paid if settled else InvoiceStatus.open,
         kind=kind,
         issued_at=now,
         due_date=now + timedelta(days=get_settings().invoice_due_days),
+        paid_at=now if settled else None,
     )
     session.add(invoice)
     session.flush()
@@ -303,6 +310,15 @@ def write_invoice(
         data=invoice_event_data(invoice),
         occurred_at=now,
     )
+    if settled:
+        # There is no payment to announce, but the document is already paid.
+        emit_event(
+            session,
+            customer_id=invoice.customer_id,
+            event_type="invoice.paid",
+            data=invoice_event_data(invoice),
+            occurred_at=now,
+        )
     return invoice
 
 
@@ -431,18 +447,25 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
         # Metered usage for the final period is billed in arrears even though
         # no renewal invoice is issued (Phase 68). The cursor keeps the
         # segment exact after a mid-period plan change (Phase 73).
-        usage_period_end = subscription.current_period_end
-        if usage_period_end is not None:
-            usage = bill_open_usage(
-                session,
-                subscription,
-                until=usage_period_end,
-                now=now,
-            )
-            if usage.invoice is not None:
-                stats.usage_invoices += 1
-                stats.numbers.append(usage.invoice.number)
-            stats.usage_charges += usage.charges
+        if subscription.status == SubscriptionStatus.trialing:
+            # Trial usage is free (Phase 76). A scheduled cancellation during
+            # the trial ends at the trial boundary; billing to
+            # ``current_period_end`` would charge usage that the trial promised
+            # to include. Advance the cursor so nothing stays open.
+            subscription.usage_period_start = subscription.trial_ends_at or now
+        else:
+            usage_period_end = subscription.current_period_end
+            if usage_period_end is not None:
+                usage = bill_open_usage(
+                    session,
+                    subscription,
+                    until=usage_period_end,
+                    now=now,
+                )
+                if usage.invoice is not None:
+                    stats.usage_invoices += 1
+                    stats.numbers.append(usage.invoice.number)
+                stats.usage_charges += usage.charges
         previous_status = subscription.status
         assert_subscription_transition(
             subscription.status, SubscriptionStatus.canceled
