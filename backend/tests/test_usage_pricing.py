@@ -116,6 +116,27 @@ def _priced_subscription(
     return response.json()
 
 
+def _priced_trial_subscription(
+    client: TestClient,
+    *,
+    trial_days: int = 14,
+    prices: list[dict] | None = None,
+) -> dict:
+    """A trialing subscription whose plan already carries usage prices."""
+    catalog = _catalog(client, trial_days=trial_days, tax=False)
+    for spec in prices or []:
+        _usage_price(client, catalog["plan_id"], **spec)
+    body = {
+        "customer_id": _customer_id(client),
+        "plan_id": catalog["plan_id"],
+        "price_id": catalog["price_id"],
+        "tax_rate_id": catalog["tax_rate_id"],
+    }
+    response = client.post("/api/v1/subscriptions", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
 def _run_at(moment: datetime) -> dict:
     session = _session()
     try:
@@ -537,6 +558,53 @@ def test_immediate_cancellation_bills_elapsed_usage(client: TestClient) -> None:
         == 422
     )
     assert len(_invoices(client, sub["id"], kind="usage")) == 1
+
+
+def test_immediate_cancellation_during_trial_bills_no_usage(
+    client: TestClient,
+) -> None:
+    """Phase 76: trial usage is free even when the customer cancels today."""
+    sub = _priced_trial_subscription(
+        client, prices=[{"metric": "api.calls", "unit": 10}]
+    )
+    assert sub["status"] == "trialing"
+    start = _at(sub["current_period_start"])
+    _record(client, sub["id"], "api.calls", 9, start)
+
+    _login(client, CUSTOMER)
+    response = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/cancel",
+        json={"reason": "Changed mind", "at_period_end": False},
+    )
+    assert response.status_code == 200, response.text
+    assert _invoices(client, sub["id"], kind="usage") == []
+    assert _usage_charges(sub["id"]) == []
+
+
+def test_scheduled_cancellation_at_trial_end_bills_no_usage(
+    client: TestClient,
+) -> None:
+    """Phase 76: the promised free trial stays free through its boundary."""
+    sub = _priced_trial_subscription(
+        client, prices=[{"metric": "api.calls", "unit": 10}]
+    )
+    start = _at(sub["current_period_start"])
+    _record(client, sub["id"], "api.calls", 9, start)
+
+    _login(client, CUSTOMER)
+    assert (
+        client.post(
+            f"/api/v1/subscriptions/{sub['id']}/cancel",
+            json={"at_period_end": True},
+        ).status_code
+        == 200
+    )
+    stats = _run_at(_at(sub["trial_ends_at"]) + timedelta(seconds=1))
+    assert stats["scheduled_cancellations"] == 1
+    assert stats["usage_invoices"] == 0
+    assert stats["usage_charges"] == 0
+    assert _invoices(client, sub["id"], kind="usage") == []
+    assert _usage_charges(sub["id"]) == []
 
 
 def test_resume_after_the_period_ended_bills_the_closed_window(

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.user import User, UserRole
@@ -83,8 +84,9 @@ def start_checkout(
     """Start a gateway checkout; the gateway completes the payment by calling
     the signed webhook (``POST /webhooks/{gateway}``)."""
     service = PaymentService(session)
+    gateway_name = payload.gateway or get_settings().gateway_default
     payment = service.start_checkout(
-        invoice_id, actor=actor, gateway_name=payload.gateway
+        invoice_id, actor=actor, gateway_name=gateway_name
     )
     return CheckoutResponse(
         payment=payment, checkout_url=session.info.get("checkout_url")

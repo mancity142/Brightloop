@@ -9,6 +9,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from sqlalchemy import or_, update
+
 from app.core.clock import utcnow
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.money import round_half_up
@@ -17,14 +19,48 @@ from app.models.user import User, UserRole
 from app.repositories.discount_repository import DiscountRepository
 
 
+def discount_applies(discount: Discount, *, now: datetime | None = None) -> bool:
+    """Whether a stored discount still reduces a subscription invoice.
+
+    Eligibility is checked at every invoice, not only when the subscription
+    is created (Phase 76). A discount that was deactivated or expired stops
+    discounting future invoices; an already-issued invoice is immutable and
+    is never rewritten.
+
+    Cap equality is deliberately allowed: ``redeemable`` refuses a *new*
+    redemption once ``times_redeemed == max_redemptions``, and the existing
+    subscription keeps the pricing it was granted at creation. Only an
+    over-redeemed row (``>``, e.g. after a manual edit or a past race) is
+    treated as exhausted defensively.
+    """
+    if discount.is_active is False:
+        return False
+    now = now or utcnow()
+    if discount.expires_at is not None and discount.expires_at <= now:
+        return False
+    redeemed = discount.times_redeemed or 0
+    over_cap = (
+        discount.max_redemptions is not None
+        and redeemed > discount.max_redemptions
+    )
+    return not over_cap
+
+
 def compute_discount_minor(
-    discount: Discount, *, subtotal_minor: int, has_prior_invoice: bool
+    discount: Discount,
+    *,
+    subtotal_minor: int,
+    has_prior_invoice: bool,
+    now: datetime | None = None,
 ) -> int:
     """Return the discount amount for one invoice line.
 
     ``once`` duration discounts stop applying once a prior invoice exists.
-    Fixed discounts never exceed the subtotal (total can't go negative).
+    Inactive, expired and over-redeemed discounts apply nothing. Fixed
+    discounts never exceed the subtotal (total can't go negative).
     """
+    if not discount_applies(discount, now=now):
+        return 0
     if discount.duration == DiscountDuration.once and has_prior_invoice:
         return 0
     if discount.type == DiscountType.percent:
@@ -151,4 +187,32 @@ class DiscountService:
             )
 
     def record_redemption(self, discount: Discount) -> None:
-        discount.times_redeemed += 1
+        """Consume one redemption atomically, or refuse at the cap.
+
+        The pre-check in :meth:`redeemable` is not atomic: two concurrent
+        acceptances can both read ``times_redeemed < max_redemptions``. The
+        conditional ``UPDATE`` makes the database the arbiter, so the counter
+        can never pass the cap even under a race (Phase 76).
+        """
+        stmt = (
+            update(Discount)
+            .where(
+                Discount.id == discount.id,
+                or_(
+                    Discount.max_redemptions.is_(None),
+                    Discount.times_redeemed < Discount.max_redemptions,
+                ),
+            )
+            .values(times_redeemed=Discount.times_redeemed + 1)
+            .returning(Discount.times_redeemed)
+            .execution_options(synchronize_session=False)
+        )
+        redeemed = self._session.scalar(stmt)
+        if redeemed is None:
+            raise ValidationError(
+                "This discount has reached its redemption limit.",
+                details={"field": "discount_id"},
+            )
+        # Keep the in-session ORM object consistent with the atomic write;
+        # callers in this transaction may read ``times_redeemed`` again.
+        discount.times_redeemed = int(redeemed)

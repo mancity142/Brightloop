@@ -147,6 +147,30 @@ def test_verify_razorpay_signature_accepts_and_rejects(
         verify_razorpay_signature(body, _sign(body, "wrong"))
 
 
+def test_verify_razorpay_signature_enforces_the_timestamp_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_secret(monkeypatch, "rzp_wh_secret")
+    body = b'{"event":"payment_link.paid"}'
+    signature = _sign(body, "rzp_wh_secret")
+    now = 1_000_000.0
+    clock = lambda: now  # noqa: E731 - tiny deterministic clock
+
+    verify_razorpay_signature(
+        body, signature, timestamp="1000000", tolerance_seconds=300, clock=clock
+    )
+    for stale in ("999000", "1001000"):  # too old / too far in the future
+        with pytest.raises(ValidationError, match="tolerance"):
+            verify_razorpay_signature(
+                body, signature, timestamp=stale, tolerance_seconds=300, clock=clock
+            )
+    with pytest.raises(ValidationError, match="Malformed"):
+        verify_razorpay_signature(
+            body, signature, timestamp="not-a-time",
+            tolerance_seconds=300, clock=clock,
+        )
+
+
 def test_verify_signature_without_secret_fails_loudly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

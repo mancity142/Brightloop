@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -92,10 +93,11 @@ def _invoice(client: TestClient, sub_id: str) -> dict:
     return invoices[0]
 
 
-def _sign(payload: dict) -> str:
+def _sign(payload: dict, timestamp: str) -> str:
     raw = TestClientJSON(payload)
+    signed = f"{timestamp}.".encode() + raw
     return hmac.new(
-        get_settings().payment_webhook_secret.encode(), raw, hashlib.sha256
+        get_settings().payment_webhook_secret.encode(), signed, hashlib.sha256
     ).hexdigest()
 
 
@@ -105,11 +107,23 @@ def TestClientJSON(payload: dict) -> bytes:
     return json.dumps(payload, separators=(",", ":")).encode()
 
 
-def _send_webhook(client: TestClient, payload: dict, *, signature: str | None = None):
+def _send_webhook(
+    client: TestClient,
+    payload: dict,
+    *,
+    signature: str | None = None,
+    timestamp: str | None = None,
+):
+    timestamp = timestamp or str(int(time.time()))
     return client.post(
         "/webhooks/mock",
         content=TestClientJSON(payload),
-        headers={"X-Signature": signature if signature is not None else _sign(payload)},
+        headers={
+            "X-Signature": (
+                signature if signature is not None else _sign(payload, timestamp)
+            ),
+            "X-Webhook-Timestamp": timestamp,
+        },
     )
 
 
@@ -214,6 +228,17 @@ def test_mock_checkout_creates_pending_payment(client: TestClient) -> None:
     assert current["amount_paid_minor"] == 0
 
 
+def test_checkout_uses_the_configured_default_gateway(client: TestClient) -> None:
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _login(client, CUSTOMER)
+    # Omitting the gateway is what the frontend now does; in the test
+    # environment GATEWAY_DEFAULT is the mock gateway.
+    resp = client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["payment"]["gateway"] == "mock"
+
+
 def test_webhook_completes_checkout_and_flips_past_due_to_active(
     client: TestClient,
 ) -> None:
@@ -301,6 +326,68 @@ def test_webhook_invalid_signature_rejected(client: TestClient) -> None:
     # Nothing applied.
     current = client.get(f"/api/v1/invoices/{invoice['id']}").json()
     assert current["amount_paid_minor"] == 0
+
+
+def test_webhook_missing_timestamp_rejected(client: TestClient) -> None:
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _login(client, CUSTOMER)
+    checkout = client.post(
+        f"/api/v1/invoices/{invoice['id']}/pay", json={"gateway": "mock"}
+    ).json()
+    payload = {
+        "gateway_payment_id": checkout["payment"]["gateway_payment_id"],
+        "amount_minor": 999_00,
+        "status": "succeeded",
+    }
+    timestamp = str(int(time.time()))
+    resp = client.post(
+        "/webhooks/mock",
+        content=TestClientJSON(payload),
+        headers={"X-Signature": _sign(payload, timestamp)},
+    )
+    assert resp.status_code == 400
+    assert "X-Webhook-Timestamp" in resp.text
+    # Nothing applied.
+    current = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert current["amount_paid_minor"] == 0
+
+
+def test_webhook_stale_timestamp_rejected(client: TestClient) -> None:
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _login(client, CUSTOMER)
+    checkout = client.post(
+        f"/api/v1/invoices/{invoice['id']}/pay", json={"gateway": "mock"}
+    ).json()
+    payload = {
+        "gateway_payment_id": checkout["payment"]["gateway_payment_id"],
+        "amount_minor": 999_00,
+        "status": "succeeded",
+    }
+    stale = str(int(time.time()) - 10_000)
+    resp = _send_webhook(client, payload, timestamp=stale)
+    assert resp.status_code == 400
+    assert "tolerance" in resp.text.lower()
+    current = client.get(f"/api/v1/invoices/{invoice['id']}").json()
+    assert current["amount_paid_minor"] == 0
+
+
+def test_webhook_future_timestamp_rejected(client: TestClient) -> None:
+    sub = _subscription(client)
+    invoice = _invoice(client, sub["id"])
+    _login(client, CUSTOMER)
+    checkout = client.post(
+        f"/api/v1/invoices/{invoice['id']}/pay", json={"gateway": "mock"}
+    ).json()
+    payload = {
+        "gateway_payment_id": checkout["payment"]["gateway_payment_id"],
+        "amount_minor": 999_00,
+        "status": "succeeded",
+    }
+    future = str(int(time.time()) + 10_000)
+    resp = _send_webhook(client, payload, timestamp=future)
+    assert resp.status_code == 400
 
 
 def test_webhook_amount_mismatch_rejected(client: TestClient) -> None:

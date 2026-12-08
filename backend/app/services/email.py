@@ -8,6 +8,7 @@ in development it relays through Mailpit over plain SMTP.
 from __future__ import annotations
 
 import smtplib
+import ssl
 from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import Protocol
@@ -91,9 +92,17 @@ class SmtpEmailSender:
             )
         try:
             s: smtplib.SMTP
+            # Explicit verified context (Phase 76). Passing no context lets
+            # smtplib fall back to its own defaults, and ``starttls()`` without
+            # one historically allowed an unverified handshake. Both paths now
+            # verify the server certificate and hostname.
+            tls_context = ssl.create_default_context()
             if self._settings.smtp_tls == "ssl":
                 s = smtplib.SMTP_SSL(
-                    self._settings.smtp_host, self._settings.smtp_port, timeout=10
+                    self._settings.smtp_host,
+                    self._settings.smtp_port,
+                    timeout=10,
+                    context=tls_context,
                 )
             else:
                 s = smtplib.SMTP(
@@ -101,7 +110,7 @@ class SmtpEmailSender:
                 )
             with s:
                 if self._settings.smtp_tls == "starttls":
-                    s.starttls()
+                    s.starttls(context=tls_context)
                 if self._settings.smtp_user and self._settings.smtp_password:
                     s.login(self._settings.smtp_user, self._settings.smtp_password)
                 s.sendmail(

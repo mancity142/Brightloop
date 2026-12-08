@@ -353,7 +353,13 @@ class SubscriptionService:
         # Immediate cancellation closes the open usage segment at the
         # cancellation instant, so metered consumption up to now is billed in
         # arrears (Phase 68) under the plan that governed it (Phase 73).
-        bill_open_usage(self._session, subscription, until=now, now=now)
+        # Trial usage is free (Phase 76): cancelling during the trial must not
+        # turn the free trial into an arrears invoice. Advancing the cursor
+        # keeps the window closed even if the status is ever inspected later.
+        if subscription.status == SubscriptionStatus.trialing:
+            subscription.usage_period_start = now
+        else:
+            bill_open_usage(self._session, subscription, until=now, now=now)
         self._transition(subscription, SubscriptionStatus.canceled)
         subscription.canceled_at = now
         subscription.canceled_reason = reason
@@ -699,8 +705,22 @@ class SubscriptionService:
         old_unit_amount_minor = subscription.unit_amount_minor
         old_quantity = subscription.quantity
         invoice = None
+        # Close the old-plan usage segment at the change instant, under the
+        # old plan (Phase 73). Without this the old plan's prices were never
+        # applied and the whole period was later billed under the new plan.
+        # A trialing subscription has no metered arrears in the prepaid model.
+        if subscription.status != SubscriptionStatus.trialing:
+            bill_open_usage(self._session, subscription, until=now, now=now)
+        # Apply the new plan BEFORE the proration invoice is issued (Phase 76).
+        # The invoice snapshot reads the subscription's live plan/price/
+        # quantity, so issuing first froze the OLD plan on a document that
+        # covers the NEW plan's prorated charge. Usage has already been billed
+        # under the old plan above, so the snapshot is the only reader left.
+        subscription.plan_id = plan.id
+        subscription.price_id = price.id
+        subscription.unit_amount_minor = price.unit_amount_minor
+        subscription.quantity = new_quantity
         if preview.charge_today.subtotal_minor > 0:
-            old_name = old_plan.name if old_plan is not None else "current plan"
             invoice = issue_proration_invoice(
                 self._session,
                 subscription,
@@ -709,20 +729,10 @@ class SubscriptionService:
                 period_end=preview.period_end,
                 now=now,
                 description=(
-                    f"Prorated plan change: {old_name} -> {plan.name} "
+                    f"Prorated plan change: {old_plan.name} -> {plan.name} "
                     f"({preview.remaining_seconds // 3600}h remaining)"
                 ),
             )
-        # Close the old-plan usage segment at the change instant, under the
-        # old plan (Phase 73). Without this the old plan's prices were never
-        # applied and the whole period was later billed under the new plan.
-        # A trialing subscription has no metered arrears in the prepaid model.
-        if subscription.status != SubscriptionStatus.trialing:
-            bill_open_usage(self._session, subscription, until=now, now=now)
-        subscription.plan_id = plan.id
-        subscription.price_id = price.id
-        subscription.unit_amount_minor = price.unit_amount_minor
-        subscription.quantity = new_quantity
         # Durable history: written unconditionally, unlike the webhook event,
         # which is skipped when the customer has no endpoint (Phase 66).
         record_plan_change(

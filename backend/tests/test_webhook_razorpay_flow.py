@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 from typing import Any
 
 import httpx
@@ -133,8 +134,54 @@ def _rzp_webhook(
     ).encode()
     sig = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return client.post(
-        "/webhooks/razorpay", content=body, headers={"X-Razorpay-Signature": sig}
+        "/webhooks/razorpay",
+        content=body,
+        headers={
+            "X-Razorpay-Signature": sig,
+            "X-Razorpay-Timestamp": str(int(time.time())),
+        },
     )
+
+
+def _razorpay_body() -> bytes:
+    return json.dumps(
+        {
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {
+                    "entity": {"id": "plink_test_1", "amount": 999_00}
+                }
+            },
+        }
+    ).encode()
+
+
+def test_razorpay_webhook_requires_a_timestamp_header(client: TestClient) -> None:
+    body = _razorpay_body()
+    sig = hmac.new(RZP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    resp = client.post(
+        "/webhooks/razorpay",
+        content=body,
+        headers={"X-Razorpay-Signature": sig},
+    )
+    assert resp.status_code == 400
+    assert "X-Razorpay-Timestamp" in resp.text
+
+
+def test_razorpay_webhook_rejects_a_stale_timestamp(client: TestClient) -> None:
+    body = _razorpay_body()
+    sig = hmac.new(RZP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    stale = str(int(time.time()) - 10_000)
+    resp = client.post(
+        "/webhooks/razorpay",
+        content=body,
+        headers={
+            "X-Razorpay-Signature": sig,
+            "X-Razorpay-Timestamp": stale,
+        },
+    )
+    assert resp.status_code == 400
+    assert "tolerance" in resp.text.lower()
 
 
 def test_razorpay_checkout_and_webhook_pay_invoice(
@@ -184,6 +231,9 @@ def test_razorpay_checkout_and_webhook_pay_invoice(
     resp = client.post(
         "/webhooks/razorpay",
         content=body,
-        headers={"X-Razorpay-Signature": "00" * 32},
+        headers={
+            "X-Razorpay-Signature": "00" * 32,
+            "X-Razorpay-Timestamp": str(int(time.time())),
+        },
     )
     assert resp.status_code == 400

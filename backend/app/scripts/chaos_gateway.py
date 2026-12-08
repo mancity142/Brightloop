@@ -9,8 +9,9 @@ kinds of callback sequences a hostile or unreliable gateway produces:
     out_of_order         success first, stale failure afterwards
     invalid_signature    a forged body (must be rejected)
 
-It signs the raw body with ``PAYMENT_WEBHOOK_SECRET`` exactly like the real
-gateway callback and reports every HTTP result. Example (API on :8000):
+It signs ``"<timestamp>.<raw body>"`` with ``PAYMENT_WEBHOOK_SECRET`` and
+sends ``X-Webhook-Timestamp``, exactly like the generic gateway callback
+(Phase 76), and reports every HTTP result. Example (API on :8000):
 
     uv run python -m app.scripts.chaos_gateway \
         --ref chaospay_abc --amount 99900 --scenario failure_then_success
@@ -25,6 +26,7 @@ import hashlib
 import hmac
 import json
 import sys
+import time
 
 import httpx
 
@@ -58,15 +60,21 @@ def _post(
         },
         separators=(",", ":"),
     ).encode()
+    timestamp = str(int(time.time()))
+    signed = f"{timestamp}.".encode() + body
     signature = hmac.new(
-        get_settings().payment_webhook_secret.encode(), body, hashlib.sha256
+        get_settings().payment_webhook_secret.encode(), signed, hashlib.sha256
     ).hexdigest()
     if forge_signature:
         signature = "00" * 32
     response = client.post(
         f"{base_url.rstrip('/')}/webhooks/chaos",
         content=body,
-        headers={"X-Signature": signature, "Content-Type": "application/json"},
+        headers={
+            "X-Signature": signature,
+            "X-Webhook-Timestamp": timestamp,
+            "Content-Type": "application/json",
+        },
     )
     return response.status_code
 

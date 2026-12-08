@@ -90,6 +90,7 @@ def test_webhook_flow_counts_applied_and_replay(
     import hashlib
     import hmac as hmac_lib
     import json as json_lib
+    import time as time_lib
 
     from app.core.config import get_settings
 
@@ -110,13 +111,16 @@ def test_webhook_flow_counts_applied_and_replay(
             "status": "succeeded",
         }
     ).encode()
+    timestamp = str(int(time_lib.time()))
+    signed = f"{timestamp}.".encode() + body
     sig = hmac_lib.new(
-        get_settings().payment_webhook_secret.encode(), body, hashlib.sha256
+        get_settings().payment_webhook_secret.encode(), signed, hashlib.sha256
     ).hexdigest()
-    resp = client.post("/webhooks/mock", content=body, headers={"X-Signature": sig})
+    headers = {"X-Signature": sig, "X-Webhook-Timestamp": timestamp}
+    resp = client.post("/webhooks/mock", content=body, headers=headers)
     assert resp.status_code == 200, resp.text
     # Replay.
-    resp = client.post("/webhooks/mock", content=body, headers={"X-Signature": sig})
+    resp = client.post("/webhooks/mock", content=body, headers=headers)
     assert resp.status_code == 200, resp.text
     text = render_domain_counters()
     assert 'bl_webhooks_total{gateway="mock",result="applied"} 1' in text

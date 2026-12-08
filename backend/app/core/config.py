@@ -87,6 +87,13 @@ class Settings(BaseSettings):
 
     # -- Payments ------------------------------------------------------------
     payment_webhook_secret: str = "dev-only-webhook-secret-0123456789abcdef"
+    # Checkout gateway used when the API caller does not name one. ``mock`` and
+    # ``chaos`` are dev/test-only; production refuses to boot with them so a
+    # fake capture can never be mistaken for a real payment (Phase 76).
+    gateway_default: str = "mock"
+    # Webhook replay window: a delivery whose timestamp is older (or further
+    # in the future) than this is rejected (Phase 76).
+    webhook_timestamp_tolerance_seconds: int = 300
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
@@ -150,4 +157,25 @@ def get_settings() -> Settings:
             )
         settings.cookie_secure = True
         settings.debug = False
+        if settings.gateway_default not in ("razorpay", "stripe"):
+            raise RuntimeError(
+                "APP_ENV=production requires GATEWAY_DEFAULT to be a real "
+                "gateway (razorpay or stripe); mock/chaos are dev/test only."
+            )
+        if settings.gateway_default == "razorpay" and not (
+            settings.razorpay_key_id
+            and settings.razorpay_key_secret
+            and settings.razorpay_webhook_secret
+        ):
+            raise RuntimeError(
+                "GATEWAY_DEFAULT=razorpay requires RAZORPAY_KEY_ID, "
+                "RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET."
+            )
+        if settings.gateway_default == "stripe" and not (
+            settings.stripe_secret_key and settings.stripe_webhook_secret
+        ):
+            raise RuntimeError(
+                "GATEWAY_DEFAULT=stripe requires STRIPE_SECRET_KEY and "
+                "STRIPE_WEBHOOK_SECRET."
+            )
     return settings

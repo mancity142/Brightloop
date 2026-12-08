@@ -2,17 +2,22 @@
 
 Two authenticators, one per gateway family (DECISIONS-027):
 
-- ``mock`` (and any custom gateway): HMAC-SHA256 hex of the raw body in
-  ``X-Signature``, computed with ``PAYMENT_WEBHOOK_SECRET``.
+- ``mock`` (and any custom gateway): HMAC-SHA256 hex of
+  ``"<timestamp>.<raw body>"`` in ``X-Signature``, computed with
+  ``PAYMENT_WEBHOOK_SECRET``; ``X-Webhook-Timestamp`` is required.
 - ``razorpay``: HMAC-SHA256 hex of the raw body in
   ``X-Razorpay-Signature``, computed with ``RAZORPAY_WEBHOOK_SECRET``;
-  the Razorpay event envelope is normalized before processing.
+  ``X-Razorpay-Timestamp`` is required and checked against the replay
+  window. The Razorpay event envelope is normalized before processing.
 - ``stripe``: Stripe's signed header (``t=<ts>,v1=<hex>``, HMAC-SHA256 of
   ``"<t>.<body>"`` with a timestamp tolerance) in ``Stripe-Signature``,
   computed with ``STRIPE_WEBHOOK_SECRET``; the event envelope is
   normalized before processing.
 
-No session auth: the signature is the authenticator.
+No session auth: the signature is the authenticator. Timestamp headers make
+a captured delivery unusable after the configured tolerance (Phase 76);
+within the window, idempotency still applies rather than inventing a second
+payment.
 """
 
 from __future__ import annotations
@@ -46,7 +51,9 @@ def _authenticate_and_apply(
     gateway_name: str,
     body: bytes,
     x_signature: str | None,
+    x_webhook_timestamp: str | None,
     x_razorpay_signature: str | None,
+    x_razorpay_timestamp: str | None,
     stripe_signature: str | None,
 ) -> Payment:
     """Verify the gateway's signature, normalize the event, apply it.
@@ -60,7 +67,14 @@ def _authenticate_and_apply(
                 "Missing X-Razorpay-Signature header.",
                 details={"field": "X-Razorpay-Signature"},
             )
-        verify_razorpay_signature(body, x_razorpay_signature)
+        if not x_razorpay_timestamp:
+            raise ValidationError(
+                "Missing X-Razorpay-Timestamp header.",
+                details={"field": "X-Razorpay-Timestamp"},
+            )
+        verify_razorpay_signature(
+            body, x_razorpay_signature, timestamp=x_razorpay_timestamp
+        )
         ref, amount_minor, status, decline_code, decline_message = (
             parse_razorpay_webhook(body)
         )
@@ -79,8 +93,17 @@ def _authenticate_and_apply(
             raise ValidationError(
                 "Missing X-Signature header.", details={"field": "X-Signature"}
             )
+        if not x_webhook_timestamp:
+            raise ValidationError(
+                "Missing X-Webhook-Timestamp header.",
+                details={"field": "X-Webhook-Timestamp"},
+            )
         service = PaymentService(session)
-        service.verify_webhook_signature(body=body, signature=x_signature)
+        service.verify_webhook_signature(
+            body=body,
+            signature=x_signature,
+            timestamp=x_webhook_timestamp,
+        )
         payload = WebhookPayload.model_validate_json(body)
         ref, amount_minor, status = (
             payload.gateway_payment_id,
@@ -106,13 +129,26 @@ async def receive_webhook(
     request: Request,
     session: Annotated[Session, Depends(get_db)],
     x_signature: Annotated[str | None, Header(alias="X-Signature")] = None,
+    x_webhook_timestamp: Annotated[
+        str | None, Header(alias="X-Webhook-Timestamp")
+    ] = None,
     x_razorpay_signature: Annotated[str | None, Header(alias="X-Razorpay-Signature")] = None,
+    x_razorpay_timestamp: Annotated[
+        str | None, Header(alias="X-Razorpay-Timestamp")
+    ] = None,
     stripe_signature: Annotated[str | None, Header(alias="Stripe-Signature")] = None,
 ) -> Payment:
     body = await request.body()
     try:
         payment = _authenticate_and_apply(
-            session, gateway_name, body, x_signature, x_razorpay_signature, stripe_signature
+            session,
+            gateway_name,
+            body,
+            x_signature,
+            x_webhook_timestamp,
+            x_razorpay_signature,
+            x_razorpay_timestamp,
+            stripe_signature,
         )
     except (ValidationError, NotFoundError, ConflictError):
         # Any authenticated-gateway rejection (bad/missing signature, malformed

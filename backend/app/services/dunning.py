@@ -179,6 +179,7 @@ def run_dunning_ladder(
     schedule = parse_schedule(get_settings().dunning_schedule_days)
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
                              "suspensions": 0, "emails_queued": 0,
+                             "usage_invoices": 0, "usage_charges": 0,
                              "skipped_locked": 0}
 
     # One dunning run at a time (Phase 58). A second concurrent run returns
@@ -293,6 +294,19 @@ def run_dunning_ladder(
             elif kind == DunningKind.final_notice:
                 stats["final_notices"] += 1
             else:  # suspend
+                # Bill the open metered segment BEFORE the subscription is
+                # expired (Phase 76). Suspension closes service; usage already
+                # consumed must still be invoiced, and doing it after the
+                # status transition would leave no later billing cycle to
+                # pick it up (only active/past_due periods are renewed).
+                from app.services.usage_billing import bill_open_usage
+
+                usage = bill_open_usage(
+                    session, subscription, until=now, now=now
+                )
+                if usage.invoice is not None:
+                    stats["usage_invoices"] += 1
+                stats["usage_charges"] += usage.charges
                 previous_status = subscription.status
                 assert_subscription_transition(
                     subscription.status, SubscriptionStatus.expired
