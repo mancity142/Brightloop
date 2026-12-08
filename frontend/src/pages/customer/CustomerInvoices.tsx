@@ -36,12 +36,16 @@ export function CustomerInvoices() {
     setNotice(null);
     setPayingId(invoice.id);
     try {
-      const checkout = await paymentsApi.checkout(invoice.id, "mock");
-      // The mock gateway completes through the signed webhook; in this phase
-      // the checkout response confirms the intent was created.
+      const checkout = await paymentsApi.checkout(invoice.id);
+      // Gateway callbacks settle the invoice asynchronously. The backend
+      // chooses the configured gateway; production refuses sandbox ones.
+      const where =
+        checkout.checkout_url === null
+          ? "Continue in the payment window"
+          : "Continue in the hosted checkout";
       setNotice(
         `Payment started (ref ${checkout.payment.gateway_payment_id ?? ""}). ` +
-          "Complete it in the mock checkout and your invoice updates automatically.",
+          `${where}; your invoice updates automatically once the gateway confirms it.`,
       );
       await reload();
     } catch (err) {

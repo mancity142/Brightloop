@@ -133,8 +133,16 @@ export const invoicesApi = {
 
 export const paymentsApi = {
   list: () => api.get<Payment[]>("/payments"),
-  checkout: (invoiceId: string, gateway: "mock" | "razorpay" | "stripe") =>
-    api.post<CheckoutResponse>(`/invoices/${invoiceId}/pay`, { gateway }),
+  // Omit the gateway to use the backend's configured default. Production
+  // rejects mock/chaos, so the UI must not hardcode a sandbox gateway.
+  checkout: (
+    invoiceId: string,
+    gateway?: "mock" | "chaos" | "razorpay" | "stripe",
+  ) =>
+    api.post<CheckoutResponse>(
+      `/invoices/${invoiceId}/pay`,
+      gateway ? { gateway } : {},
+    ),
 };
 
 export const reconciliationApi = {
