@@ -4179,3 +4179,103 @@ DECISIONS-084.
   that requires a deliberate data migration, not a code default.
 - **Other gaps remain.** Audit retention/archival, observability/tracing and a
   served churn model are still absent.
+
+## Phase 76 - Sprint 1: P0 financial and security fixes (2026-12-08)
+
+**Status**: Done as a **correctness hardening pass**, not a new product
+surface. The fixes close bugs that could silently lose money or trust:
+discounts outliving their eligibility, zero-value invoices entering dunning,
+duplicate recurring invoices for one period, a wrong plan frozen on a
+proration document, trial/usage billing disagreement, usage lost at
+suspension, a refund cap that blocked fresh captures, sandbox gateways in
+production, unverified SMTP TLS, and replayable webhook deliveries. Rationale
+in DECISIONS-085.
+
+**Done**
+
+- **Discount eligibility is enforced on every invoice.** `discount_applies`
+  rejects inactive, expired and over-redeemed rows; `compute_discount_minor`
+  uses it for both quotes and invoices. Cap equality
+  (`times_redeemed == max_redemptions`) still discounts the subscription that
+  already consumed the cap; only an over-cap row is skipped defensively. The
+  redemption counter now increments through a conditional
+  `UPDATE ... RETURNING` that refuses past the cap, so two concurrent
+  acceptances cannot over-redeem.
+- **Zero-total invoices settle at issuance.** `write_invoice` writes `paid`,
+  `amount_paid_minor = 0` and `paid_at = now` when `total_minor == 0`, and
+  emits `invoice.paid` in addition to `invoice.created`. A fully discounted
+  invoice can no longer sit open and be dunned.
+- **Recurring invoice periods are unique in the database.** Migration `0032`
+  adds partial unique index
+  `uq_invoices_subscription_period(subscription_id, period_start, period_end)
+  WHERE kind = 'subscription'`. Usage and proration invoices may share the
+  period because the index is partial by kind.
+- **Plan-change order is correct.** The old-plan usage segment is billed
+  first, then the subscription's plan/price/unit/quantity are mutated, then
+  the proration invoice is issued. Its immutable `billing_snapshot` now names
+  the NEW plan, price and quantity that the charge pays for.
+- **Trial usage is free everywhere.** Immediate cancellation during a trial
+  advances the usage cursor without billing; scheduled cancellation at trial
+  end likewise advances the cursor and issues no usage invoice. Natural trial
+  end was already free.
+- **Suspension bills usage before expiry.** The dunning suspend step calls
+  `bill_open_usage(..., until=now)` before transitioning to `expired`; the
+  ladder stats gained `usage_invoices` and `usage_charges`. Without this the
+  terminal `expired` state left no later cycle to bill consumed usage.
+- **Refund room is captured money, not lifetime refunds.** Over-refund checks
+  use the sum of succeeded/refunded payment capacity (minus prior refunds per
+  payment). An invoice reopens only when no `succeeded` payment remains, so a
+  second legitimate capture can be refunded after an earlier full refund.
+- **Sandbox gateways are dev/test only.** `get_gateway` refuses `mock` and
+  `chaos` when `APP_ENV=production`. Production startup requires
+  `GATEWAY_DEFAULT` to be `razorpay` or `stripe` and requires that gateway's
+  credentials. Checkout `gateway` is now optional and resolves to
+  `GATEWAY_DEFAULT`; the customer UI no longer hardcodes `mock`.
+- **SMTP TLS is verified.** Both implicit TLS and `STARTTLS` pass an explicit
+  `ssl.create_default_context()`, enabling certificate and hostname
+  verification.
+- **Webhook deliveries have a replay window.** The generic/mock gateway signs
+  `"<timestamp>.<raw body>"` and the route requires `X-Webhook-Timestamp`.
+  Razorpay keeps its body-only HMAC and the route requires
+  `X-Razorpay-Timestamp`, checked against
+  `WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` (default 300s). Missing, malformed,
+  stale and far-future timestamps are rejected.
+
+**Verification (measured)**
+
+- **645 backend tests pass** (30 new), coverage **94.90%** against the 92%
+  gate; `ruff` clean; `mypy` clean (135 source files).
+- **Frontend**: 42 vitest tests pass; `tsc -b` and `vite build` succeed.
+- New tests cover: deactivation/expiry/cap equality/over-cap discounting and
+  the atomic counter; zero-total settle plus `invoice.paid`; no dunning of a
+  settled invoice; recurring period uniqueness with other kinds allowed;
+  proration snapshot of the new plan/quantity; free trial usage on immediate
+  and scheduled cancellation; usage billed at suspension; refund after a full
+  refund and re-payment; sandbox/production gateway gating and production
+  config; verified SMTP contexts; and missing/stale/future webhook timestamps
+  for both generic and Razorpay deliveries.
+- Migration `0032_invoice_period_uniqueness` applied, reverted to
+  `0031_invoice_immutability`, and re-applied on the
+  `brightloop_mig_check` scratch database; the partial index is present after
+  each upgrade and absent after the downgrade.
+
+**Known issues**
+
+- **Same-second replay is still possible.** Timestamp tolerance bounds replay
+  to the window; it does not make a captured delivery unusable immediately.
+  Idempotency still prevents a second payment inside the window.
+- **Discount updates remain narrow.** Only `is_active` is mutable after
+  creation; changing value/expiry still needs a new code or a deliberate data
+  migration.
+- **Trial usage is free, not metered.** There is no separate trial allowance
+  or conversion charge; the policy is simply that trial segments bill nothing.
+- **Duplicate-period protection is per kind.** The partial index intentionally
+  allows a usage and a proration invoice for the same window; uniqueness of
+  those documents relies on the application paths.
+- **Sandbox gating is configuration, not network policy.** A production
+  process can still reach a sandbox gateway if an operator deliberately
+  rewrites the registry; the guard is the supported path.
+- **Product and platform gaps remain.** Entitlement enforcement is still
+  limited to the webhook surface (Phase 75); audit retention/archival,
+  observability/tracing and a served churn model are still absent; the Phase
+  72/73 honest gaps are unchanged.

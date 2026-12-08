@@ -3709,3 +3709,111 @@ rejected: the conflict is a state/limit conflict, and 409 matches the existing
 URL/duplicate semantics.
 
 ---
+
+## DECISIONS-085 - Re-check eligibility at use, make financial side-effects atomic, and fail closed on production payments and webhook replay (Phase 76)
+
+**Date**: 2026-12-08
+
+**Context**: A Sprint 1 audit found P0 defects that were individually small but
+shared a pattern: a decision was made once (at subscription creation, at
+checkout, at webhook receipt) and never re-validated, or a side effect was
+written in an order that let the database expose a wrong state. Examples:
+deactivated/expired/capped discounts kept reducing renewals; a 100%-discounted
+invoice sat `open` and entered dunning; a retry could issue a second recurring
+invoice for one period; the proration snapshot froze the OLD plan; trial usage
+was billed on some cancellation paths; suspension threw away open usage; the
+refund cap counted lifetime refunds and blocked a fresh capture; sandbox
+gateways were reachable in production; SMTP `STARTTLS` used smtplib's default
+context; and webhook signatures were replayable because timestamps were not
+authenticated or checked.
+
+**Decision**:
+
+1. **Eligibility is a condition of use, not a creation-time grant.**
+   `discount_applies` re-checks `is_active`, `expires_at` and
+   `times_redeemed <= max_redemptions` on every invoice; `compute_discount_minor`
+   delegates to it. Cap equality is allowed because `redeemable` already
+   refuses a NEW redemption at equality and an existing subscription must keep
+   the pricing it was sold. Only `times_redeemed > max_redemptions` is skipped
+   defensively.
+2. **The redemption counter is arbitrated by the database.**
+   `record_redemption` issues `UPDATE discounts SET times_redeemed =
+   times_redeemed + 1 WHERE ... AND (max_redemptions IS NULL OR
+   times_redeemed < max_redemptions) RETURNING times_redeemed`. A pre-read is
+   not a lock; two concurrent accepts must not over-redeem.
+3. **A zero-total invoice is settled at issuance.** It is written `paid`,
+   `amount_paid_minor = 0` and `paid_at = now`, and both `invoice.created` and
+   `invoice.paid` are emitted. The dunning ladder only targets `open`
+   invoices, so a settled document is unreachable by construction.
+4. **Uniqueness belongs in the schema.** A partial unique index on
+   `(subscription_id, period_start, period_end)` where `kind = 'subscription'`
+   backs the application's row lock and period advance. Usage/proration
+   documents legitimately share the period, so the predicate is by kind.
+5. **Write side effects in the order their readers expect.** A plan change
+   bills the old-plan usage segment, mutates the subscription, then issues the
+   proration invoice; the immutable snapshot therefore describes the plan the
+   charge is for. Trial usage is free on natural end, immediate cancellation
+   and scheduled cancellation, and the usage cursor is advanced so a closed
+   trial window cannot be billed later. Suspension bills open usage to `now`
+   **before** entering the terminal `expired` state.
+6. **Refund capacity is captured money.** The cap is
+   `sum(succeeded/refunded payment.amount - refunds allocated to that payment)`;
+   an invoice reopens only when no `succeeded` payment remains. A lifetime
+   refund sum wrongly treated a fresh capture as already refunded.
+7. **Production payments fail closed.** `get_gateway` refuses `mock`/`chaos`
+   when `APP_ENV=production`, and startup requires `GATEWAY_DEFAULT` to be
+   `razorpay` or `stripe` with that gateway's credentials. Checkout omitting a
+   gateway resolves to `GATEWAY_DEFAULT`; the UI no longer hardcodes a sandbox
+   value.
+8. **TLS verification is explicit.** Both `SMTP_SSL` and `STARTTLS` receive
+   `ssl.create_default_context()`, which verifies the certificate chain and
+   hostname. Relying on smtplib defaults is not an audit-visible policy.
+9. **Webhook timestamps are authenticated and bounded.** The generic gateway
+   signs `"<timestamp>.<body>"` and requires `X-Webhook-Timestamp`. Razorpay's
+   HMAC covers the body only, so the route requires `X-Razorpay-Timestamp` and
+   checks it against `WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` (default 300s).
+   Missing, malformed, stale and far-future timestamps are rejected. Within the
+   window, idempotency still applies.
+
+**Why**: Each defect came from trusting a stale decision or an ordering that
+let a reader observe an intermediate state. Re-checking at the point of use,
+letting the database arbitrate contested counters and uniqueness, and failing
+closed when a production-safety precondition is missing are general rules that
+fix the whole class rather than one symptom. Partial uniqueness preserves
+legitimate multiple document kinds for one period; per-payment refund capacity
+preserves the ledger invariant while allowing real re-payment.
+
+**Rules**:
+- Re-validate mutable eligibility (active, expiry, cap) whenever it changes a
+  monetary outcome; never rewrite an already-issued immutable document.
+- Use a conditional write or a database constraint for counters and
+  uniqueness; a read-then-write pre-check is advisory only.
+- Bill usage before a status transition that removes the subscription from
+  future billing cycles.
+- Derive refund room from captured payment capacity, not lifetime refund
+  totals; reopen only when no captured money remains.
+- Refuse sandbox gateways and incomplete real-gateway credentials in
+  production at startup and at resolution.
+- Authenticate and bound every webhook timestamp; keep idempotency for
+  deliveries inside the window.
+- Pass an explicit verified TLS context whenever the process initiates TLS.
+
+**Verification (measured)**: **645 backend tests pass** (30 new) with
+**94.90%** coverage against the 92% gate; `ruff` and `mypy` are clean (135
+source files). Frontend: 42 vitest tests pass and `tsc -b`/`vite build`
+succeed. Migration `0032_invoice_period_uniqueness` was applied, downgraded to
+`0031_invoice_immutability`, and re-applied on `brightloop_mig_check`; the
+partial index exists after each upgrade and is absent after the downgrade.
+
+**Alternatives**: (a) check discounts only at subscription creation - rejected:
+that is the bug; (b) sum refunds over the invoice's lifetime - rejected: it
+cannot distinguish a refunded capture from a new one; (c) use a full unique
+constraint on the period - rejected: usage/proration invoices would collide;
+(d) reorder the plan change by issuing first and patching the snapshot -
+rejected: the snapshot is immutable by design and should be written once,
+correctly; (e) sign Razorpay's timestamp too - rejected: the gateway's
+signature contract covers the body only, so the timestamp is checked
+separately rather than inventing an incompatible signature; (f) allow a
+sandbox gateway in production behind a hidden flag - rejected: the safe default
+must be the only supported path; (g) keep smtplib defaults - rejected: the
+verification policy would be implicit and version-dependent.

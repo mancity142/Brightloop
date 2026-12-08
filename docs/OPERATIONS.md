@@ -625,3 +625,50 @@ state - not a fake "integrated with Vault".
   receiver ships.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.
+
+## Sprint 1 hardening (Phase 76)
+
+**Production payment configuration fails closed.** `APP_ENV=production`
+refuses to boot unless `GATEWAY_DEFAULT` is `razorpay` or `stripe`, and unless
+that gateway's credentials are present (`RAZORPAY_KEY_ID`,
+`RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, or
+`STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`). `mock` and `chaos` are
+dev/test only: `get_gateway` rejects them in production and checkout requests
+that omit a gateway resolve to `GATEWAY_DEFAULT`. If a deploy suddenly fails
+to start after changing `GATEWAY_DEFAULT`, this guard is the cause - configure
+a real gateway rather than weakening it.
+
+**Webhook timestamp window.** Generic/mock deliveries must send
+`X-Webhook-Timestamp` and sign `"<timestamp>.<raw body>"` in `X-Signature`.
+Razorpay deliveries must send `X-Razorpay-Timestamp` alongside the body HMAC
+(`X-Razorpay-Signature`). Both are checked against
+`WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` (default 300). Keep gateway hosts and
+application hosts clock-synced (NTP); a clock skew larger than the tolerance
+will reject otherwise-valid deliveries. Missing, malformed, stale and
+far-future timestamps return 400 and are not applied. Idempotency still
+prevents a second payment for a delivery replayed inside the window.
+
+**SMTP TLS verification.** With `SMTP_TLS=ssl` or `starttls`, delivery now
+uses `ssl.create_default_context()`: the server certificate chain **and**
+hostname must validate. A self-signed or mismatched certificate raises and is
+recorded by the outbox for retry, rather than being silently accepted. Mailpit
+in development remains plain SMTP. Do not disable verification to work around
+a certificate problem; fix the certificate or trust store.
+
+**Migration 0032 can fail on pre-existing duplicates.** The migration adds a
+partial unique index on recurring invoices. If a database already contains
+two `kind='subscription'` invoices for the same subscription and period, the
+index creation fails and the migration stops (transactionally). Check first:
+
+```sql
+SELECT subscription_id, period_start, period_end, count(*)
+FROM invoices
+WHERE kind = 'subscription'
+GROUP BY subscription_id, period_start, period_end
+HAVING count(*) > 1;
+```
+
+Resolve duplicates through the normal accounting process (void/credit the
+erroneous document; never delete financial history) before re-running
+`alembic upgrade head`. Usage and proration invoices are excluded by the
+partial predicate and may legitimately share the period.
