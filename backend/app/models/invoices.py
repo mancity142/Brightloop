@@ -23,7 +23,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
 
@@ -48,6 +48,8 @@ class Invoice(Base):
         Index("ix_invoices_subscription_status", "subscription_id", "status"),
         # Phase 9 (DECISIONS-020): hot-path indexes for 100k-row workloads.
         Index("ix_invoices_customer_issued", "customer_id", "issued_at"),
+        # Sprint 2 finance/AR reporting: period filters and aging scans.
+        Index("ix_invoices_issued_at", "issued_at"),
         Index(
             "ix_invoices_open_due",
             "due_date",
@@ -102,6 +104,11 @@ class Invoice(Base):
     due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Last time the invoice email was sent by staff (Sprint 2). Issuance
+    # queues the first email; this records an explicit send/re-send action.
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Immutable financial document snapshot, written at issuance (Phase 56).
     # PDF rendering reads only this object: later catalog/customer edits can
@@ -114,6 +121,13 @@ class Invoice(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    line_items: Mapped[list[InvoiceLineItem]] = relationship(
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+        order_by="InvoiceLineItem.id",
+        lazy="selectin",
     )
 
 
@@ -131,6 +145,14 @@ class InvoiceLineItem(Base):
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     # Set only on metered usage lines; the metric that produced the charge.
     metric_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Frozen variant evidence (Sprint 2); NULL for usage lines and rows that
+    # predate variants.
+    variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+
+    invoice: Mapped[Invoice] = relationship(back_populates="line_items")
 
 
 class DocumentCounter(Base):

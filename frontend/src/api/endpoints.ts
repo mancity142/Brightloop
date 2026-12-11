@@ -2,7 +2,9 @@
 
 import { api } from "./client";
 import type {
+  AnalyticsSnapshot,
   AnomalyReport,
+  ArAgingReport,
   AuditLogPage,
   AvailablePlan,
   BankStatement,
@@ -20,14 +22,18 @@ import type {
   ErasureResult,
   ForecastReport,
   Invoice,
+  OverdueInvoice,
   Payment,
+  PaymentMethod,
   Plan,
   PlanChangePreview,
   PlanChangeRequest,
   PlanChangeResult,
   Price,
   Product,
+  ProductVariant,
   Quote,
+  QuoteTemplate,
   Refund,
   Subscription,
   TaxRate,
@@ -52,7 +58,72 @@ export const authApi = {
 export const catalogApi = {
   listProducts: (offset = 0, limit = 50) =>
     api.getWithQuery<Product[]>("/products", { offset, limit }),
+  createProduct: (body: {
+    name: string;
+    description?: string | null;
+    cost_price_minor?: number;
+  }) => api.post<Product>("/products", body),
+  updateProduct: (
+    productId: string,
+    body: {
+      name?: string;
+      description?: string | null;
+      cost_price_minor?: number;
+      is_archived?: boolean;
+    },
+  ) => api.patch<Product>(`/products/${productId}`, body),
   listPlans: (productId: string) => api.get<Plan[]>(`/products/${productId}/plans`),
+  createPlan: (
+    productId: string,
+    body: {
+      name: string;
+      description?: string | null;
+      interval_unit: Plan["interval_unit"];
+      interval_count?: number;
+      trial_days?: number;
+      minimum_quantity?: number;
+      valid_from?: string | null;
+      valid_to?: string | null;
+      auto_close_on_end?: boolean;
+    },
+  ) => api.post<Plan>(`/products/${productId}/plans`, body),
+  updatePlan: (
+    planId: string,
+    body: {
+      name?: string;
+      description?: string | null;
+      trial_days?: number;
+      minimum_quantity?: number;
+      valid_from?: string | null;
+      valid_to?: string | null;
+      clear_valid_from?: boolean;
+      clear_valid_to?: boolean;
+      auto_close_on_end?: boolean;
+      status?: Plan["status"];
+    },
+  ) => api.patch<Plan>(`/plans/${planId}`, body),
+  listVariants: (productId: string) =>
+    api.get<ProductVariant[]>(`/products/${productId}/variants`),
+  createVariant: (
+    productId: string,
+    body: {
+      name: string;
+      attribute_name?: string | null;
+      attribute_value?: string | null;
+      price_adjustment_minor?: number;
+      is_active?: boolean;
+    },
+  ) => api.post<ProductVariant>(`/products/${productId}/variants`, body),
+  updateVariant: (
+    variantId: string,
+    body: {
+      name?: string;
+      attribute_name?: string | null;
+      attribute_value?: string | null;
+      price_adjustment_minor?: number;
+      is_active?: boolean;
+    },
+  ) => api.patch<ProductVariant>(`/variants/${variantId}`, body),
   listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
   listUsagePrices: (planId: string) =>
     api.get<UsagePrice[]>(`/plans/${planId}/usage-prices`),
@@ -79,9 +150,49 @@ export const discountsApi = {
 
 export const quotesApi = {
   list: () => api.get<Quote[]>("/quotes"),
+  get: (quoteId: string) => api.get<Quote>(`/quotes/${quoteId}`),
+  create: (body: {
+    customer_id: string;
+    plan_id: string;
+    price_id: string;
+    quantity?: number;
+    discount_id?: string | null;
+    tax_rate_id?: string | null;
+    variant_id?: string | null;
+    template_id?: string | null;
+    payment_terms_days?: number | null;
+    expires_in_days?: number;
+    notes?: string | null;
+    line_items?: {
+      product_id: string;
+      variant_id?: string | null;
+      description?: string | null;
+      quantity?: number;
+      unit_amount_minor?: number;
+      tax_rate_id?: string | null;
+    }[];
+  }) => api.post<Quote>("/quotes", body),
   send: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/send`),
   accept: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/accept`),
   decline: (quoteId: string) => api.post<Quote>(`/quotes/${quoteId}/decline`),
+  listTemplates: () => api.get<QuoteTemplate[]>("/quotes/templates"),
+  createTemplate: (body: {
+    name: string;
+    description?: string | null;
+    default_plan_id?: string | null;
+    default_validity_days?: number;
+    default_payment_terms_days?: number | null;
+    is_active?: boolean;
+    line_items?: {
+      product_id: string;
+      variant_id?: string | null;
+      description: string;
+      quantity?: number;
+      unit_amount_minor: number;
+      tax_rate_id?: string | null;
+      position?: number;
+    }[];
+  }) => api.post<QuoteTemplate>("/quotes/templates", body),
 };
 
 export const subscriptionsApi = {
@@ -96,6 +207,8 @@ export const subscriptionsApi = {
     }),
   pause: (id: string) => api.post<Subscription>(`/subscriptions/${id}/pause`),
   resume: (id: string) => api.post<Subscription>(`/subscriptions/${id}/resume`),
+  undoCancel: (id: string) =>
+    api.post<Subscription>(`/subscriptions/${id}/undo-cancel`),
   previewPlanChange: (id: string, body: PlanChangeRequest) =>
     api.post<PlanChangePreview>(`/subscriptions/${id}/plan-change/preview`, body),
   changePlan: (id: string, body: PlanChangeRequest) =>
@@ -109,14 +222,38 @@ export const usageApi = {
 };
 
 export const invoicesApi = {
-  list: () => api.get<Invoice[]>("/invoices"),
+  list: (
+    filters: {
+      customer_id?: string;
+      subscription_id?: string;
+      invoice_status?: Invoice["status"];
+      start_date?: string;
+      end_date?: string;
+    } = {},
+  ) => {
+    const query: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== "") query[key] = value;
+    }
+    return api.getWithQuery<Invoice[]>("/invoices", query);
+  },
+  send: (invoiceId: string) =>
+    api.post<Invoice>(`/invoices/${invoiceId}/send`),
   void: (invoiceId: string) => api.post<Invoice>(`/invoices/${invoiceId}/void`),
   pdf: (invoiceId: string) =>
     api.downloadFile(`/invoices/${invoiceId}/pdf`),
-  recordManualPayment: (invoiceId: string, amountMinor: number, note: string | null) =>
+  recordManualPayment: (
+    invoiceId: string,
+    amountMinor: number,
+    note: string | null,
+    paymentMethod: PaymentMethod = "bank_transfer",
+    paymentDate: string | null = null,
+  ) =>
     api.post<Payment>(`/invoices/${invoiceId}/payments`, {
       amount_minor: amountMinor,
       note,
+      payment_method: paymentMethod,
+      payment_date: paymentDate,
     }),
   recordRefund: (
     invoiceId: string,
@@ -175,6 +312,42 @@ export const gdprApi = {
 export const customersApi = {
   overview: (customerId: string) =>
     api.get<CustomerOverview>(`/admin/customers/${customerId}/overview`),
+};
+
+/** Admin reporting: snapshot window/currency filters plus AR ageing and the
+ * overdue worklist with a CSV export (Sprint 2). */
+export const analyticsApi = {
+  snapshot: (
+    filters: {
+      start_date?: string;
+      end_date?: string;
+      currency?: string;
+    } = {},
+  ) => {
+    const query: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== "") query[key] = value;
+    }
+    return api.getWithQuery<AnalyticsSnapshot>("/admin/analytics", query);
+  },
+  arAging: (currency?: string) =>
+    currency === undefined || currency === ""
+      ? api.get<ArAgingReport>("/admin/analytics/ar-aging")
+      : api.getWithQuery<ArAgingReport>("/admin/analytics/ar-aging", {
+          currency,
+        }),
+  overdue: (currency?: string) =>
+    currency === undefined || currency === ""
+      ? api.get<OverdueInvoice[]>("/admin/analytics/overdue")
+      : api.getWithQuery<OverdueInvoice[]>("/admin/analytics/overdue", {
+          currency,
+        }),
+  overdueCsv: (currency?: string) =>
+    api.downloadText(
+      currency === undefined || currency === ""
+        ? "/admin/analytics/overdue.csv"
+        : `/admin/analytics/overdue.csv?currency=${encodeURIComponent(currency)}`,
+    ),
 };
 
 /** Admin-only audit trail (Phase 59): keyset-paginated, newest first. */

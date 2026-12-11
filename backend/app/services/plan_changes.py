@@ -39,6 +39,7 @@ def record_plan_change(
     new_plan: Plan,
     new_price: Price,
     new_quantity: int,
+    new_unit_amount_minor: int,
     proration_invoice: Invoice | None,
     actor_id: uuid.UUID | None,
 ) -> SubscriptionPlanChange:
@@ -49,7 +50,7 @@ def record_plan_change(
         plan=old_plan,
     )
     to_month = _monthly_minor(
-        unit_amount_minor=new_price.unit_amount_minor,
+        unit_amount_minor=new_unit_amount_minor,
         quantity=new_quantity,
         plan=new_plan,
     )
@@ -70,7 +71,7 @@ def record_plan_change(
         to_price_id=new_price.id,
         from_unit_amount_minor=old_unit_amount_minor,
         from_quantity=old_quantity,
-        to_unit_amount_minor=new_price.unit_amount_minor,
+        to_unit_amount_minor=new_unit_amount_minor,
         to_quantity=new_quantity,
         currency=subscription.currency,
         mrr_delta_minor=delta,

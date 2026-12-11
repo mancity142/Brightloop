@@ -44,6 +44,16 @@ export function AdminSubscriptions() {
     }
   }
 
+  async function undoCancel(sub: Subscription) {
+    setError(null);
+    try {
+      await subscriptionsApi.undoCancel(sub.id);
+      await reload();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String((err as Error).message));
+    }
+  }
+
   if (subs === null) {
     if (error !== null) {
       return (
@@ -64,8 +74,10 @@ export function AdminSubscriptions() {
             <th>Subscription</th>
             <th>Customer</th>
             <th>Qty</th>
+            <th>Variant</th>
             <th>Amount</th>
             <th>Current period</th>
+            <th>Ends</th>
             <th>Status</th>
             <th>Actions</th>
           </tr>
@@ -74,19 +86,26 @@ export function AdminSubscriptions() {
           {subs.map((sub) => (
             <tr key={sub.id}>
               <td>
-                <code>{sub.id.slice(0, 8)}</code>
+                <code>{sub.number ?? sub.id.slice(0, 8)}</code>
               </td>
               <td>
                 <code>{sub.customer_id.slice(0, 8)}</code>
               </td>
               <td>{sub.quantity}</td>
+              <td>{sub.variant_label ?? "-"}</td>
               <td>
                 {formatMoney(sub.unit_amount_minor, sub.currency)} / period
+                {sub.payment_terms_days !== null && (
+                  <div className="muted">
+                    Net {sub.payment_terms_days} days
+                  </div>
+                )}
               </td>
               <td>
                 {formatDate(sub.current_period_start)} –{" "}
                 {formatDate(sub.current_period_end)}
               </td>
+              <td>{formatDate(sub.ends_at)}</td>
               <td>
                 <StatusBadge value={sub.status} />
                 {sub.cancel_at_period_end && (
@@ -94,6 +113,11 @@ export function AdminSubscriptions() {
                 )}
               </td>
               <td>
+                {sub.cancel_at_period_end && (
+                  <button type="button" onClick={() => undoCancel(sub)}>
+                    Undo cancellation
+                  </button>
+                )}
                 {sub.status === "active" && (
                   <>
                     <button type="button" onClick={() => setChanging(sub)}>
@@ -151,7 +175,7 @@ export function AdminSubscriptions() {
           ))}
           {subs.length === 0 && (
             <tr>
-              <td colSpan={7} className="muted">
+              <td colSpan={9} className="muted">
                 No subscriptions yet.
               </td>
             </tr>

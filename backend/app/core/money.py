@@ -42,10 +42,22 @@ def apply_tax(net_minor: int, basis_points: int) -> tuple[int, int]:
     return tax_minor, net_minor + tax_minor
 
 
+# ISO 4217 currencies with no minor unit. Keep in sync with the frontend's
+# ``minorUnitExponent`` so emails, PDFs and the UI never disagree.
+_ZERO_DECIMAL_CURRENCIES: frozenset[str] = frozenset({"JPY", "KRW"})
+
+
+def minor_unit_exponent(currency: str) -> int:
+    """Number of fractional digits for ``currency`` (JPY/KRW = 0)."""
+    return 0 if currency.upper() in _ZERO_DECIMAL_CURRENCIES else 2
+
+
 def format_amount(amount_minor: int, currency: str) -> str:
     """Human formatting only (emails/dashboards); never used for math."""
-    digits = 0 if currency == "JPY" else 2
+    digits = minor_unit_exponent(currency)
     sign = "-" if amount_minor < 0 else ""
     magnitude = abs(amount_minor)
     major, minor = divmod(magnitude, 10**digits)
+    if digits == 0:
+        return f"{sign}{major:,} {currency}"
     return f"{sign}{major:,}.{minor:0{digits}d} {currency}"

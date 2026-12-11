@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from app.core.clock import utcnow
 from app.core.errors import ConflictError, NotFoundError, ValidationError
@@ -13,6 +14,7 @@ from app.models.catalog import (
     PlanStatus,
     Price,
     Product,
+    ProductVariant,
     TaxRate,
     UsagePrice,
 )
@@ -50,8 +52,23 @@ class CatalogService:
 
     # -- Products ---------------------------------------------------------
 
-    def create_product(self, *, name: str, description: str | None) -> Product:
-        return self._repo.create_product(name=name, description=description)
+    def create_product(
+        self,
+        *,
+        name: str,
+        description: str | None,
+        cost_price_minor: int = 0,
+    ) -> Product:
+        if cost_price_minor < 0:
+            raise ValidationError(
+                "The cost price cannot be negative.",
+                details={"field": "cost_price_minor"},
+            )
+        return self._repo.create_product(
+            name=name,
+            description=description,
+            cost_price_minor=cost_price_minor,
+        )
 
     def get_product(self, product_id: uuid.UUID) -> Product:
         product = self._repo.get_product(product_id)
@@ -68,16 +85,136 @@ class CatalogService:
         *,
         name: str | None = None,
         description: str | None = None,
+        cost_price_minor: int | None = None,
         is_archived: bool | None = None,
     ) -> Product:
         product = self.get_product(product_id)
         if name is not None:
             product.name = name
+        if cost_price_minor is not None:
+            if cost_price_minor < 0:
+                raise ValidationError(
+                    "The cost price cannot be negative.",
+                    details={"field": "cost_price_minor"},
+                )
+            product.cost_price_minor = cost_price_minor
         if is_archived is not None:
             product.is_archived = is_archived
         if description is not None:
             product.description = description or None
         return product
+
+    # -- Product variants -------------------------------------------------
+
+    def create_variant(
+        self,
+        product_id: uuid.UUID,
+        *,
+        name: str,
+        attribute_name: str | None,
+        attribute_value: str | None,
+        price_adjustment_minor: int,
+        is_active: bool,
+    ) -> ProductVariant:
+        self.get_product(product_id)
+        if self._repo.get_variant_by_name(product_id, name) is not None:
+            raise ConflictError(
+                f"A variant named {name!r} already exists on this product."
+            )
+        return self._repo.create_variant(
+            product_id=product_id,
+            name=name,
+            attribute_name=attribute_name,
+            attribute_value=attribute_value,
+            price_adjustment_minor=price_adjustment_minor,
+            is_active=is_active,
+        )
+
+    def get_variant(self, variant_id: uuid.UUID) -> ProductVariant:
+        variant = self._repo.get_variant(variant_id)
+        if variant is None:
+            raise NotFoundError("Product variant not found.")
+        return variant
+
+    def list_variants(
+        self, product_id: uuid.UUID, *, active_only: bool = False
+    ) -> list[ProductVariant]:
+        self.get_product(product_id)
+        return self._repo.list_variants_for_product(
+            product_id, active_only=active_only
+        )
+
+    def update_variant(
+        self,
+        variant_id: uuid.UUID,
+        *,
+        name: str | None = None,
+        attribute_name: str | None = None,
+        attribute_value: str | None = None,
+        price_adjustment_minor: int | None = None,
+        is_active: bool | None = None,
+    ) -> ProductVariant:
+        variant = self.get_variant(variant_id)
+        if name is not None and name != variant.name:
+            if self._repo.get_variant_by_name(variant.product_id, name) is not None:
+                raise ConflictError(
+                    f"A variant named {name!r} already exists on this product."
+                )
+            variant.name = name
+        if attribute_name is not None:
+            variant.attribute_name = attribute_name or None
+        if attribute_value is not None:
+            variant.attribute_value = attribute_value or None
+        if price_adjustment_minor is not None:
+            variant.price_adjustment_minor = price_adjustment_minor
+        if is_active is not None:
+            variant.is_active = is_active
+        return variant
+
+    def resolve_variant(
+        self, *, product_id: uuid.UUID, variant_id: uuid.UUID | None
+    ) -> ProductVariant | None:
+        """Validate that ``variant_id`` is an active variant of ``product_id``."""
+        if variant_id is None:
+            return None
+        variant = self._repo.get_variant(variant_id)
+        if variant is None or variant.product_id != product_id:
+            raise ValidationError(
+                "This variant does not belong to the selected product.",
+                details={"field": "variant_id"},
+            )
+        if not variant.is_active:
+            raise ValidationError(
+                "This product variant is no longer available.",
+                details={"field": "variant_id"},
+            )
+        return variant
+
+    # -- Sell rules -------------------------------------------------------
+
+    @staticmethod
+    def ensure_available(plan: Plan, *, at: datetime | None = None) -> None:
+        """Reject plans outside their availability window (Sprint 2)."""
+        when = at or utcnow()
+        if plan.valid_from is not None and when < plan.valid_from:
+            raise ValidationError(
+                "This plan is not available yet.",
+                details={"field": "plan_id"},
+            )
+        if plan.valid_to is not None and when >= plan.valid_to:
+            raise ValidationError(
+                "This plan is no longer available.",
+                details={"field": "plan_id"},
+            )
+
+    @staticmethod
+    def ensure_minimum_quantity(plan: Plan, quantity: int) -> None:
+        minimum = plan.minimum_quantity or 1
+        if quantity < minimum:
+            raise ValidationError(
+                f"This plan requires a minimum quantity of {minimum}.",
+                details={"field": "quantity", "minimum_quantity": minimum},
+            )
 
     # -- Plans ------------------------------------------------------------
 
@@ -90,8 +227,13 @@ class CatalogService:
         interval_unit: IntervalUnit,
         interval_count: int,
         trial_days: int,
+        minimum_quantity: int = 1,
+        valid_from: datetime | None = None,
+        valid_to: datetime | None = None,
+        auto_close_on_end: bool = False,
     ) -> Plan:
         self.get_product(product_id)  # 404 when the product is missing
+        self._ensure_window(valid_from, valid_to)
         return self._repo.create_plan(
             product_id=product_id,
             name=name,
@@ -99,7 +241,21 @@ class CatalogService:
             interval_unit=interval_unit,
             interval_count=interval_count,
             trial_days=trial_days,
+            minimum_quantity=minimum_quantity,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            auto_close_on_end=auto_close_on_end,
         )
+
+    @staticmethod
+    def _ensure_window(
+        valid_from: datetime | None, valid_to: datetime | None
+    ) -> None:
+        if valid_from is not None and valid_to is not None and valid_to <= valid_from:
+            raise ValidationError(
+                "The availability window must end after it starts.",
+                details={"field": "valid_to"},
+            )
 
     def get_plan(self, plan_id: uuid.UUID) -> Plan:
         plan = self._repo.get_plan(plan_id)
@@ -118,6 +274,12 @@ class CatalogService:
         name: str | None = None,
         description: str | None = None,
         trial_days: int | None = None,
+        minimum_quantity: int | None = None,
+        valid_from: datetime | None = None,
+        valid_to: datetime | None = None,
+        clear_valid_from: bool = False,
+        clear_valid_to: bool = False,
+        auto_close_on_end: bool | None = None,
         status: PlanStatus | None = None,
     ) -> Plan:
         plan = self.get_plan(plan_id)
@@ -138,6 +300,27 @@ class CatalogService:
             plan.name = name
         if trial_days is not None:
             plan.trial_days = trial_days
+        if minimum_quantity is not None:
+            if minimum_quantity < 1:
+                raise ValidationError(
+                    "The minimum quantity must be at least 1.",
+                    details={"field": "minimum_quantity"},
+                )
+            plan.minimum_quantity = minimum_quantity
+        # ``valid_from``/``valid_to`` are only assigned when provided; an
+        # explicit ``clear_*`` flag removes an existing boundary so the UI can
+        # reopen an availability window (Sprint 2 re-audit).
+        if clear_valid_from:
+            plan.valid_from = None
+        elif valid_from is not None:
+            plan.valid_from = valid_from
+        if clear_valid_to:
+            plan.valid_to = None
+        elif valid_to is not None:
+            plan.valid_to = valid_to
+        self._ensure_window(plan.valid_from, plan.valid_to)
+        if auto_close_on_end is not None:
+            plan.auto_close_on_end = auto_close_on_end
         if description is not None:
             plan.description = description or None
         return plan

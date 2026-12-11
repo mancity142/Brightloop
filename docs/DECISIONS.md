@@ -3818,3 +3818,111 @@ separately rather than inventing an incompatible signature; (f) allow a
 sandbox gateway in production behind a hidden flag - rejected: the safe default
 must be the only supported path; (g) keep smtplib defaults - rejected: the
 verification policy would be implicit and version-dependent.
+
+---
+
+## DECISIONS-086 - Freeze sold configuration, enforce sell rules at creation, and keep operational money dates explicit (Phase 77)
+
+**Date**: 2026-12-09
+
+**Context**: Sprint 2 adds catalogue variants, sell rules, a richer quote
+workflow, invoice send tracking and AR reporting. Each feature touches money
+or a document that must stay truthful after the catalogue changes: a plan's
+variant price can be edited, a plan can stop being sellable, a quote can expire
+after the response transaction has already decided its status, and a payment's
+real-world method/date are not the same as the row's creation time.
+
+**Decision**:
+
+1. **Sold configuration is frozen on the document.** Quotes, subscriptions and
+   invoice line items copy the variant label and the signed
+   `price_adjustment_minor` they were sold with. Editing or deactivating a
+   variant later cannot rewrite an existing offer or bill.
+2. **Sell rules are conditions of creation, not display hints.**
+   `minimum_quantity`, `valid_from` and `valid_to` are enforced when a quote or
+   subscription is created. `auto_close_on_end` is a terminal policy: the
+   billing cycle bills open usage and moves the subscription to `expired`
+   instead of renewing (`paused -> expired` was added for suspended plans).
+3. **Document numbers are transactional.** `QT-` and `SUB-` numbers come from
+   the same row-locked `document_counters` used by invoices; the counter row is
+   created with `INSERT ... ON CONFLICT DO NOTHING` before the locked update, so
+   concurrent first use cannot lose a number.
+4. **A durable expired quote is committed separately.** The request middleware
+   commits responses below 400 and rolls back everything else, so reading an
+   expired quote and persisting that fact uses its own session/transaction.
+   The middleware's all-or-nothing rule stays intact.
+5. **Quantity is changed through the plan-change workflow.** `PATCH
+   /subscriptions/{id}` refuses quantity changes with a 400 that names
+   `POST /subscriptions/{id}/plan-change`; that path already records history,
+   prorates, rebills usage and preserves the period invariants.
+6. **Payment facts are explicit.** Manual payments carry a `PaymentMethod`
+   enum (default `bank_transfer`) and an optional backdated `payment_date`;
+   statement reconciliation writes `bank_transfer` with the statement row's
+   date. The row's `created_at` remains the audit time and is never reused as
+   the money date.
+7. **Send tracking is a narrow lifecycle mutation.** `Invoice.sent_at` is added
+   to the database immutability trigger's allow-list alongside `status`,
+   `amount_paid_minor`, `paid_at`, `voided_at`, `due_date` and `updated_at`.
+   Sending queues the existing outbox email and refreshes the timestamp on an
+   explicit re-send; totals, lines and the snapshot remain immutable.
+8. **Zero-decimal formatting is one rule.** JPY/KRW render without a fractional
+   part through `core.money.minor_unit_exponent`; the invoice PDF delegates to
+   the same helper instead of carrying a second currency table.
+9. **AR reporting is derived, not estimated.** The snapshot window/currency
+   filters, ageing buckets and overdue CSV all read committed invoices and
+   payments; currencies are grouped, never summed across codes, and the window
+   actually applied is echoed in the response.
+10. **A revised plan keeps the sold variant, and the quote line is the billing
+    source.** A same-product plan change carries the subscription's frozen
+    variant label and adjustment and prices the prorated change with it; a
+    cross-product change clears the variant because it cannot belong to the new
+    product. Quote creation applies the selected template's
+    `default_validity_days` when the request omits a window, and accepting a
+    multi-line quote builds the subscription from the plan's own quote line
+    (quantity, unit amount, variant, tax), never the header snapshot. A plan
+    PATCH clears a boundary with explicit `clear_valid_from`/`clear_valid_to`
+    flags, so a previously closed availability window can be reopened.
+
+**Why**: The catalogue must be editable without making history lie, and the
+quote/subscription lifecycle must not be a second, weaker path around the
+invoice rules. Keeping the quote-expiry write separate is the smallest change
+that preserves the middleware's transaction contract. Explicit payment
+method/date and send tracking make operations auditable without widening the
+set of mutable financial fields.
+
+**Rules**:
+- Copy any sold price delta, label or term onto the document; never join back to
+  a mutable catalogue row to explain an issued amount.
+- Enforce availability rules at the write boundary; treat auto-close as a
+  terminal billing policy, not a UI flag.
+- Allocate document numbers inside the business transaction with the locked
+  counter.
+- Do not bypass the request transaction for ordinary writes; a durable fact
+  that must survive a non-2xx response gets its own explicit transaction.
+- Route quantity changes through plan change so history and proration are
+  recorded.
+- Keep the real-world money date separate from the row creation time.
+- Price a same-product plan change with the preserved variant adjustment;
+  never bill it at the bare catalogue price.
+- Build a subscription from the accepted quote's plan line, not the header
+  values, when the quote has line items.
+- Extend the invoice immutability allow-list only for genuine lifecycle fields,
+  and mirror the change in both the migration and `core/invoice_immutability.py`.
+- Centralize zero-decimal currency behaviour in `core/money.py`.
+
+**Verification (measured)**: **685 backend tests pass** at **94.74%** coverage
+against the 92% gate; `ruff` and `mypy` are clean (136 files). Frontend: **58
+vitest tests pass** across 9 files and `tsc --noEmit` is clean. Migrations
+`0033`-`0036` upgrade to head, downgrade to `0032` and re-upgrade to `0036`
+cleanly.
+
+**Alternatives**: (a) keep variant pricing as a live catalogue join - rejected:
+an issued invoice would change when a variant is edited; (b) allow quantity
+PATCH and duplicate the plan-change logic - rejected: two paths drift and one
+loses history; (c) persist quote expiry inside the rolled-back request -
+rejected: the status would disappear with the 4xx response; (d) use
+`created_at` as the payment date - rejected: backdated transfers and statement
+imports need the bank's date; (e) allow arbitrary invoice updates for send
+tracking - rejected: it weakens the immutability guarantee; (f) format
+zero-decimal currencies in the PDF only - rejected: the API and UI would
+disagree.

@@ -30,7 +30,11 @@ ALLOWED_SUBSCRIPTION_TRANSITIONS: dict[SubscriptionStatus, frozenset[Subscriptio
         {SubscriptionStatus.active, SubscriptionStatus.canceled, SubscriptionStatus.expired}
     ),
     SubscriptionStatus.paused: frozenset(
-        {SubscriptionStatus.active, SubscriptionStatus.canceled}
+        {
+            SubscriptionStatus.active,
+            SubscriptionStatus.canceled,
+            SubscriptionStatus.expired,
+        }
     ),
     SubscriptionStatus.canceled: frozenset(),
     SubscriptionStatus.expired: frozenset(),

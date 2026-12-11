@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from app.models.quotes import Quote, QuoteStatus
+from app.models.quotes import Quote, QuoteStatus, QuoteTemplate
 from app.models.subscriptions import LIVE_STATUSES, Subscription, SubscriptionStatus
 
 
@@ -35,6 +35,29 @@ class QuoteRepository:
         if status is not None:
             stmt = stmt.where(Quote.status == status)
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
+
+    # -- Templates --------------------------------------------------------
+
+    def create_template(self, **fields: object) -> QuoteTemplate:
+        template = QuoteTemplate(**fields)
+        self._session.add(template)
+        self._session.flush()
+        return template
+
+    def get_template(self, template_id: uuid.UUID) -> QuoteTemplate | None:
+        return self._session.get(QuoteTemplate, template_id)
+
+    def get_template_by_name(self, name: str) -> QuoteTemplate | None:
+        return self._session.scalar(
+            select(QuoteTemplate).where(QuoteTemplate.name == name)
+        )
+
+    def list_templates(self) -> list[QuoteTemplate]:
+        return list(
+            self._session.scalars(
+                select(QuoteTemplate).order_by(QuoteTemplate.created_at)
+            )
+        )
 
 
 class SubscriptionRepository:

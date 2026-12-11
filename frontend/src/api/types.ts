@@ -25,7 +25,20 @@ export interface Product {
   id: string;
   name: string;
   description: string | null;
+  cost_price_minor: number;
   is_archived: boolean;
+}
+
+export interface ProductVariant {
+  id: string;
+  product_id: string;
+  name: string;
+  attribute_name: string | null;
+  attribute_value: string | null;
+  price_adjustment_minor: number;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Plan {
@@ -37,6 +50,10 @@ export interface Plan {
   interval_unit: "day" | "week" | "month" | "year";
   interval_count: number;
   trial_days: number;
+  minimum_quantity: number;
+  valid_from: string | null;
+  valid_to: string | null;
+  auto_close_on_end: boolean;
 }
 
 export interface Price {
@@ -103,12 +120,39 @@ export interface Discount {
   is_active: boolean;
 }
 
+export interface QuoteLineItem {
+  id: string;
+  product_id: string | null;
+  variant_id: string | null;
+  description: string;
+  quantity: number;
+  unit_amount_minor: number;
+  tax_rate_id: string | null;
+  tax_basis_points: number;
+  line_subtotal_minor: number;
+  discount_minor: number;
+  tax_minor: number;
+  line_total_minor: number;
+  variant_label: string | null;
+  variant_price_adjustment_minor: number;
+  position: number;
+}
+
 export interface Quote {
   id: string;
+  number: string | null;
   customer_id: string;
+  created_by_id: string | null;
+  template_id: string | null;
   plan_id: string;
   price_id: string;
+  discount_id: string | null;
+  tax_rate_id: string | null;
   quantity: number;
+  variant_id: string | null;
+  variant_label: string | null;
+  variant_price_adjustment_minor: number;
+  payment_terms_days: number | null;
   status: "draft" | "sent" | "accepted" | "declined" | "expired";
   currency: string;
   unit_amount_minor: number;
@@ -116,11 +160,40 @@ export interface Quote {
   discount_minor: number;
   tax_minor: number;
   total_minor: number;
-  expires_at: string;
+  notes: string | null;
+  expires_at: string | null;
+  accepted_at: string | null;
+  created_at: string;
+  line_items: QuoteLineItem[];
+}
+
+export interface QuoteTemplateLineItem {
+  id: string;
+  product_id: string;
+  variant_id: string | null;
+  description: string;
+  quantity: number;
+  unit_amount_minor: number;
+  tax_rate_id: string | null;
+  position: number;
+}
+
+export interface QuoteTemplate {
+  id: string;
+  name: string;
+  description: string | null;
+  default_plan_id: string | null;
+  default_validity_days: number;
+  default_payment_terms_days: number | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  line_items: QuoteTemplateLineItem[];
 }
 
 export interface Subscription {
   id: string;
+  number: string | null;
   customer_id: string;
   plan_id: string;
   price_id: string;
@@ -134,6 +207,11 @@ export interface Subscription {
     | "expired";
   currency: string;
   unit_amount_minor: number;
+  variant_id: string | null;
+  variant_label: string | null;
+  variant_price_adjustment_minor: number;
+  payment_terms_days: number | null;
+  ends_at: string | null;
   current_period_start: string | null;
   current_period_end: string | null;
   trial_ends_at: string | null;
@@ -141,6 +219,7 @@ export interface Subscription {
   canceled_reason: string | null;
   /** Scheduled cancellation: service continues until the paid period ends. */
   cancel_at_period_end: boolean;
+  created_at: string;
 }
 
 export interface AvailablePlan {
@@ -152,6 +231,17 @@ export interface AvailablePlan {
   price_id: string;
   currency: string;
   unit_amount_minor: number;
+}
+
+export interface InvoiceLineItem {
+  id: string;
+  description: string;
+  quantity: number;
+  unit_amount_minor: number;
+  amount_minor: number;
+  metric_key: string | null;
+  variant_label: string | null;
+  variant_price_adjustment_minor: number;
 }
 
 export interface Invoice {
@@ -173,6 +263,8 @@ export interface Invoice {
   due_date: string;
   paid_at: string | null;
   voided_at: string | null;
+  sent_at: string | null;
+  line_items: InvoiceLineItem[];
 }
 
 export interface MoneyBreakdown {
@@ -227,6 +319,15 @@ export interface PlanChangeResult {
   preview: PlanChangePreview;
 }
 
+export type PaymentMethod =
+  | "bank_transfer"
+  | "cash"
+  | "check"
+  | "wire"
+  | "card"
+  | "upi"
+  | "other";
+
 export interface Payment {
   id: string;
   invoice_id: string;
@@ -237,6 +338,8 @@ export interface Payment {
   currency: string;
   status: "pending" | "succeeded" | "failed" | "refunded" | "unapplied";
   note: string | null;
+  payment_method: PaymentMethod | null;
+  payment_date: string | null;
   created_at: string;
   succeeded_at: string | null;
 }
@@ -301,6 +404,53 @@ export interface CustomerSubscriptionRow {
 export interface CustomerAmount {
   currency: string;
   amount_minor: number;
+}
+
+/** Admin analytics snapshot with an explicit reporting window (Sprint 2). */
+export interface AnalyticsSnapshot {
+  as_of: string;
+  window: { start_date: string; end_date: string };
+  subscription_counts: Record<string, number>;
+  mrr_by_currency: CustomerAmount[];
+  revenue_this_month_by_currency: CustomerAmount[];
+  refunds_this_month_by_currency: CustomerAmount[];
+  open_receivables_by_currency: CustomerAmount[];
+  overdue_invoices: number;
+}
+
+export interface ArAgingBucket {
+  amount_minor: number;
+  invoice_count: number;
+}
+
+export interface ArAgingCurrency {
+  currency: string;
+  current: ArAgingBucket;
+  "1_30_days": ArAgingBucket;
+  "31_60_days": ArAgingBucket;
+  "61_90_days": ArAgingBucket;
+  "90_plus_days": ArAgingBucket;
+  total_minor: number;
+  invoice_count: number;
+}
+
+export interface ArAgingReport {
+  as_of: string;
+  buckets: string[];
+  by_currency: ArAgingCurrency[];
+}
+
+export interface OverdueInvoice {
+  invoice_id: string;
+  number: string;
+  customer_id: string;
+  customer_email: string | null;
+  customer_name: string | null;
+  currency: string;
+  remaining_minor: number;
+  due_date: string | null;
+  issued_at: string | null;
+  days_overdue: number;
 }
 
 /** Aggregate totals: sums of recorded rows, never forecasts. */

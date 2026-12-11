@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
@@ -19,5 +20,48 @@ router = APIRouter(prefix="/admin/analytics", tags=["analytics"])
 def analytics_snapshot(
     session: Annotated[Session, Depends(get_db)],
     _actor: Annotated[object, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
 ) -> dict[str, object]:
-    return AnalyticsService(session).snapshot()
+    return AnalyticsService(session).snapshot(
+        start_date=start_date, end_date=end_date, currency=currency
+    )
+
+
+@router.get("/ar-aging")
+def ar_aging(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+) -> dict[str, object]:
+    """Accounts-receivable ageing buckets per currency."""
+    return AnalyticsService(session).ar_aging(currency=currency)
+
+
+@router.get("/overdue")
+def overdue_worklist(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+) -> list[dict[str, object]]:
+    """Open, past-due invoices, oldest first."""
+    return AnalyticsService(session).overdue_worklist(currency=currency)
+
+
+@router.get("/overdue.csv")
+def overdue_csv(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+) -> Response:
+    """CSV export of the overdue worklist."""
+    content = AnalyticsService(session).overdue_csv(currency=currency)
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="overdue-invoices.csv"',
+            "Cache-Control": "private, max-age=0, must-revalidate",
+        },
+    )

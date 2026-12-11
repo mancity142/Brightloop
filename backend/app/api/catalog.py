@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
-from app.models.catalog import Plan, Price, Product, UsagePrice
+from app.models.catalog import Plan, Price, Product, ProductVariant, UsagePrice
 from app.models.user import User, UserRole
 from app.schemas.catalog import (
     AvailablePlanOut,
@@ -22,6 +22,9 @@ from app.schemas.catalog import (
     ProductCreate,
     ProductOut,
     ProductUpdate,
+    ProductVariantCreate,
+    ProductVariantOut,
+    ProductVariantUpdate,
     UsagePriceCreate,
     UsagePriceOut,
 )
@@ -54,7 +57,9 @@ def create_product(
     _actor: Annotated[Product, _write_admin],
 ) -> Product:
     return CatalogService(session).create_product(
-        name=payload.name, description=payload.description
+        name=payload.name,
+        description=payload.description,
+        cost_price_minor=payload.cost_price_minor,
     )
 
 
@@ -89,6 +94,61 @@ def update_product(
 
 
 @router.post(
+    "/products/{product_id}/variants",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ProductVariantOut,
+)
+def create_variant(
+    product_id: uuid.UUID,
+    payload: ProductVariantCreate,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[ProductVariant, _write_admin],
+) -> ProductVariant:
+    return CatalogService(session).create_variant(
+        product_id,
+        name=payload.name,
+        attribute_name=payload.attribute_name,
+        attribute_value=payload.attribute_value,
+        price_adjustment_minor=payload.price_adjustment_minor,
+        is_active=payload.is_active,
+    )
+
+
+@router.get(
+    "/products/{product_id}/variants", response_model=list[ProductVariantOut]
+)
+def list_variants(
+    product_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[ProductVariant, _read_staff],
+    active_only: bool = False,
+) -> list[ProductVariant]:
+    return CatalogService(session).list_variants(
+        product_id, active_only=active_only
+    )
+
+
+@router.get("/variants/{variant_id}", response_model=ProductVariantOut)
+def get_variant(
+    variant_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[ProductVariant, _read_staff],
+) -> ProductVariant:
+    return CatalogService(session).get_variant(variant_id)
+
+
+@router.patch("/variants/{variant_id}", response_model=ProductVariantOut)
+def update_variant(
+    variant_id: uuid.UUID,
+    payload: ProductVariantUpdate,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[ProductVariant, _write_admin],
+) -> ProductVariant:
+    fields = payload.model_dump(exclude_unset=True)
+    return CatalogService(session).update_variant(variant_id, **fields)
+
+
+@router.post(
     "/products/{product_id}/plans",
     status_code=status.HTTP_201_CREATED,
     response_model=PlanOut,
@@ -106,6 +166,10 @@ def create_plan(
         interval_unit=payload.interval_unit,
         interval_count=payload.interval_count,
         trial_days=payload.trial_days,
+        minimum_quantity=payload.minimum_quantity,
+        valid_from=payload.valid_from,
+        valid_to=payload.valid_to,
+        auto_close_on_end=payload.auto_close_on_end,
     )
 
 

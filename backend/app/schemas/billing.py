@@ -12,17 +12,102 @@ from app.models.subscriptions import SubscriptionStatus
 from app.schemas.invoices import InvoiceOut
 
 
+class QuoteLineItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    product_id: uuid.UUID | None
+    variant_id: uuid.UUID | None
+    description: str
+    quantity: int
+    unit_amount_minor: int
+    tax_rate_id: uuid.UUID | None
+    tax_basis_points: int
+    line_subtotal_minor: int
+    discount_minor: int
+    tax_minor: int
+    line_total_minor: int
+    variant_label: str | None
+    variant_price_adjustment_minor: int
+    position: int
+
+
+class QuoteLineItemCreate(BaseModel):
+    product_id: uuid.UUID
+    variant_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+    quantity: int = Field(default=1, ge=1, le=1_000_000)
+    # Optional: when omitted, the variant adjustment is applied to a price
+    # resolved from the quote's plan/price for the matching product.
+    unit_amount_minor: int | None = Field(default=None, gt=0)
+    tax_rate_id: uuid.UUID | None = None
+
+
+class QuoteTemplateLineItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    product_id: uuid.UUID
+    variant_id: uuid.UUID | None
+    description: str
+    quantity: int
+    unit_amount_minor: int
+    tax_rate_id: uuid.UUID | None
+    position: int
+
+
+class QuoteTemplateLineItemCreate(BaseModel):
+    product_id: uuid.UUID
+    variant_id: uuid.UUID | None = None
+    description: str = Field(min_length=1, max_length=500)
+    quantity: int = Field(default=1, ge=1, le=1_000_000)
+    unit_amount_minor: int = Field(gt=0)
+    tax_rate_id: uuid.UUID | None = None
+    position: int = Field(default=0, ge=0)
+
+
+class QuoteTemplateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    description: str | None
+    default_plan_id: uuid.UUID | None
+    default_validity_days: int
+    default_payment_terms_days: int | None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+    line_items: list[QuoteTemplateLineItemOut] = []
+
+
+class QuoteTemplateCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    default_plan_id: uuid.UUID | None = None
+    default_validity_days: int = Field(default=30, ge=1, le=365)
+    default_payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    is_active: bool = True
+    line_items: list[QuoteTemplateLineItemCreate] = []
+
+
 class QuoteOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    number: str | None
     customer_id: uuid.UUID
     created_by_id: uuid.UUID | None
+    template_id: uuid.UUID | None
     plan_id: uuid.UUID
     price_id: uuid.UUID
     discount_id: uuid.UUID | None
     tax_rate_id: uuid.UUID | None
     quantity: int
+    variant_id: uuid.UUID | None
+    variant_label: str | None
+    variant_price_adjustment_minor: int
+    payment_terms_days: int | None
     status: QuoteStatus
     currency: str
     unit_amount_minor: int
@@ -34,6 +119,7 @@ class QuoteOut(BaseModel):
     expires_at: datetime | None
     accepted_at: datetime | None
     created_at: datetime
+    line_items: list[QuoteLineItemOut] = []
 
 
 class QuoteCreate(BaseModel):
@@ -43,8 +129,13 @@ class QuoteCreate(BaseModel):
     discount_id: uuid.UUID | None = None
     tax_rate_id: uuid.UUID | None = None
     quantity: int = Field(default=1, ge=1, le=10_000)
-    expires_in_days: int = Field(default=30, ge=1, le=365)
+    variant_id: uuid.UUID | None = None
+    template_id: uuid.UUID | None = None
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    # ``None`` falls back to the selected template's default validity, then 30.
+    expires_in_days: int | None = Field(default=None, ge=1, le=365)
     notes: str | None = Field(default=None, max_length=2000)
+    line_items: list[QuoteLineItemCreate] = []
 
 
 class QuoteListParams(BaseModel):
@@ -56,6 +147,7 @@ class SubscriptionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    number: str | None
     customer_id: uuid.UUID
     plan_id: uuid.UUID
     price_id: uuid.UUID
@@ -65,6 +157,11 @@ class SubscriptionOut(BaseModel):
     quantity: int
     currency: str
     unit_amount_minor: int
+    variant_id: uuid.UUID | None
+    variant_label: str | None
+    variant_price_adjustment_minor: int
+    payment_terms_days: int | None
+    ends_at: datetime | None
     status: SubscriptionStatus
     trial_ends_at: datetime | None
     current_period_start: datetime | None
@@ -82,6 +179,9 @@ class SubscriptionCreate(BaseModel):
     tax_rate_id: uuid.UUID | None = None
     discount_id: uuid.UUID | None = None
     quantity: int = Field(default=1, ge=1, le=10_000)
+    variant_id: uuid.UUID | None = None
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    ends_at: datetime | None = None
 
 
 class SubscriptionUpdate(BaseModel):

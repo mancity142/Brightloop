@@ -19,6 +19,8 @@ class InvoiceLineItemOut(BaseModel):
     unit_amount_minor: int
     amount_minor: int
     metric_key: str | None = None
+    variant_label: str | None = None
+    variant_price_adjustment_minor: int = 0
 
 
 class InvoiceOut(BaseModel):
@@ -42,6 +44,8 @@ class InvoiceOut(BaseModel):
     due_date: datetime
     paid_at: datetime | None
     voided_at: datetime | None
+    sent_at: datetime | None
+    line_items: list[InvoiceLineItemOut] = []
 
 
 class MessageResponse(BaseModel):

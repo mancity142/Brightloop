@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
-import type { Plan, Price, Product, TaxRate, UsagePrice } from "../../api/types";
+import type {
+  Plan,
+  Price,
+  Product,
+  ProductVariant,
+  TaxRate,
+  UsagePrice,
+} from "../../api/types";
 import { AdminCatalog } from "./AdminCatalog";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -16,6 +23,7 @@ const PRODUCT: Product = {
   id: "product-1",
   name: "Suite",
   description: null,
+  cost_price_minor: 0,
   is_archived: false,
 };
 
@@ -28,6 +36,10 @@ const PLAN: Plan = {
   interval_unit: "month",
   interval_count: 1,
   trial_days: 0,
+  minimum_quantity: 1,
+  valid_from: null,
+  valid_to: null,
+  auto_close_on_end: false,
 };
 
 const PRICE: Price = {
@@ -49,6 +61,16 @@ const USAGE_PRICE: UsagePrice = {
   created_at: "2026-12-01T00:00:00+00:00",
 };
 
+const VARIANT: ProductVariant = {
+  id: "variant-1",
+  product_id: "product-1",
+  name: "Odoo",
+  attribute_name: "Brand",
+  attribute_value: "Odoo",
+  price_adjustment_minor: 2500,
+  is_active: true,
+};
+
 const TAX: TaxRate = {
   id: "tax-1",
   name: "GST",
@@ -58,11 +80,29 @@ const TAX: TaxRate = {
   is_active: true,
 };
 
-function stubApi(usagePrices: UsagePrice[] = [USAGE_PRICE]) {
+function stubApi(
+  usagePrices: UsagePrice[] = [USAGE_PRICE],
+  variants: ProductVariant[] = [],
+) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/products?")) return jsonResponse([PRODUCT]);
     if (url.endsWith("/products/product-1/plans")) return jsonResponse([PLAN]);
+    if (url.endsWith("/products/product-1/variants")) {
+      if (init?.method === "POST") {
+        return jsonResponse(VARIANT, 201);
+      }
+      return jsonResponse(variants);
+    }
+    if (url.endsWith("/variants/variant-1")) {
+      return jsonResponse({ ...VARIANT, is_active: false });
+    }
+    if (url.endsWith("/products/product-1")) {
+      return jsonResponse({ ...PRODUCT, cost_price_minor: 2500 });
+    }
+    if (url.endsWith("/plans/plan-1")) {
+      return jsonResponse({ ...PLAN, minimum_quantity: 5 });
+    }
     if (url.endsWith("/plans/plan-1/usage-prices")) {
       if (init?.method === "POST") {
         return jsonResponse(
@@ -81,6 +121,19 @@ function stubApi(usagePrices: UsagePrice[] = [USAGE_PRICE]) {
     }
     if (url.endsWith("/taxes")) return jsonResponse([TAX]);
     return jsonResponse({}, 404);
+  });
+}
+
+function findCall(
+  fetchMock: ReturnType<typeof stubApi>,
+  predicate: (url: string, init?: RequestInit) => boolean,
+) {
+  return vi.waitFor(() => {
+    const call = fetchMock.mock.calls.find(([input, init]) =>
+      predicate(String(input), init as RequestInit | undefined),
+    );
+    expect(call).toBeTruthy();
+    return call;
   });
 }
 
@@ -105,7 +158,7 @@ describe("AdminCatalog usage prices", () => {
     render(<AdminCatalog />);
     await screen.findByText(/api\.calls:/);
 
-    fireEvent.change(screen.getByLabelText("Plan"), {
+    fireEvent.change(screen.getByLabelText("Plan for metered price"), {
       target: { value: "plan-1" },
     });
     fireEvent.change(screen.getByLabelText("Metric key"), {
@@ -121,15 +174,12 @@ describe("AdminCatalog usage prices", () => {
       screen.getByRole("button", { name: "Add metered price" }),
     );
 
-    const post = await vi.waitFor(() => {
-      const call = fetchMock.mock.calls.find(
-        ([input, init]) =>
-          String(input).endsWith("/plans/plan-1/usage-prices") &&
-          (init as RequestInit | undefined)?.method === "POST",
-      );
-      expect(call).toBeTruthy();
-      return call;
-    });
+    const post = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/plans/plan-1/usage-prices") &&
+        init?.method === "POST",
+    );
     expect((post?.[1] as RequestInit).body).toBe(
       JSON.stringify({
         currency: "INR",
@@ -149,13 +199,112 @@ describe("AdminCatalog usage prices", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
 
-    const post = await vi.waitFor(() => {
-      const call = fetchMock.mock.calls.find(([input]) =>
-        String(input).endsWith("/usage-prices/usage-1/archive"),
-      );
-      expect(call).toBeTruthy();
-      return call;
-    });
+    const post = await findCall(fetchMock, (url) =>
+      url.endsWith("/usage-prices/usage-1/archive"),
+    );
     expect((post?.[1] as RequestInit).method).toBe("POST");
+  });
+});
+
+describe("AdminCatalog Sprint 2 sell rules", () => {
+  it("saves a product cost price", async () => {
+    const fetchMock = stubApi();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminCatalog />);
+    await screen.findByText(/api\.calls:/);
+
+    fireEvent.change(screen.getByLabelText("Cost price for Suite"), {
+      target: { value: "2500" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save cost" }));
+
+    const patch = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/products/product-1") && init?.method === "PATCH",
+    );
+    expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toEqual({
+      cost_price_minor: 2500,
+    });
+  });
+
+  it("creates a product variant with a price adjustment", async () => {
+    const fetchMock = stubApi();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminCatalog />);
+    await screen.findByText(/api\.calls:/);
+
+    fireEvent.change(screen.getByLabelText("Variant name"), {
+      target: { value: "Odoo" },
+    });
+    fireEvent.change(screen.getByLabelText("Attribute name"), {
+      target: { value: "Brand" },
+    });
+    fireEvent.change(screen.getByLabelText("Attribute value"), {
+      target: { value: "Odoo" },
+    });
+    fireEvent.change(screen.getByLabelText("Price adjustment (minor)"), {
+      target: { value: "2500" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add variant" }));
+
+    const post = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/products/product-1/variants") &&
+        init?.method === "POST",
+    );
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({
+      name: "Odoo",
+      attribute_name: "Brand",
+      attribute_value: "Odoo",
+      price_adjustment_minor: 2500,
+      is_active: true,
+    });
+    expect(await screen.findByText("Odoo")).toBeTruthy();
+  });
+
+  it("deactivates a variant", async () => {
+    const fetchMock = stubApi([USAGE_PRICE], [VARIANT]);
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminCatalog />);
+    await screen.findByText("Odoo");
+
+    fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+
+    const patch = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/variants/variant-1") && init?.method === "PATCH",
+    );
+    expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toEqual({
+      is_active: false,
+    });
+  });
+
+  it("saves plan sell rules", async () => {
+    const fetchMock = stubApi();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminCatalog />);
+    await screen.findByText(/api\.calls:/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit rules" }));
+    fireEvent.change(screen.getByLabelText("Minimum quantity"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save plan rules" }));
+
+    const patch = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/plans/plan-1") && init?.method === "PATCH",
+    );
+    const body = JSON.parse(String((patch?.[1] as RequestInit).body));
+    expect(body.minimum_quantity).toBe(5);
+    expect(body.auto_close_on_end).toBe(false);
+    // Empty date inputs clear the window explicitly (null alone means
+    // "leave unchanged" for a PATCH).
+    expect(body.clear_valid_from).toBe(true);
+    expect(body.clear_valid_to).toBe(true);
   });
 });

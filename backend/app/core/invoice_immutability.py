@@ -5,9 +5,10 @@ only that object (Phase 56), but nothing stopped a direct SQL edit. Phase 74
 moves the guarantee into the database:
 
 - ``invoices_immutable`` rejects ``DELETE`` and any ``UPDATE`` that changes a
-  field other than the lifecycle/courtesy fields payments, refunds, voiding and
-  the dunning clock genuinely need: ``status``, ``amount_paid_minor``,
-  ``paid_at``, ``voided_at``, ``due_date`` and ``updated_at``.
+  field other than the lifecycle/courtesy fields payments, refunds, voiding,
+  the dunning clock and explicit send tracking genuinely need: ``status``,
+  ``amount_paid_minor``, ``paid_at``, ``voided_at``, ``due_date``, ``sent_at``
+  and ``updated_at``.
 - ``billing_snapshot`` is write-once: it may be set while it is still NULL
   (issuance attaches the snapshot just after the row is inserted) and may be
   rewritten afterwards only under the transaction-local setting
@@ -45,12 +46,12 @@ BEGIN
     -- identity of the document and may never change after issuance.
     IF (to_jsonb(NEW) - ARRAY[
             'status', 'amount_paid_minor', 'paid_at', 'voided_at',
-            'due_date', 'billing_snapshot', 'updated_at'
+            'due_date', 'billing_snapshot', 'updated_at', 'sent_at'
         ])
        IS DISTINCT FROM
        (to_jsonb(OLD) - ARRAY[
             'status', 'amount_paid_minor', 'paid_at', 'voided_at',
-            'due_date', 'billing_snapshot', 'updated_at'
+            'due_date', 'billing_snapshot', 'updated_at', 'sent_at'
         ])
     THEN
         RAISE EXCEPTION

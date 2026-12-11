@@ -153,15 +153,25 @@ def test_webhook_independence(client: TestClient) -> None:
 
 
 def test_quantity_only_change_is_recorded_as_history(client: TestClient) -> None:
-    """A seat change used to update the column and leave no trace."""
+    """A seat change goes through plan-change and writes durable history."""
     setup = _setup(client)
     sub = _subscribe(client, setup, "Pro")
 
-    response = client.patch(
+    rejected = client.patch(
         f"/api/v1/subscriptions/{sub['id']}", json={"quantity": 3}
     )
+    assert rejected.status_code == 400
+
+    response = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/plan-change",
+        json={
+            "plan_id": setup["plans"]["Pro"]["plan_id"],
+            "price_id": setup["plans"]["Pro"]["price_id"],
+            "quantity": 3,
+        },
+    )
     assert response.status_code == 200, response.text
-    assert response.json()["quantity"] == 3
+    assert response.json()["subscription"]["quantity"] == 3
 
     history = _history(client, sub["id"])
     assert len(history) == 1
@@ -176,7 +186,8 @@ def test_quantity_only_change_is_recorded_as_history(client: TestClient) -> None
     # Pro is 999.00 per month; two extra seats add 1,998.00.
     assert row["mrr_delta_minor"] == 2 * 999_00
     assert row["change_kind"] == "upgrade"
-    assert row["proration_invoice_id"] is None
+    # The plan-change endpoint bills the positive difference immediately.
+    assert row["proration_invoice_id"] is not None
     assert row["actor_id"] is not None
 
 
@@ -184,8 +195,13 @@ def test_noop_quantity_change_writes_no_history(client: TestClient) -> None:
     setup = _setup(client)
     sub = _subscribe(client, setup, "Pro")
 
-    response = client.patch(
-        f"/api/v1/subscriptions/{sub['id']}", json={"quantity": 1}
+    response = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/plan-change",
+        json={
+            "plan_id": setup["plans"]["Pro"]["plan_id"],
+            "price_id": setup["plans"]["Pro"]["price_id"],
+            "quantity": 1,
+        },
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
     assert _history(client, sub["id"]) == []

@@ -28,7 +28,7 @@ import hashlib
 import io
 import re
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, time
 
 import structlog
 from sqlalchemy import select
@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.models.invoices import Invoice, InvoiceStatus
+from app.models.payments import PaymentMethod
 from app.models.reconciliation import (
     BankStatement,
     BankStatementRow,
@@ -293,6 +294,10 @@ class ReconciliationService:
             note=(
                 f"Bank statement {statement.filename} line {line_number} "
                 f"({note_suffix})"
+            ),
+            payment_method=PaymentMethod.bank_transfer,
+            payment_date=datetime.combine(
+                row.occurred_on, time.min, tzinfo=UTC
             ),
         )
         row.status = StatementRowStatus.matched

@@ -5,21 +5,37 @@ import type {
   Plan,
   Price,
   Product,
+  ProductVariant,
   TaxRate,
   UsagePrice,
 } from "../../api/types";
 import { ErrorNote, Section, Skeleton } from "../../components/ui";
-import { formatBasisPoints, formatMoney } from "../../lib/format";
+import { formatBasisPoints, formatDate, formatMoney } from "../../lib/format";
 
 interface CatalogState {
   products: Product[];
   plans: Record<string, Plan[]>;
   prices: Record<string, Price[]>;
   usagePrices: Record<string, UsagePrice[]>;
+  variants: Record<string, ProductVariant[]>;
   taxes: TaxRate[];
 }
 
 const PAGE_SIZE = 50;
+
+function toIsoOrNull(value: string): string | null {
+  if (value === "") return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function toLocalInput(value: string | null): string {
+  if (value === null) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const offset = date.getTime() - date.getTimezoneOffset() * 60_000;
+  return new Date(offset).toISOString().slice(0, 16);
+}
 
 export function AdminCatalog() {
   const [state, setState] = useState<CatalogState | null>(null);
@@ -34,6 +50,23 @@ export function AdminCatalog() {
   const [included, setIncluded] = useState("0");
   const [currency, setCurrency] = useState("INR");
 
+  // Product cost price editing (Sprint 2).
+  const [costDraft, setCostDraft] = useState<Record<string, string>>({});
+  // Variant creation (Sprint 2).
+  const [variantProductId, setVariantProductId] = useState("");
+  const [variantName, setVariantName] = useState("");
+  const [variantAttributeName, setVariantAttributeName] = useState("");
+  const [variantAttributeValue, setVariantAttributeValue] = useState("");
+  const [variantAdjustment, setVariantAdjustment] = useState("0");
+  const [variantActive, setVariantActive] = useState(true);
+  // Plan sell rules (Sprint 2).
+  const [rulesPlanId, setRulesPlanId] = useState("");
+  const [minimumQuantity, setMinimumQuantity] = useState("1");
+  const [validFrom, setValidFrom] = useState("");
+  const [validTo, setValidTo] = useState("");
+  const [autoCloseOnEnd, setAutoCloseOnEnd] = useState(false);
+  const [planStatus, setPlanStatus] = useState<Plan["status"]>("draft");
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -43,8 +76,10 @@ export function AdminCatalog() {
         const plans: Record<string, Plan[]> = {};
         const prices: Record<string, Price[]> = {};
         const usagePrices: Record<string, UsagePrice[]> = {};
+        const variants: Record<string, ProductVariant[]> = {};
         for (const product of products) {
           plans[product.id] = await catalogApi.listPlans(product.id);
+          variants[product.id] = await catalogApi.listVariants(product.id);
         }
         for (const planList of Object.values(plans)) {
           for (const plan of planList) {
@@ -53,7 +88,24 @@ export function AdminCatalog() {
           }
         }
         const taxes = await catalogApi.listTaxes();
-        if (!cancelled) setState({ products, plans, prices, usagePrices, taxes });
+        if (!cancelled) {
+          setState({ products, plans, prices, usagePrices, variants, taxes });
+          setCostDraft(
+            Object.fromEntries(
+              products.map((product) => [
+                product.id,
+                String(product.cost_price_minor),
+              ]),
+            ),
+          );
+          setVariantProductId((current) =>
+            current === "" && products.length > 0 ? products[0].id : current,
+          );
+          const firstPlan = Object.values(plans).flat()[0];
+          if (firstPlan !== undefined) {
+            setRulesPlanId((current) => current || firstPlan.id);
+          }
+        }
       } catch (err) {
         if (!cancelled) setError(String((err as Error).message));
       }
@@ -62,6 +114,103 @@ export function AdminCatalog() {
       cancelled = true;
     };
   }, [page]);
+
+  function loadRules(plan: Plan) {
+    setRulesPlanId(plan.id);
+    setMinimumQuantity(String(plan.minimum_quantity));
+    setValidFrom(toLocalInput(plan.valid_from));
+    setValidTo(toLocalInput(plan.valid_to));
+    setAutoCloseOnEnd(plan.auto_close_on_end);
+    setPlanStatus(plan.status);
+  }
+
+  async function saveCost(product: Product) {
+    setFormError(null);
+    const value = Number(costDraft[product.id] ?? "");
+    if (!Number.isInteger(value) || value < 0) {
+      setFormError("Cost price must be a non-negative integer in minor units.");
+      return;
+    }
+    try {
+      const updated = await catalogApi.updateProduct(product.id, {
+        cost_price_minor: value,
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              products: current.products.map((row) =>
+                row.id === updated.id ? updated : row,
+              ),
+            },
+      );
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    }
+  }
+
+  async function addVariant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (variantProductId === "" || variantName.trim() === "" || saving) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      const created = await catalogApi.createVariant(variantProductId, {
+        name: variantName.trim(),
+        attribute_name: variantAttributeName.trim() || null,
+        attribute_value: variantAttributeValue.trim() || null,
+        price_adjustment_minor: Number(variantAdjustment),
+        is_active: variantActive,
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              variants: {
+                ...current.variants,
+                [variantProductId]: [
+                  ...(current.variants[variantProductId] ?? []),
+                  created,
+                ],
+              },
+            },
+      );
+      setVariantName("");
+      setVariantAttributeName("");
+      setVariantAttributeValue("");
+      setVariantAdjustment("0");
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleVariant(variant: ProductVariant) {
+    setFormError(null);
+    try {
+      const updated = await catalogApi.updateVariant(variant.id, {
+        is_active: !variant.is_active,
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              variants: {
+                ...current.variants,
+                [variant.product_id]: (
+                  current.variants[variant.product_id] ?? []
+                ).map((row) => (row.id === updated.id ? updated : row)),
+              },
+            },
+      );
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    }
+  }
 
   async function addUsagePrice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -116,6 +265,43 @@ export function AdminCatalog() {
     }
   }
 
+  async function savePlanRules(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (rulesPlanId === "" || saving) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      const from = toIsoOrNull(validFrom);
+      const to = toIsoOrNull(validTo);
+      const updated = await catalogApi.updatePlan(rulesPlanId, {
+        minimum_quantity: Number(minimumQuantity),
+        valid_from: from,
+        valid_to: to,
+        clear_valid_from: from === null,
+        clear_valid_to: to === null,
+        auto_close_on_end: autoCloseOnEnd,
+        status: planStatus,
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              plans: {
+                ...current.plans,
+                [updated.product_id]: (
+                  current.plans[updated.product_id] ?? []
+                ).map((row) => (row.id === updated.id ? updated : row)),
+              },
+            },
+      );
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (error !== null) return <ErrorNote message={error} />;
   if (state === null) return <Skeleton rows={4} />;
 
@@ -133,6 +319,7 @@ export function AdminCatalog() {
               <th>Interval</th>
               <th>Trial</th>
               <th>Prices</th>
+              <th>Sell rules</th>
               <th>Metered</th>
             </tr>
           </thead>
@@ -155,6 +342,25 @@ export function AdminCatalog() {
                           {formatMoney(price.unit_amount_minor, price.currency)}
                         </div>
                       ))}
+                  </td>
+                  <td>
+                    <div>Min qty: {plan.minimum_quantity}</div>
+                    {plan.valid_from !== null && (
+                      <div>From {formatDate(plan.valid_from)}</div>
+                    )}
+                    {plan.valid_to !== null && (
+                      <div>Until {formatDate(plan.valid_to)}</div>
+                    )}
+                    {plan.auto_close_on_end && (
+                      <div className="muted">Auto-closes at end</div>
+                    )}
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => loadRules(plan)}
+                    >
+                      Edit rules
+                    </button>
                   </td>
                   <td>
                     {(state.usagePrices[plan.id] ?? []).filter(
@@ -206,6 +412,236 @@ export function AdminCatalog() {
           </button>
         </p>
       </Section>
+
+      <Section title="Product cost prices">
+        <p className="muted">
+          Cost price feeds margin reporting; it is integer minor units and
+          never changes an issued invoice.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Cost price (minor)</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.products.map((product) => (
+              <tr key={product.id}>
+                <td>{product.name}</td>
+                <td>
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={`Cost price for ${product.name}`}
+                    value={
+                      costDraft[product.id] ?? String(product.cost_price_minor)
+                    }
+                    onChange={(event) =>
+                      setCostDraft((draft) => ({
+                        ...draft,
+                        [product.id]: event.target.value,
+                      }))
+                    }
+                  />
+                </td>
+                <td>
+                  <button type="button" onClick={() => saveCost(product)}>
+                    Save cost
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
+
+      <Section title="Product variants">
+        <p className="muted">
+          A variant adds a signed price adjustment to the plan price; quotes and
+          subscriptions freeze the label and adjustment they were sold with.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Variant</th>
+              <th>Attribute</th>
+              <th>Adjustment</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.products.flatMap((product) =>
+              (state.variants[product.id] ?? []).map((variant) => (
+                <tr key={variant.id}>
+                  <td>{product.name}</td>
+                  <td>{variant.name}</td>
+                  <td>
+                    {variant.attribute_name === null
+                      ? "-"
+                      : `${variant.attribute_name}: ${
+                          variant.attribute_value ?? "-"
+                        }`}
+                  </td>
+                  <td>
+                    {formatMoney(
+                      variant.price_adjustment_minor,
+                      (state.prices[(state.plans[product.id] ?? [])[0]?.id ?? ""] ??
+                        [])[0]?.currency ?? "INR",
+                    )}
+                  </td>
+                  <td>{variant.is_active ? "active" : "inactive"}</td>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => toggleVariant(variant)}
+                    >
+                      {variant.is_active ? "Deactivate" : "Activate"}
+                    </button>
+                  </td>
+                </tr>
+              )),
+            )}
+            {Object.values(state.variants).flat().length === 0 && (
+              <tr>
+                <td colSpan={6} className="muted">
+                  No variants yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+        <form onSubmit={addVariant}>
+          <label htmlFor="variant-product">Product for variant</label>
+          <select
+            id="variant-product"
+            value={variantProductId}
+            onChange={(event) => setVariantProductId(event.target.value)}
+          >
+            {state.products.map((product) => (
+              <option key={product.id} value={product.id}>
+                {product.name}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="variant-name">Variant name</label>
+          <input
+            id="variant-name"
+            value={variantName}
+            onChange={(event) => setVariantName(event.target.value)}
+            placeholder="Odoo"
+          />
+          <label htmlFor="variant-attribute-name">Attribute name</label>
+          <input
+            id="variant-attribute-name"
+            value={variantAttributeName}
+            onChange={(event) => setVariantAttributeName(event.target.value)}
+            placeholder="Brand"
+          />
+          <label htmlFor="variant-attribute-value">Attribute value</label>
+          <input
+            id="variant-attribute-value"
+            value={variantAttributeValue}
+            onChange={(event) => setVariantAttributeValue(event.target.value)}
+            placeholder="Odoo"
+          />
+          <label htmlFor="variant-adjustment">Price adjustment (minor)</label>
+          <input
+            id="variant-adjustment"
+            type="number"
+            value={variantAdjustment}
+            onChange={(event) => setVariantAdjustment(event.target.value)}
+          />
+          <label htmlFor="variant-active">Active</label>
+          <input
+            id="variant-active"
+            type="checkbox"
+            checked={variantActive}
+            onChange={(event) => setVariantActive(event.target.checked)}
+          />
+          <button
+            type="submit"
+            disabled={
+              saving || variantProductId === "" || variantName.trim() === ""
+            }
+          >
+            Add variant
+          </button>
+        </form>
+      </Section>
+
+      <Section title="Plan sell rules">
+        <p className="muted">
+          Minimum quantity and the availability window are enforced when a
+          quote or subscription is created. Auto-close plans bill open usage and
+          expire at the window end instead of renewing.
+        </p>
+        <form onSubmit={savePlanRules}>
+          <label htmlFor="rules-plan">Plan for sell rules</label>
+          <select
+            id="rules-plan"
+            value={rulesPlanId}
+            onChange={(event) => {
+              const plan = allPlans.find((row) => row.id === event.target.value);
+              if (plan !== undefined) loadRules(plan);
+            }}
+          >
+            {allPlans.map((plan) => (
+              <option key={plan.id} value={plan.id}>
+                {plan.name}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="rules-minimum">Minimum quantity</label>
+          <input
+            id="rules-minimum"
+            type="number"
+            min={1}
+            value={minimumQuantity}
+            onChange={(event) => setMinimumQuantity(event.target.value)}
+          />
+          <label htmlFor="rules-valid-from">Valid from</label>
+          <input
+            id="rules-valid-from"
+            type="datetime-local"
+            value={validFrom}
+            onChange={(event) => setValidFrom(event.target.value)}
+          />
+          <label htmlFor="rules-valid-to">Valid to</label>
+          <input
+            id="rules-valid-to"
+            type="datetime-local"
+            value={validTo}
+            onChange={(event) => setValidTo(event.target.value)}
+          />
+          <label htmlFor="rules-auto-close">Auto-close at end</label>
+          <input
+            id="rules-auto-close"
+            type="checkbox"
+            checked={autoCloseOnEnd}
+            onChange={(event) => setAutoCloseOnEnd(event.target.checked)}
+          />
+          <label htmlFor="rules-status">Status</label>
+          <select
+            id="rules-status"
+            value={planStatus}
+            onChange={(event) =>
+              setPlanStatus(event.target.value as Plan["status"])
+            }
+          >
+            <option value="draft">draft</option>
+            <option value="active">active</option>
+            <option value="archived">archived</option>
+          </select>
+          <button type="submit" disabled={saving || rulesPlanId === ""}>
+            Save plan rules
+          </button>
+        </form>
+      </Section>
+
       <Section title="Metered usage prices">
         <p className="muted">
           Metered prices bill usage in arrears at the end of each period. The
@@ -214,7 +650,7 @@ export function AdminCatalog() {
           old price for periods it already governed.
         </p>
         <form onSubmit={addUsagePrice}>
-          <label htmlFor="usage-plan">Plan</label>
+          <label htmlFor="usage-plan">Plan for metered price</label>
           <select
             id="usage-plan"
             value={planId}

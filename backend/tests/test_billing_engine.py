@@ -320,11 +320,24 @@ def test_billing_run_is_admin_only(client: TestClient) -> None:
 
 def test_change_quantity_applies_to_next_invoice(client: TestClient) -> None:
     sub = _create_subscription(client)
+    # Sprint 2: raw PATCH quantity is rejected; the proration endpoint is the
+    # only supported way to change seats.
     resp = client.patch(
         f"/api/v1/subscriptions/{sub['id']}", json={"quantity": 3}
     )
-    assert resp.status_code == 200
-    assert resp.json()["quantity"] == 3
+    assert resp.status_code == 400
+    assert "plan-change" in resp.json()["error"]["message"]
+
+    changed = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/plan-change",
+        json={
+            "plan_id": sub["plan_id"],
+            "price_id": sub["price_id"],
+            "quantity": 3,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["subscription"]["quantity"] == 3
 
     # Renewal uses the new quantity.
     factory = get_session_factory()

@@ -16,6 +16,7 @@ class ProductOut(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None
+    cost_price_minor: int
     is_archived: bool
     created_at: datetime
     updated_at: datetime
@@ -24,12 +25,44 @@ class ProductOut(BaseModel):
 class ProductCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
+    cost_price_minor: int = Field(default=0, ge=0)
 
 
 class ProductUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
+    cost_price_minor: int | None = Field(default=None, ge=0)
     is_archived: bool | None = None
+
+
+class ProductVariantOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    product_id: uuid.UUID
+    name: str
+    attribute_name: str | None
+    attribute_value: str | None
+    price_adjustment_minor: int
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProductVariantCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    attribute_name: str | None = Field(default=None, max_length=100)
+    attribute_value: str | None = Field(default=None, max_length=255)
+    price_adjustment_minor: int = 0
+    is_active: bool = True
+
+
+class ProductVariantUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    attribute_name: str | None = Field(default=None, max_length=100)
+    attribute_value: str | None = Field(default=None, max_length=255)
+    price_adjustment_minor: int | None = None
+    is_active: bool | None = None
 
 
 class AvailablePlanOut(BaseModel):
@@ -56,6 +89,10 @@ class PlanOut(BaseModel):
     interval_unit: IntervalUnit
     interval_count: int
     trial_days: int
+    minimum_quantity: int
+    valid_from: datetime | None
+    valid_to: datetime | None
+    auto_close_on_end: bool
     created_at: datetime
     updated_at: datetime
 
@@ -66,12 +103,24 @@ class PlanCreate(BaseModel):
     interval_unit: IntervalUnit
     interval_count: int = Field(default=1, ge=1, le=365)
     trial_days: int = Field(default=0, ge=0, le=365)
+    minimum_quantity: int = Field(default=1, ge=1)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    auto_close_on_end: bool = False
 
 
 class PlanUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     trial_days: int | None = Field(default=None, ge=0, le=365)
+    minimum_quantity: int | None = Field(default=None, ge=1)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    # A ``null`` date means "leave unchanged" for a PATCH, so removing an
+    # existing window needs an explicit flag (Sprint 2).
+    clear_valid_from: bool = False
+    clear_valid_to: bool = False
+    auto_close_on_end: bool | None = None
     status: PlanStatus | None = None
 
 
