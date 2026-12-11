@@ -93,6 +93,7 @@ export async function ensureCatalog(
 
 export interface SubscriptionRef {
   subscription_id: string;
+  subscription_number: string;
   invoice_id: string;
   invoice_number: string;
   invoice_total: number;
@@ -112,7 +113,7 @@ export async function createSubscription(
       quantity: 1,
     },
   });
-  const sub = (await resp.json()) as { id: string };
+  const sub = (await resp.json()) as { id: string; number: string | null };
   expect(resp.status(), await resp.text()).toBe(201);
   const invoices = (await (
     await request.get(`${API}/invoices`, {
@@ -128,6 +129,7 @@ export async function createSubscription(
   const invoice = invoices[0];
   return {
     subscription_id: sub.id,
+    subscription_number: sub.number ?? sub.id,
     invoice_id: invoice.id,
     invoice_number: invoice.number,
     invoice_total: invoice.total_minor,
@@ -136,6 +138,7 @@ export async function createSubscription(
 
 export interface QuoteRef {
   quote_id: string;
+  quote_number: string;
   total_minor: number;
 }
 
@@ -153,9 +156,17 @@ export async function createQuote(
       quantity: 2,
     },
   });
-  const quote = (await resp.json()) as { id: string; total_minor: number };
+  const quote = (await resp.json()) as {
+    id: string;
+    number: string | null;
+    total_minor: number;
+  };
   expect(resp.status(), await resp.text()).toBe(201);
-  return { quote_id: quote.id, total_minor: quote.total_minor };
+  return {
+    quote_id: quote.id,
+    quote_number: quote.number ?? quote.id,
+    total_minor: quote.total_minor,
+  };
 }
 
 /**

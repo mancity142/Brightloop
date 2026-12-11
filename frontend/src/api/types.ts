@@ -453,6 +453,37 @@ export interface OverdueInvoice {
   days_overdue: number;
 }
 
+/** One product's recurring-book margin in a currency (monthly normalized). */
+export interface ProductMargin {
+  product_id: string;
+  product_name: string;
+  subscription_count: number;
+  quantity: number;
+  revenue_minor: number;
+  cost_minor: number;
+  margin_minor: number;
+  /** Gross margin in basis points (6000 = 60%); null without revenue. */
+  margin_bps: number | null;
+}
+
+export interface MarginCurrency {
+  currency: string;
+  subscription_count: number;
+  quantity: number;
+  revenue_minor: number;
+  cost_minor: number;
+  margin_minor: number;
+  margin_bps: number | null;
+  products: ProductMargin[];
+}
+
+/** Gross margin on the recurring subscription book, using product cost price. */
+export interface MarginReport {
+  as_of: string;
+  basis: string;
+  by_currency: MarginCurrency[];
+}
+
 /** Aggregate totals: sums of recorded rows, never forecasts. */
 export interface CustomerTotals {
   paid: CustomerAmount[];

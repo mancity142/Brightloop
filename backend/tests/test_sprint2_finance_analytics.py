@@ -65,8 +65,12 @@ def _catalog(
     amount: int = 999_00,
     currency: str = "INR",
     tax: bool = True,
+    cost: int = 0,
 ) -> dict:
-    product = client.post("/api/v1/products", json={"name": "Suite"}).json()
+    product = client.post(
+        "/api/v1/products",
+        json={"name": "Suite", "cost_price_minor": cost},
+    ).json()
     plan = client.post(
         f"/api/v1/products/{product['id']}/plans",
         json={"name": "Pro", "interval_unit": "month", "interval_count": 1},
@@ -426,6 +430,76 @@ def test_analytics_snapshot_filters_window_and_currency(
         "/api/v1/admin/analytics", params={"currency": "XYZ"}
     )
     assert bad.status_code == 400
+
+
+def test_margin_report_consumes_cost_price_by_currency(client: TestClient) -> None:
+    _login(client, ADMIN)
+    inr_catalog = _catalog(client, amount=100_00, currency="INR", cost=40_00)
+    usd_catalog = _catalog(client, amount=50_00, currency="USD", cost=20_00)
+    _subscribe(client, inr_catalog, quantity=2)
+    _subscribe(client, usd_catalog)
+
+    resp = client.get("/api/v1/admin/analytics/margins")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["basis"].startswith("Recurring subscription book")
+    assert body["as_of"]
+
+    by_currency = {row["currency"]: row for row in body["by_currency"]}
+    assert set(by_currency) == {"INR", "USD"}
+
+    inr = by_currency["INR"]
+    assert inr["subscription_count"] == 1
+    assert inr["quantity"] == 2
+    assert inr["revenue_minor"] == 200_00
+    assert inr["cost_minor"] == 80_00
+    assert inr["margin_minor"] == 120_00
+    assert inr["margin_bps"] == 6000
+    assert inr["products"] == [
+        {
+            "product_id": inr_catalog["product_id"],
+            "product_name": "Suite",
+            "subscription_count": 1,
+            "quantity": 2,
+            "revenue_minor": 200_00,
+            "cost_minor": 80_00,
+            "margin_minor": 120_00,
+            "margin_bps": 6000,
+        }
+    ]
+
+    usd = by_currency["USD"]
+    assert usd["revenue_minor"] == 50_00
+    assert usd["cost_minor"] == 20_00
+    assert usd["margin_minor"] == 30_00
+
+    filtered = client.get(
+        "/api/v1/admin/analytics/margins", params={"currency": "INR"}
+    ).json()
+    assert [row["currency"] for row in filtered["by_currency"]] == ["INR"]
+
+    bad = client.get(
+        "/api/v1/admin/analytics/margins", params={"currency": "XYZ"}
+    )
+    assert bad.status_code == 400
+
+
+def test_margin_report_excludes_canceled_subscriptions(client: TestClient) -> None:
+    _login(client, ADMIN)
+    catalog = _catalog(client, amount=100_00, cost=25_00)
+    sub = _subscribe(client, catalog, quantity=1)
+    params = {"currency": "INR"}
+
+    before = client.get("/api/v1/admin/analytics/margins", params=params).json()
+    assert before["by_currency"][0]["margin_minor"] == 75_00
+
+    cancelled = client.post(
+        f"/api/v1/subscriptions/{sub['id']}/cancel", json={"reason": "test"}
+    )
+    assert cancelled.status_code == 200, cancelled.text
+
+    after = client.get("/api/v1/admin/analytics/margins", params=params).json()
+    assert after["by_currency"] == []
 
 
 def test_ar_aging_buckets_by_currency(client: TestClient) -> None:

@@ -19,7 +19,7 @@ let manualInvoiceNumber: string;
 let manualInvoiceTotal: number;
 let refundInvoiceNumber: string;
 let refundInvoiceTotal: number;
-let subscriptionId: string;
+let subscriptionNumber: string;
 let planChangeSubId: string;
 let upgradePlanId: string;
 
@@ -38,7 +38,7 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   const second = await createSubscription(request, customerId, catalogB);
   const third = await createSubscription(request, customerId, catalogC);
   const fourth = await createSubscription(request, customerId, catalogD);
-  subscriptionId = first.subscription_id;
+  subscriptionNumber = first.subscription_number;
   invoiceNumber = first.invoice_number;
   invoiceTotal = first.invoice_total;
   manualInvoiceNumber = second.invoice_number;
@@ -103,7 +103,7 @@ test("admin pauses and resumes a subscription", async ({ page }) => {
   await page.getByRole("button", { name: "Log in" }).click();
   await page.getByRole("link", { name: "Subscriptions" }).click();
 
-  const row = page.locator("tr", { has: page.getByText(subscriptionId.slice(0, 8)) });
+  const row = page.locator("tr", { has: page.getByText(subscriptionNumber) });
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Pause" }).click();
   await expect(row.getByText("Paused", { exact: true })).toBeVisible();

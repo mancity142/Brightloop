@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type {
   AnalyticsSnapshot,
   ArAgingReport,
+  MarginReport,
   OverdueInvoice,
 } from "../../api/types";
 import { AdminDashboard } from "./AdminDashboard";
@@ -68,6 +69,35 @@ const OVERDUE: OverdueInvoice[] = [
   },
 ];
 
+const MARGINS: MarginReport = {
+  as_of: "2026-12-09T00:00:00+00:00",
+  basis:
+    "Recurring subscription book normalized to monthly; current product cost price; tax and metered usage excluded.",
+  by_currency: [
+    {
+      currency: "INR",
+      subscription_count: 1,
+      quantity: 2,
+      revenue_minor: 20000,
+      cost_minor: 8000,
+      margin_minor: 12000,
+      margin_bps: 6000,
+      products: [
+        {
+          product_id: "product-1",
+          product_name: "Suite",
+          subscription_count: 1,
+          quantity: 2,
+          revenue_minor: 20000,
+          cost_minor: 8000,
+          margin_minor: 12000,
+          margin_bps: 6000,
+        },
+      ],
+    },
+  ],
+};
+
 function stubApi() {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -82,6 +112,7 @@ function stubApi() {
       });
     }
     if (url.includes("/admin/analytics/overdue")) return jsonResponse(OVERDUE);
+    if (url.includes("/admin/analytics/margins")) return jsonResponse(MARGINS);
     if (url.includes("/admin/analytics")) return jsonResponse(SNAPSHOT);
     return jsonResponse({}, 404);
   });
@@ -118,6 +149,16 @@ describe("AdminDashboard Sprint 2 reporting", () => {
     expect(screen.getByText("12")).toBeTruthy();
   });
 
+  it("renders product margins from the cost-price report", async () => {
+    vi.stubGlobal("fetch", stubApi());
+    render(<AdminDashboard />);
+
+    expect(await screen.findByText("Product margins")).toBeTruthy();
+    expect(screen.getByText("Suite")).toBeTruthy();
+    expect(screen.getAllByText("₹120.00").length).toBeGreaterThan(0);
+    expect(screen.getByText("60%")).toBeTruthy();
+  });
+
   it("requests every report with the selected currency", async () => {
     const fetchMock = stubApi();
     vi.stubGlobal("fetch", fetchMock);
@@ -134,6 +175,9 @@ describe("AdminDashboard Sprint 2 reporting", () => {
     );
     await findCall(fetchMock, (url) =>
       url.includes("/admin/analytics/overdue") && url.includes("currency=USD"),
+    );
+    await findCall(fetchMock, (url) =>
+      url.includes("/admin/analytics/margins") && url.includes("currency=USD"),
     );
   });
 

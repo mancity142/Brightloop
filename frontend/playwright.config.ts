@@ -46,6 +46,9 @@ export default defineConfig({
         LOGIN_RATE_LIMIT: "50",
         FORGOT_RATE_LIMIT: "50",
         RESET_RATE_LIMIT: "50",
+        // Registration is per-IP, and rerunning the suite locally would
+        // otherwise exhaust the default bucket across runs.
+        REGISTER_RATE_LIMIT: "50",
       },
     },
   ],

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import csv
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import (
@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.core.money import is_valid_currency
-from app.models.catalog import IntervalUnit, Plan
+from app.models.catalog import IntervalUnit, Plan, Product
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
@@ -49,14 +49,13 @@ _WEEK_TO_MONTH = 4
 _MONTHLY_DIVISOR = literal(10_000, type_=BigInteger)
 
 
-def _monthly_amount_expr() -> ColumnElement[int]:
-    """Per-subscription monthly amount, rounded exactly like the Python helper.
+def _monthly_expr(amount: ColumnElement[int]) -> ColumnElement[int]:
+    """Normalize an amount per plan interval to a monthly figure.
 
     ``round_half_up(v, bp) == (v * bp + 5000) // 10000``; Postgres ``/`` on
     integers truncates, which matches ``//`` for non-negative values.
     The result is coerced to BigInteger so SUM returns Python ints.
     """
-    amount = Subscription.unit_amount_minor * Subscription.quantity
     day_monthly = func.floor(
         (amount * _DAY_TO_MONTH_BP + 5_000) / _MONTHLY_DIVISOR
     )
@@ -72,6 +71,11 @@ def _monthly_amount_expr() -> ColumnElement[int]:
     return type_coerce(expr, BigInteger)
 
 
+def _monthly_amount_expr() -> ColumnElement[int]:
+    """Per-subscription monthly revenue, rounded like the Python helper."""
+    return _monthly_expr(Subscription.unit_amount_minor * Subscription.quantity)
+
+
 @dataclass
 class CurrencyTotals:
     currency: str
@@ -84,10 +88,76 @@ class CurrencyTotals:
         return {"currency": self.currency, "amount_minor": self.minor}
 
 
+@dataclass
+class ProductMargin:
+    product_id: str
+    product_name: str
+    subscription_count: int
+    quantity: int
+    revenue_minor: int
+    cost_minor: int
+
+    @property
+    def margin_minor(self) -> int:
+        return self.revenue_minor - self.cost_minor
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "product_id": self.product_id,
+            "product_name": self.product_name,
+            "subscription_count": self.subscription_count,
+            "quantity": self.quantity,
+            "revenue_minor": self.revenue_minor,
+            "cost_minor": self.cost_minor,
+            "margin_minor": self.margin_minor,
+            "margin_bps": margin_bps(self.revenue_minor, self.margin_minor),
+        }
+
+
+@dataclass
+class CurrencyMargins:
+    currency: str
+    subscription_count: int = 0
+    quantity: int = 0
+    revenue_minor: int = 0
+    cost_minor: int = 0
+    products: list[ProductMargin] = field(default_factory=list)
+
+    @property
+    def margin_minor(self) -> int:
+        return self.revenue_minor - self.cost_minor
+
+    def add(self, product: ProductMargin) -> None:
+        self.subscription_count += product.subscription_count
+        self.quantity += product.quantity
+        self.revenue_minor += product.revenue_minor
+        self.cost_minor += product.cost_minor
+        self.products.append(product)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "currency": self.currency,
+            "subscription_count": self.subscription_count,
+            "quantity": self.quantity,
+            "revenue_minor": self.revenue_minor,
+            "cost_minor": self.cost_minor,
+            "margin_minor": self.margin_minor,
+            "margin_bps": margin_bps(self.revenue_minor, self.margin_minor),
+            "products": [product.as_dict() for product in self.products],
+        }
+
+
+def margin_bps(revenue_minor: int, margin_minor: int) -> int | None:
+    """Gross margin as basis points (2500 = 25%), or None without revenue."""
+    if revenue_minor <= 0:
+        return None
+    return round(margin_minor * 10_000 / revenue_minor)
+
+
 def normalize_to_month(amount_minor: int, unit: str) -> int:
     """Normalize one subscription's amount to monthly (Python-side helper).
 
-    Kept for non-SQL callers and tests; mirrors ``_monthly_amount_expr``.
+    Kept for non-SQL callers and tests; mirrors ``_monthly_expr``.
     """
     if unit == "day":
         return (amount_minor * _DAY_TO_MONTH_BP + 5_000) // 10_000
@@ -215,6 +285,81 @@ class AnalyticsService:
                 b.as_dict() for b in receivables.values()
             ],
             "overdue_invoices": overdue_count,
+        }
+
+    # -- margin reporting (Sprint 2 follow-up) ----------------------------
+
+    def margins(self, *, currency: str | None = None) -> dict[str, object]:
+        """Gross margin on the recurring subscription book, per product.
+
+        Revenue and cost are normalized to a monthly figure with the same
+        interval rules as MRR, so a plan's price and its product cost are
+        compared on one basis regardless of billing interval. Cost uses the
+        product's *current* ``cost_price_minor``; issued invoices are never
+        rewritten and line-item history keeps its own frozen amounts. Only
+        subscriptions that currently generate invoices (active, past_due) are
+        included, matching the MRR definition; metered usage and tax are
+        excluded because neither has a product-cost basis here.
+        """
+        as_of = utcnow()
+        currency_code = self._currency(currency)
+        revenue_expr = _monthly_expr(
+            Subscription.unit_amount_minor * Subscription.quantity
+        )
+        cost_expr = _monthly_expr(
+            Product.cost_price_minor * Subscription.quantity
+        )
+        stmt = (
+            select(
+                Subscription.currency,
+                Product.id,
+                Product.name,
+                func.count(),
+                func.sum(Subscription.quantity),
+                func.sum(revenue_expr),
+                func.sum(cost_expr),
+            )
+            .join(Plan, Subscription.plan_id == Plan.id)
+            .join(Product, Product.id == Plan.product_id)
+            .where(
+                Subscription.status.in_(
+                    (SubscriptionStatus.active, SubscriptionStatus.past_due)
+                )
+            )
+            .group_by(Subscription.currency, Product.id, Product.name)
+            .order_by(Subscription.currency, Product.name)
+        )
+        if currency_code is not None:
+            stmt = stmt.where(Subscription.currency == currency_code)
+        by_currency: dict[str, CurrencyMargins] = {}
+        for (
+            row_currency,
+            product_id,
+            product_name,
+            count,
+            quantity,
+            revenue,
+            cost,
+        ) in self._session.execute(stmt).all():
+            product = ProductMargin(
+                product_id=str(product_id),
+                product_name=product_name,
+                subscription_count=int(count),
+                quantity=int(quantity or 0),
+                revenue_minor=int(revenue or 0),
+                cost_minor=int(cost or 0),
+            )
+            bucket = by_currency.setdefault(
+                row_currency, CurrencyMargins(row_currency)
+            )
+            bucket.add(product)
+        return {
+            "as_of": as_of.isoformat(),
+            "basis": (
+                "Recurring subscription book normalized to monthly; "
+                "current product cost price; tax and metered usage excluded."
+            ),
+            "by_currency": [bucket.as_dict() for bucket in by_currency.values()],
         }
 
     # -- AR aging / overdue worklist (Sprint 2) ---------------------------

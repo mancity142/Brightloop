@@ -3882,6 +3882,13 @@ real-world method/date are not the same as the row's creation time.
     (quantity, unit amount, variant, tax), never the header snapshot. A plan
     PATCH clears a boundary with explicit `clear_valid_from`/`clear_valid_to`
     flags, so a previously closed availability window can be reopened.
+11. **Margin reporting uses the current cost price without rewriting history.**
+    `GET /admin/analytics/margins` reports gross margin per product and currency
+    on the recurring subscription book (`active`/`past_due`, matching MRR).
+    Revenue and cost (`Product.cost_price_minor` times subscribed quantity) are
+    normalized to a monthly basis with the same interval rules, grouped by
+    currency, and exclude tax and metered usage. The report reads the current
+    catalogue cost; issued invoice amounts and line items stay frozen.
 
 **Why**: The catalogue must be editable without making history lie, and the
 quote/subscription lifecycle must not be a second, weaker path around the
@@ -3909,12 +3916,14 @@ set of mutable financial fields.
 - Extend the invoice immutability allow-list only for genuine lifecycle fields,
   and mirror the change in both the migration and `core/invoice_immutability.py`.
 - Centralize zero-decimal currency behaviour in `core/money.py`.
+- Report margin from the recurring book and the current cost price; never mutate
+  an issued invoice to reflect a cost change.
 
-**Verification (measured)**: **685 backend tests pass** at **94.74%** coverage
-against the 92% gate; `ruff` and `mypy` are clean (136 files). Frontend: **58
-vitest tests pass** across 9 files and `tsc --noEmit` is clean. Migrations
-`0033`-`0036` upgrade to head, downgrade to `0032` and re-upgrade to `0036`
-cleanly.
+**Verification (measured)**: **687 backend tests pass** at **94.76%** coverage
+against the 92% gate; `ruff` and `mypy` are clean (136 files). Frontend: **59
+vitest tests pass** across 9 files, `tsc --noEmit` is clean, and the Playwright
+suite is **20/20** green. Migrations `0033`-`0036` upgrade to head, downgrade to
+`0032` and re-upgrade to `0036` cleanly.
 
 **Alternatives**: (a) keep variant pricing as a live catalogue join - rejected:
 an issued invoice would change when a variant is edited; (b) allow quantity

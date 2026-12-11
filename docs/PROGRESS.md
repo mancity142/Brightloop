@@ -4322,19 +4322,22 @@ integer minor units) are preserved.
   (default `bank_transfer`) and a backdated `payment_date`; reconciliation
   records `bank_transfer` on the statement date. Zero-decimal currency
   formatting (JPY/KRW) is centralized in `core/money.py`.
-- **AR analytics.** The snapshot accepts `start_date`/`end_date`/`currency` and
-  echoes the effective window; `GET /admin/analytics/ar-aging` returns five
-  ageing buckets per currency; `GET /admin/analytics/overdue` and
-  `/overdue.csv` expose the collections worklist. Reporting indexes back the
-  new scans.
+- **AR and margin analytics.** The snapshot accepts `start_date`/`end_date`/
+  `currency` and echoes the effective window; `GET /admin/analytics/ar-aging`
+  returns five ageing buckets per currency; `GET /admin/analytics/overdue` and
+  `/overdue.csv` expose the collections worklist. `GET /admin/analytics/margins`
+  reports gross margin on the recurring subscription book per product and
+  currency: revenue and `products.cost_price_minor` are normalized to a monthly
+  basis with the same interval rules as MRR, tax and metered usage are excluded,
+  and issued invoices are never rewritten. Reporting indexes back the new scans.
 - **Admin UI.** Catalog: cost-price editing, variant list/create/deactivate and
   plan sell-rule editor. Quotes: template list/create and quote creation with
   numbers, line items, variants, terms and template selection. Invoices: line
   items, `sent_at`, send/resend, status and issue-date filters, payment method
   and backdated date. Dashboard: window/currency filters, refunds, AR ageing
-  table, overdue worklist and CSV download. Subscriptions: number, variant,
-  terms, `ends_at` and undo cancellation. New vitest suites cover all four
-  changed pages.
+  table, overdue worklist, CSV download, and product-margin cards/table driven
+  by the current cost price. Subscriptions: number, variant, terms, `ends_at`
+  and undo cancellation. New vitest suites cover all four changed pages.
 
 - **Re-audit corrections.** Clearing a plan window now works through explicit
   `clear_valid_from`/`clear_valid_to` flags. Same-product plan changes preserve
@@ -4346,21 +4349,31 @@ integer minor units) are preserved.
   editable line-item editor and template prefill (plan, validity, terms, lines);
   the dashboard AR-ageing copy now matches the `current` bucket.
 
+- **Follow-up closure (2026-12-11).** The two Sprint 2 known issues are closed:
+  `GET /admin/analytics/margins` and the dashboard's Product margins section
+  consume `products.cost_price_minor`, and the Playwright suite was re-run
+  green (20/20). The run exposed stale spec selectors left by Sprint 2's
+  document numbers and catalog layout, so the quote/subscription row locators
+  now use `QT-`/`SUB-` numbers and the catalog assertion targets a product cell;
+  Playwright also raises the registration rate limit for local reruns.
+
 **Verification (measured)**
 
-- `pytest --cov=app`: **685 passed**, **94.74%** total coverage against the
+- `pytest --cov=app`: **687 passed**, **94.76%** total coverage against the
   **92%** gate; `ruff check app tests` clean; `mypy app` clean (136 source
   files).
-- `npm test`: **58 passed** across 9 test files; `tsc --noEmit` clean.
+- `npm test`: **59 passed** across 9 test files; `tsc --noEmit` clean.
+- Playwright E2E against a freshly migrated and seeded `brightloop_e2e`
+  database: **20/20 passed**.
 - Alembic: `upgrade head` reached `0036_invoice_payment_ops`, `downgrade 0032`
   removed the four Sprint 2 migrations cleanly, and a re-`upgrade head`
   returned to `0036` (verified with `alembic current`).
 
 **Known issues**
 
-- The Playwright E2E suite was not re-run in this pass; the backend integration
-  suite and frontend vitest/typecheck are the verification of record here.
-- Cost price is stored and editable but no margin dashboard consumes it yet.
 - A variant is a price/presentation delta, not an inventory or seat dimension;
   ERP stock semantics remain out of scope.
+
+The earlier known issues - Playwright not re-run and cost price not consumed by
+a margin view - are closed by the follow-up above; the E2E suite is green.
 
