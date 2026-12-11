@@ -4,6 +4,7 @@ import { analyticsApi } from "../../api/endpoints";
 import type {
   AnalyticsSnapshot,
   ArAgingReport,
+  MarginReport,
   OverdueInvoice,
 } from "../../api/types";
 import {
@@ -13,7 +14,7 @@ import {
   Skeleton,
   StatCard,
 } from "../../components/ui";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatBasisPoints, formatDate, formatMoney } from "../../lib/format";
 import { saveBlob } from "../../lib/download";
 
 const CURRENCIES = [
@@ -54,10 +55,25 @@ function amountsText(
     .join(" + ");
 }
 
+function marginText(
+  report: MarginReport,
+  field: "revenue_minor" | "cost_minor" | "margin_minor",
+): string {
+  if (report.by_currency.length === 0) return "-";
+  return report.by_currency
+    .map((entry) => formatMoney(entry[field], entry.currency))
+    .join(" + ");
+}
+
+function marginPercent(basisPoints: number | null): string {
+  return basisPoints === null ? "-" : formatBasisPoints(basisPoints);
+}
+
 export function AdminDashboard() {
   const [snapshot, setSnapshot] = useState<AnalyticsSnapshot | null>(null);
   const [aging, setAging] = useState<ArAgingReport | null>(null);
   const [overdue, setOverdue] = useState<OverdueInvoice[] | null>(null);
+  const [margins, setMargins] = useState<MarginReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Reporting filters (Sprint 2): explicit window and optional currency.
   const [currency, setCurrency] = useState("");
@@ -68,20 +84,23 @@ export function AdminDashboard() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [nextSnapshot, nextAging, nextOverdue] = await Promise.all([
-          analyticsApi.snapshot({
-            currency: currency === "" ? undefined : currency,
-            start_date:
-              startDate === "" ? undefined : `${startDate}T00:00:00Z`,
-            end_date: endDate === "" ? undefined : `${endDate}T23:59:59Z`,
-          }),
-          analyticsApi.arAging(currency === "" ? undefined : currency),
-          analyticsApi.overdue(currency === "" ? undefined : currency),
-        ]);
+        const [nextSnapshot, nextAging, nextOverdue, nextMargins] =
+          await Promise.all([
+            analyticsApi.snapshot({
+              currency: currency === "" ? undefined : currency,
+              start_date:
+                startDate === "" ? undefined : `${startDate}T00:00:00Z`,
+              end_date: endDate === "" ? undefined : `${endDate}T23:59:59Z`,
+            }),
+            analyticsApi.arAging(currency === "" ? undefined : currency),
+            analyticsApi.overdue(currency === "" ? undefined : currency),
+            analyticsApi.margins(currency === "" ? undefined : currency),
+          ]);
         if (cancelled) return;
         setSnapshot(nextSnapshot);
         setAging(nextAging);
         setOverdue(nextOverdue);
+        setMargins(nextMargins);
         setError(null);
       } catch (err) {
         if (!cancelled) setError(String((err as Error).message));
@@ -109,7 +128,12 @@ export function AdminDashboard() {
   }
 
   if (error !== null && snapshot === null) return <ErrorNote message={error} />;
-  if (snapshot === null || aging === null || overdue === null) {
+  if (
+    snapshot === null ||
+    aging === null ||
+    overdue === null ||
+    margins === null
+  ) {
     return <Skeleton rows={4} />;
   }
 
@@ -184,6 +208,91 @@ export function AdminDashboard() {
 
       <Section title="Subscriptions by status">
         <BarList data={snapshot.subscription_counts} />
+      </Section>
+
+      <Section title="Product margins">
+        <p className="muted">
+          Gross margin on the recurring subscription book, normalized to a
+          monthly basis and grouped by currency. Revenue is the recurring
+          subscription amount; cost is the product&apos;s current cost price
+          times the subscribed quantity. Tax and metered usage are excluded,
+          and issued invoices are never rewritten.
+        </p>
+        <div className="stat-grid">
+          <StatCard
+            label="Monthly recurring revenue"
+            value={marginText(margins, "revenue_minor")}
+          />
+          <StatCard
+            label="Monthly product cost"
+            value={marginText(margins, "cost_minor")}
+          />
+          <StatCard
+            label="Monthly gross margin"
+            value={marginText(margins, "margin_minor")}
+            alert={margins.by_currency.some((entry) => entry.margin_minor < 0)}
+            note={
+              margins.by_currency.some((entry) => entry.margin_minor < 0)
+                ? "A product is priced below its cost"
+                : undefined
+            }
+          />
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Currency</th>
+              <th>Product</th>
+              <th>Subscriptions</th>
+              <th>Quantity</th>
+              <th>Monthly revenue</th>
+              <th>Monthly cost</th>
+              <th>Monthly margin</th>
+              <th>Margin %</th>
+            </tr>
+          </thead>
+          <tbody>
+            {margins.by_currency.flatMap((currencyEntry) =>
+              currencyEntry.products.map((product) => (
+                <tr
+                  key={`${currencyEntry.currency}-${product.product_id}`}
+                >
+                  <td>
+                    <code>{currencyEntry.currency}</code>
+                  </td>
+                  <td>{product.product_name}</td>
+                  <td>{product.subscription_count}</td>
+                  <td>{product.quantity}</td>
+                  <td>
+                    {formatMoney(
+                      product.revenue_minor,
+                      currencyEntry.currency,
+                    )}
+                  </td>
+                  <td>
+                    {formatMoney(product.cost_minor, currencyEntry.currency)}
+                  </td>
+                  <td>
+                    <strong>
+                      {formatMoney(
+                        product.margin_minor,
+                        currencyEntry.currency,
+                      )}
+                    </strong>
+                  </td>
+                  <td>{marginPercent(product.margin_bps)}</td>
+                </tr>
+              )),
+            )}
+            {margins.by_currency.length === 0 && (
+              <tr>
+                <td colSpan={8} className="muted">
+                  No recurring subscriptions to report.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </Section>
 
       <Section title="Accounts receivable ageing">

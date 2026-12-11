@@ -70,6 +70,8 @@ test("admin sees the finance dashboard", async ({ page }) => {
   await expect(page.getByText("Finance snapshot")).toBeVisible();
   await expect(page.getByText("MRR (monthly recurring revenue)")).toBeVisible();
   await expect(page.getByText("Subscriptions by status")).toBeVisible();
+  await expect(page.getByText("Product margins")).toBeVisible();
+  await expect(page.getByText("Monthly gross margin")).toBeVisible();
 });
 
 test("admin catalog lists the products created this run", async ({ page }) => {
@@ -80,8 +82,12 @@ test("admin catalog lists the products created this run", async ({ page }) => {
   await page.getByRole("link", { name: "Catalog" }).click();
 
   // The list is paginated newest-first (the demo DB keeps every E2E run's
-  // products), so this run's product is always on the first page.
-  await expect(page.getByText(`E2E Suite ${tag}`, { exact: true })).toBeVisible();
+  // products), so this run's product is always on the first page. The name
+  // appears in both the plan rows and the variant selector, so match the
+  // first product cell rather than a page-wide text match.
+  await expect(
+    page.getByRole("cell", { name: `E2E Suite ${tag}`, exact: true }).first(),
+  ).toBeVisible();
   // Pagination footer: the range depends on how many products this database
   // holds, so assert its shape rather than a fixed demo-scale count.
   await expect(page.getByText(/Showing products 1[–-]\d+/)).toBeVisible();
@@ -94,7 +100,9 @@ test("admin sends and accepts a quote from the quotes page", async ({ page }) =>
   await page.getByRole("button", { name: "Log in" }).click();
   await page.getByRole("link", { name: "Quotes" }).click();
 
-  const row = page.locator("tr", { has: page.getByText(quote.quote_id.slice(0, 8)) });
+  const row = page.locator("tr", {
+    has: page.getByText(quote.quote_number),
+  });
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Send" }).click();
   await expect(row.getByText("Sent", { exact: true })).toBeVisible();
@@ -110,7 +118,7 @@ test("admin previews and applies a prorated plan change", async ({ page }) => {
   await page.getByRole("link", { name: "Subscriptions" }).click();
 
   const row = page.locator("tr", {
-    has: page.getByText(changeSub.subscription_id.slice(0, 8)),
+    has: page.getByText(changeSub.subscription_number),
   });
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Change plan" }).click();

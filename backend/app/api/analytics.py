@@ -29,6 +29,16 @@ def analytics_snapshot(
     )
 
 
+@router.get("/margins")
+def margins(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(require_roles(UserRole.admin, UserRole.staff))],
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+) -> dict[str, object]:
+    """Gross margin on the recurring subscription book, per product."""
+    return AnalyticsService(session).margins(currency=currency)
+
+
 @router.get("/ar-aging")
 def ar_aging(
     session: Annotated[Session, Depends(get_db)],

@@ -22,6 +22,7 @@ import type {
   ErasureResult,
   ForecastReport,
   Invoice,
+  MarginReport,
   OverdueInvoice,
   Payment,
   PaymentMethod,
@@ -334,6 +335,12 @@ export const analyticsApi = {
     currency === undefined || currency === ""
       ? api.get<ArAgingReport>("/admin/analytics/ar-aging")
       : api.getWithQuery<ArAgingReport>("/admin/analytics/ar-aging", {
+          currency,
+        }),
+  margins: (currency?: string) =>
+    currency === undefined || currency === ""
+      ? api.get<MarginReport>("/admin/analytics/margins")
+      : api.getWithQuery<MarginReport>("/admin/analytics/margins", {
           currency,
         }),
   overdue: (currency?: string) =>
