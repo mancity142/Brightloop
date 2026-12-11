@@ -24,16 +24,20 @@ brief) and `Subscription_Model_Research.md`.
 
 ---
 
-## DECISIONS-002 - Python 3.12 via uv-managed interpreter (local host runs 3.14)
+## DECISIONS-002 - Python 3.12+ via uv-managed interpreter (local host runs 3.14)
 
-**Decision**: Pin `requires-python = ">=3.12,<3.13"` and let uv install/use a
-managed CPython 3.12; Docker images use `python:3.12-slim`.
+**Decision**: Support `requires-python = ">=3.12,<3.14"` and let uv install/use a
+managed CPython (3.12 or 3.13); Docker images use `python:3.13-slim`.
 
-**Alternatives**: develop on the host's Python 3.14.
+**Alternatives**: develop on the host's Python 3.14; stay on 3.12 only.
 
-**Reason**: The brief specifies 3.12; pinning avoids accidental 3.14-only
-behaviour and matches the production container exactly. uv guarantees the
-correct interpreter locally (`uv sync` fetches 3.12 automatically).
+**Reason**: The brief specifies 3.12, so 3.12 remains the floor, but the
+production base image now tracks `python:3.13-slim` (Dependabot base-image bump).
+Keeping the range open across both supported interpreters lets the lock file
+carry wheels for each, and prevents the builder/runtime mismatch that occurs
+when the project pin excludes the Dockerfile's interpreter. uv still guarantees
+a correct interpreter locally (`uv sync` fetches one automatically), and CI
+tests both versions.
 
 ---
 
