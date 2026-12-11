@@ -37,6 +37,18 @@ class PaymentStatus(enum.StrEnum):
     unapplied = "unapplied"
 
 
+class PaymentMethod(enum.StrEnum):
+    """How an off-platform payment reached the business (Sprint 2)."""
+
+    bank_transfer = "bank_transfer"
+    cash = "cash"
+    check = "check"
+    wire = "wire"
+    card = "card"
+    upi = "upi"
+    other = "other"
+
+
 class DeclineClass(enum.StrEnum):
     """What a gateway decline means for collection strategy (Phase 65).
 
@@ -69,10 +81,17 @@ class Payment(Base):
         ),
         Index("ix_payments_status_succeeded", "status", "succeeded_at"),
         Index("ix_payments_decline_class_created", "decline_class", "created_at"),
+        # Sprint 2 finance/AR reporting: customer statements and aging.
+        Index("ix_payments_customer_created", "customer_id", "created_at"),
         CheckConstraint(
             "decline_class IS NULL OR decline_class IN "
             "('soft', 'hard', 'no_retry')",
             name="ck_payments_decline_class",
+        ),
+        CheckConstraint(
+            "payment_method IS NULL OR payment_method IN "
+            "('bank_transfer', 'cash', 'check', 'wire', 'card', 'upi', 'other')",
+            name="ck_payments_payment_method",
         ),
     )
 
@@ -91,6 +110,21 @@ class Payment(Base):
         default=PaymentStatus.pending, index=True, nullable=False,
     )
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Off-platform payment evidence (Sprint 2). ``payment_date`` is the
+    # value date from the bank statement / receipt and may be backdated;
+    # ``created_at``/``succeeded_at`` remain the recording audit timestamps.
+    payment_method: Mapped[PaymentMethod | None] = mapped_column(
+        Enum(
+            PaymentMethod,
+            native_enum=False,
+            length=20,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=True,
+    )
+    payment_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Decline evidence (Phase 65). All three are NULL for a payment that was
     # never declined and for manual payments. ``decline_code`` keeps the raw
     # gateway code verbatim (bounded), while ``decline_class`` is the
@@ -132,6 +166,7 @@ class Refund(Base):
     __table_args__ = (
         Index("ix_refunds_invoice_created", "invoice_id", "created_at"),
         Index("ix_refunds_customer_created", "customer_id", "created_at"),
+        Index("ix_refunds_payment_id", "payment_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

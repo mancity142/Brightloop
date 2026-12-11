@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import structlog
 from sqlalchemy import func, select
@@ -41,8 +41,8 @@ from app.core.errors import (
 )
 from app.core.metrics import increment_counter
 from app.core.state_machine import assert_subscription_transition
-from app.models.invoices import DocumentCounter, Invoice, InvoiceStatus
-from app.models.payments import Payment, PaymentStatus, Refund
+from app.models.invoices import Invoice, InvoiceStatus
+from app.models.payments import Payment, PaymentMethod, PaymentStatus, Refund
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.billing_engine import (
@@ -51,6 +51,7 @@ from app.services.billing_engine import (
     invoice_event_data,
 )
 from app.services.declines import CODE_TO_CLASS, classify_decline
+from app.services.document_numbers import next_document_number
 from app.services.gateways import (
     MANUAL_GATEWAY,
     get_gateway,
@@ -69,17 +70,9 @@ def _remaining_minor(invoice: Invoice) -> int:
 
 def next_credit_note_number(session: Session) -> str:
     """Sequential credit-note number, guarded by a row lock on the counter."""
-    counter = session.scalar(
-        select(DocumentCounter)
-        .where(DocumentCounter.name == "credit_note")
-        .with_for_update()
+    return next_document_number(
+        session, name="credit_note", prefix=CREDIT_NOTE_PREFIX, width=6
     )
-    if counter is None:
-        counter = DocumentCounter(name="credit_note", value=0)
-        session.add(counter)
-        session.flush()
-    counter.value += 1
-    return f"{CREDIT_NOTE_PREFIX}-{counter.value:06d}"
 
 
 class PaymentService:
@@ -141,6 +134,8 @@ class PaymentService:
         actor: User,
         amount_minor: int,
         note: str | None,
+        payment_method: PaymentMethod = PaymentMethod.bank_transfer,
+        payment_date: datetime | None = None,
     ) -> Payment:
         """Staff records an off-platform payment (cash, bank transfer, ...)."""
         if actor.role == UserRole.customer:
@@ -173,6 +168,8 @@ class PaymentService:
             currency=invoice.currency,
             status=PaymentStatus.succeeded,
             note=note,
+            payment_method=payment_method,
+            payment_date=payment_date or utcnow(),
             created_by_id=actor.id,
             succeeded_at=utcnow(),
         )

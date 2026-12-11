@@ -66,6 +66,13 @@ class Subscription(Base):
             "current_period_end",
             postgresql_where=text("status = 'active'"),
         ),
+        Index(
+            "ix_subscriptions_live_ends_at",
+            "ends_at",
+            postgresql_where=text(
+                "status IN ('trialing', 'active', 'past_due', 'paused')"
+            ),
+        ),
         # Zero plan overlapping: a customer cannot hold two live
         # subscriptions on the same plan, whether created by staff, quote
         # acceptance or a self-service flow. Cancel/expire the first one
@@ -83,6 +90,11 @@ class Subscription(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Human-readable sequential identifier (SUB-000001). Nullable only for
+    # rows created before Sprint 2; the migration backfills them.
+    number: Mapped[str | None] = mapped_column(
+        String(32), unique=True, nullable=True
+    )
     customer_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id"), index=True, nullable=False
     )
@@ -100,7 +112,23 @@ class Subscription(Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     # Snapshot of the price at subscription start; billing uses this value.
+    # It already includes the selected variant's adjustment.
     unit_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=True
+    )
+    variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # Per-document payment terms. ``None`` falls back to
+    # config.invoice_due_days when an invoice is issued.
+    payment_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Hard service end (Sprint 2). When reached, the billing cycle bills open
+    # metered usage and expires the subscription instead of renewing it.
+    ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     status: Mapped[SubscriptionStatus] = mapped_column(
         Enum(SubscriptionStatus, native_enum=False, length=20,

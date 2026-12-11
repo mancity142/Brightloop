@@ -6,6 +6,7 @@ Every status change goes through :mod:`app.core.state_machine`.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
@@ -32,15 +33,39 @@ from app.services.billing_engine import (
     issue_invoice,
     issue_proration_invoice,
 )
+from app.services.catalog_service import CatalogService
 from app.services.discount_service import DiscountService
+from app.services.document_numbers import next_document_number
 from app.services.plan_changes import record_plan_change
 from app.services.usage_billing import bill_open_usage
 from app.services.webhooks import emit_event
+
+SUBSCRIPTION_PREFIX = "SUB"
 
 _LIVE_SUBSCRIPTION_CONFLICT = (
     "This customer already has a live subscription on this plan. "
     "Cancel it or change its plan instead of creating a duplicate."
 )
+
+
+@dataclass(frozen=True)
+class _ChangeTarget:
+    """Resolved destination of a plan change, including the variant delta.
+
+    The variant is part of the sold configuration: a same-product change keeps
+    the frozen variant snapshot (and its signed price adjustment), while a
+    cross-product change drops it because the variant cannot belong to the new
+    product. ``unit_amount_minor`` is the effective per-unit price the customer
+    will be billed (base price + adjustment), not just the raw price row.
+    """
+
+    plan: Plan
+    price: Price
+    quantity: int
+    unit_amount_minor: int
+    variant_id: uuid.UUID | None
+    variant_label: str | None
+    variant_adjustment_minor: int
 
 
 class SubscriptionService:
@@ -72,7 +97,23 @@ class SubscriptionService:
                 f"Plans in status {plan.status.value!r} cannot be subscribed.",
                 details={"field": "plan_id"},
             )
+        CatalogService.ensure_available(plan)
+        CatalogService.ensure_minimum_quantity(plan, quantity)
         return plan, price
+
+    def _resolve_variant(
+        self, *, plan: Plan, variant_id: uuid.UUID | None
+    ) -> int:
+        """Return the unit-price adjustment for a validated variant."""
+        variant = CatalogService(self._session).resolve_variant(
+            product_id=plan.product_id, variant_id=variant_id
+        )
+        return variant.price_adjustment_minor if variant is not None else 0
+
+    def _next_number(self) -> str:
+        return next_document_number(
+            self._session, name="subscription", prefix=SUBSCRIPTION_PREFIX
+        )
 
     def _resolve_customer(self, customer_id: uuid.UUID) -> User:
         customer = self.users.get_by_id(customer_id)
@@ -148,6 +189,35 @@ class SubscriptionService:
 
         plan = self.catalog.get_plan(quote.plan_id)
         assert plan is not None  # quote creation guarantees it
+        CatalogService.ensure_available(plan)
+        # For a multi-line quote the recurring subscription is the line whose
+        # product owns the quoted plan; a single-line quote (or a legacy row
+        # without lines) falls back to the header snapshot. Using the header
+        # for every quote billed a different recurring amount than the accepted
+        # offer (Sprint 2 re-audit), so prefer the authoritative plan line.
+        plan_line = next(
+            (line for line in quote.line_items if line.product_id == plan.product_id),
+            None,
+        )
+        quantity = plan_line.quantity if plan_line is not None else quote.quantity
+        unit_amount_minor = (
+            plan_line.unit_amount_minor
+            if plan_line is not None
+            else quote.unit_amount_minor
+        )
+        variant_id = plan_line.variant_id if plan_line is not None else quote.variant_id
+        variant_label = (
+            plan_line.variant_label if plan_line is not None else quote.variant_label
+        )
+        variant_adjustment = (
+            plan_line.variant_price_adjustment_minor
+            if plan_line is not None
+            else quote.variant_price_adjustment_minor
+        )
+        tax_rate_id = (
+            plan_line.tax_rate_id if plan_line is not None else quote.tax_rate_id
+        )
+        CatalogService.ensure_minimum_quantity(plan, quantity)
         self._assert_no_live_subscription(
             customer_id=quote.customer_id, plan_id=quote.plan_id
         )
@@ -164,16 +234,23 @@ class SubscriptionService:
             trial_ends = now + timedelta(days=plan.trial_days)
         period_start = now
         period_end = add_interval(now, plan.interval_unit, plan.interval_count)
+        ends_at = plan.valid_to if plan.auto_close_on_end else None
         subscription = self._create_subscription(
+            number=self._next_number(),
             customer_id=quote.customer_id,
             plan_id=quote.plan_id,
             price_id=quote.price_id,
-            tax_rate_id=quote.tax_rate_id,
+            tax_rate_id=tax_rate_id,
             discount_id=quote.discount_id,
             quote_id=quote.id,
-            quantity=quote.quantity,
+            quantity=quantity,
             currency=quote.currency,
-            unit_amount_minor=quote.unit_amount_minor,
+            unit_amount_minor=unit_amount_minor,
+            variant_id=variant_id,
+            variant_label=variant_label,
+            variant_price_adjustment_minor=variant_adjustment,
+            payment_terms_days=quote.payment_terms_days,
+            ends_at=ends_at,
             status=SubscriptionStatus.trialing if trial_ends else SubscriptionStatus.active,
             trial_ends_at=trial_ends,
             current_period_start=period_start,
@@ -194,6 +271,9 @@ class SubscriptionService:
         quantity: int,
         tax_rate_id: uuid.UUID | None = None,
         discount_id: uuid.UUID | None = None,
+        variant_id: uuid.UUID | None = None,
+        payment_terms_days: int | None = None,
+        ends_at: datetime | None = None,
     ) -> Subscription:
         """Staff-created subscription without a quote (sales-initiated)."""
         if actor.role == UserRole.customer:
@@ -203,6 +283,17 @@ class SubscriptionService:
             plan_id=plan_id, price_id=price_id, quantity=quantity
         )
         self._assert_no_live_subscription(customer_id=customer_id, plan_id=plan_id)
+        variant = CatalogService(self._session).resolve_variant(
+            product_id=plan.product_id, variant_id=variant_id
+        )
+        unit_amount_minor = price.unit_amount_minor + (
+            variant.price_adjustment_minor if variant is not None else 0
+        )
+        if unit_amount_minor <= 0:
+            raise ValidationError(
+                "The variant adjustment makes the unit price non-positive.",
+                details={"field": "variant_id"},
+            )
         tax_rate = None
         if tax_rate_id is not None:
             tax_rate = self.catalog.get_tax(tax_rate_id)
@@ -213,11 +304,14 @@ class SubscriptionService:
             discount = discount_service.get(discount_id)
             discount_service.redeemable(discount, currency=price.currency)
             discount_service.record_redemption(discount)
+        if ends_at is None and plan.auto_close_on_end:
+            ends_at = plan.valid_to
         now = utcnow()
         trial_ends = (
             now + timedelta(days=plan.trial_days) if plan.trial_days > 0 else None
         )
         subscription = self._create_subscription(
+            number=self._next_number(),
             customer_id=customer_id,
             plan_id=plan_id,
             price_id=price_id,
@@ -225,7 +319,14 @@ class SubscriptionService:
             discount_id=discount_id,
             quantity=quantity,
             currency=price.currency,
-            unit_amount_minor=price.unit_amount_minor,
+            unit_amount_minor=unit_amount_minor,
+            variant_id=variant_id,
+            variant_label=variant.name if variant is not None else None,
+            variant_price_adjustment_minor=(
+                variant.price_adjustment_minor if variant is not None else 0
+            ),
+            payment_terms_days=payment_terms_days,
+            ends_at=ends_at,
             status=SubscriptionStatus.trialing if trial_ends else SubscriptionStatus.active,
             trial_ends_at=trial_ends,
             current_period_start=now,
@@ -410,38 +511,54 @@ class SubscriptionService:
 
     def change_quantity(self, subscription_id: uuid.UUID, *, actor: User,
                         quantity: int) -> Subscription:
-        """Change quantity; takes effect at the next renewal (no proration in
-        this phase - see DECISIONS-016).
+        """Reject PATCH quantity and point callers at the proration endpoint.
 
-        The change is still durable history (Phase 73): a quantity-only change
-        used to set the column and leave no trace, so the forecast could not
-        tell seat growth from a plan upgrade.
+        Sprint 2 resolves the old two-semantics of ``PATCH`` quantity (silent
+        next-renewal change vs. a prorated change): a raw quantity edit can no
+        longer bypass proration and durable history. Callers must use
+        ``POST /subscriptions/{id}/plan-change`` with ``quantity`` set.
         """
         if actor.role == UserRole.customer:
             raise PermissionDeniedError("Customers cannot change subscription quantity.")
-        subscription = self.get_subscription(subscription_id, actor=actor, for_update=True)
-        if subscription.status in (SubscriptionStatus.canceled, SubscriptionStatus.expired):
-            raise ValidationError("Ended subscriptions cannot be modified.")
-        if subscription.quantity == quantity:
-            return subscription
-        old_quantity = subscription.quantity
-        subscription.quantity = quantity
-        plan = self.catalog.get_plan(subscription.plan_id)
-        price = self.catalog.get_price(subscription.price_id)
-        if plan is not None and price is not None:
-            record_plan_change(
-                self._session,
-                subscription=subscription,
-                old_plan=plan,
-                old_price_id=price.id,
-                old_unit_amount_minor=subscription.unit_amount_minor,
-                old_quantity=old_quantity,
-                new_plan=plan,
-                new_price=price,
-                new_quantity=quantity,
-                proration_invoice=None,
-                actor_id=actor.id,
+        self.get_subscription(subscription_id, actor=actor)
+        raise ValidationError(
+            "Quantity changes must go through the plan-change endpoint so "
+            "proration and history are applied.",
+            details={
+                "field": "quantity",
+                "plan_change_endpoint": (
+                    f"/api/v1/subscriptions/{subscription_id}/plan-change"
+                ),
+            },
+        )
+
+    def undo_cancel(self, subscription_id: uuid.UUID, *, actor: User) -> Subscription:
+        """Undo a scheduled end-of-period cancellation (Sprint 2)."""
+        if actor.role == UserRole.customer:
+            raise PermissionDeniedError(
+                "Only staff can undo a scheduled cancellation."
             )
+        subscription = self.get_subscription(
+            subscription_id, actor=actor, for_update=True
+        )
+        if not subscription.cancel_at_period_end:
+            raise ConflictError("This subscription has no scheduled cancellation.")
+        if subscription.status in (
+            SubscriptionStatus.canceled,
+            SubscriptionStatus.expired,
+        ):
+            raise ConflictError("This subscription has already ended.")
+        subscription.cancel_at_period_end = False
+        subscription.canceled_reason = None
+        emit_event(
+            self._session,
+            customer_id=subscription.customer_id,
+            event_type="subscription.cancel_undone",
+            data={
+                "subscription_id": str(subscription.id),
+                "customer_id": str(subscription.customer_id),
+            },
+        )
         return subscription
 
     # -- Plan change with proration (DECISIONS-051) -----------------------
@@ -453,7 +570,7 @@ class SubscriptionService:
         plan_id: uuid.UUID,
         price_id: uuid.UUID | None,
         quantity: int | None,
-    ) -> tuple[Plan, Price, int]:
+    ) -> _ChangeTarget:
         plan = self.catalog.get_plan(plan_id)
         if plan is None:
             raise NotFoundError("Plan not found.")
@@ -462,6 +579,9 @@ class SubscriptionService:
                 f"Plans in status {plan.status.value!r} cannot be subscribed.",
                 details={"field": "plan_id"},
             )
+        CatalogService.ensure_available(plan)
+        target_quantity = quantity if quantity is not None else subscription.quantity
+        CatalogService.ensure_minimum_quantity(plan, target_quantity)
         # The one-live-subscription-per-plan invariant also applies to plan
         # CHANGES: changing A -> B while the customer already holds a live B
         # would mint the exact duplicate the partial unique index forbids
@@ -495,7 +615,34 @@ class SubscriptionService:
                     "Plan changes must stay in the subscription's currency.",
                     details={"field": "price_id"},
                 )
-        return plan, price, quantity if quantity is not None else subscription.quantity
+        # Keep the sold variant configuration when the destination plan shares
+        # the product, and clear it on a cross-product change. Ignoring the
+        # adjustment here previously undercharged same-product changes and left
+        # a stale snapshot on cross-product ones (Sprint 2 re-audit).
+        variant_id: uuid.UUID | None = None
+        variant_label: str | None = None
+        variant_adjustment = 0
+        if subscription.variant_id is not None:
+            old_plan = self.catalog.get_plan(subscription.plan_id)
+            if old_plan is not None and old_plan.product_id == plan.product_id:
+                variant_id = subscription.variant_id
+                variant_label = subscription.variant_label
+                variant_adjustment = subscription.variant_price_adjustment_minor
+        unit_amount_minor = price.unit_amount_minor + variant_adjustment
+        if unit_amount_minor <= 0:
+            raise ValidationError(
+                "The variant adjustment makes the unit price non-positive.",
+                details={"field": "variant_id"},
+            )
+        return _ChangeTarget(
+            plan=plan,
+            price=price,
+            quantity=target_quantity,
+            unit_amount_minor=unit_amount_minor,
+            variant_id=variant_id,
+            variant_label=variant_label,
+            variant_adjustment_minor=variant_adjustment,
+        )
 
     def _build_preview(
         self,
@@ -504,6 +651,7 @@ class SubscriptionService:
         plan: Plan,
         price: Price,
         quantity: int,
+        unit_amount_minor: int,
         now: datetime,
     ) -> PlanChangePreviewOut:
         """Compute the money a change would move, using the invoice math.
@@ -511,6 +659,10 @@ class SubscriptionService:
         Policy (DECISIONS-051): the change is immediate. The customer pays
         only the positive difference between the new and old plan's value
         for the remainder of the period; unused value is never refunded.
+
+        ``unit_amount_minor`` is the effective per-unit price (base price plus
+        any preserved variant adjustment), so same-product changes are priced
+        exactly like the subscription they will become.
         """
         if subscription.status in (
             SubscriptionStatus.canceled,
@@ -551,7 +703,7 @@ class SubscriptionService:
                 raise ValidationError("Subscription billing period is invalid.")
             remaining = max(0, int((period_end - now).total_seconds()))
             old_subtotal = subscription.unit_amount_minor * subscription.quantity
-            new_subtotal = price.unit_amount_minor * quantity
+            new_subtotal = unit_amount_minor * quantity
             old_remaining = prorate_minor(
                 old_subtotal, remaining_seconds=remaining, period_seconds=period
             )
@@ -598,7 +750,7 @@ class SubscriptionService:
             next_start = period_end
         next_end = add_interval(next_start, plan.interval_unit, plan.interval_count)
         next_due = next_start + timedelta(days=get_settings().invoice_due_days)
-        new_subtotal = price.unit_amount_minor * quantity
+        new_subtotal = unit_amount_minor * quantity
         next_amounts = compute_amounts(
             self._session,
             subscription,
@@ -616,7 +768,7 @@ class SubscriptionService:
             current_quantity=subscription.quantity,
             new_plan_id=plan.id,
             new_price_id=price.id,
-            new_unit_amount_minor=price.unit_amount_minor,
+            new_unit_amount_minor=unit_amount_minor,
             new_quantity=quantity,
             period_start=period_start,
             period_end=period_end,
@@ -652,11 +804,15 @@ class SubscriptionService:
         quantity: int | None,
     ) -> PlanChangePreviewOut:
         subscription = self.get_subscription(subscription_id, actor=actor)
-        plan, price, new_quantity = self._resolve_change_target(
+        target = self._resolve_change_target(
             subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
         )
         return self._build_preview(
-            subscription, plan=plan, price=price, quantity=new_quantity,
+            subscription,
+            plan=target.plan,
+            price=target.price,
+            quantity=target.quantity,
+            unit_amount_minor=target.unit_amount_minor,
             now=utcnow(),
         )
 
@@ -692,12 +848,22 @@ class SubscriptionService:
                     "This subscription cannot change plan right now.",
                     details={"field": "status"},
                 )
-        plan, price, new_quantity = self._resolve_change_target(
+        target = self._resolve_change_target(
             subscription, plan_id=plan_id, price_id=price_id, quantity=quantity
+        )
+        plan, price, new_quantity = (
+            target.plan,
+            target.price,
+            target.quantity,
         )
         now = utcnow()
         preview = self._build_preview(
-            subscription, plan=plan, price=price, quantity=new_quantity, now=now
+            subscription,
+            plan=plan,
+            price=price,
+            quantity=new_quantity,
+            unit_amount_minor=target.unit_amount_minor,
+            now=now,
         )
         old_plan = self.catalog.get_plan(subscription.plan_id)
         assert old_plan is not None  # FK guarantees it; narrows the type
@@ -718,8 +884,15 @@ class SubscriptionService:
         # under the old plan above, so the snapshot is the only reader left.
         subscription.plan_id = plan.id
         subscription.price_id = price.id
-        subscription.unit_amount_minor = price.unit_amount_minor
+        subscription.unit_amount_minor = target.unit_amount_minor
         subscription.quantity = new_quantity
+        # Carry the resolved variant snapshot so the billed amount and the
+        # stored subscription stay consistent (cleared on cross-product).
+        subscription.variant_id = target.variant_id
+        subscription.variant_label = target.variant_label
+        subscription.variant_price_adjustment_minor = (
+            target.variant_adjustment_minor
+        )
         if preview.charge_today.subtotal_minor > 0:
             invoice = issue_proration_invoice(
                 self._session,
@@ -745,6 +918,7 @@ class SubscriptionService:
             new_plan=plan,
             new_price=price,
             new_quantity=new_quantity,
+            new_unit_amount_minor=target.unit_amount_minor,
             proration_invoice=invoice,
             actor_id=actor.id,
         )

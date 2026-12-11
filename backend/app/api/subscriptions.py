@@ -44,6 +44,9 @@ def create_subscription(
         tax_rate_id=payload.tax_rate_id,
         discount_id=payload.discount_id,
         quantity=payload.quantity,
+        variant_id=payload.variant_id,
+        payment_terms_days=payload.payment_terms_days,
+        ends_at=payload.ends_at,
     )
 
 
@@ -136,6 +139,16 @@ def change_plan(
         quantity=payload.quantity,
     )
     return PlanChangeOut(subscription=subscription, invoice=invoice, preview=preview)
+
+
+@router.post("/{subscription_id}/undo-cancel", response_model=SubscriptionOut)
+def undo_cancel_subscription(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> Subscription:
+    """Undo a scheduled end-of-period cancellation before it takes effect."""
+    return SubscriptionService(session).undo_cancel(subscription_id, actor=actor)
 
 
 @router.post("/{subscription_id}/cancel", response_model=SubscriptionOut)

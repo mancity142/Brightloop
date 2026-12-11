@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.payments import PaymentStatus
+from app.models.payments import PaymentMethod, PaymentStatus
 
 
 class PaymentOut(BaseModel):
@@ -23,6 +23,8 @@ class PaymentOut(BaseModel):
     currency: str
     status: PaymentStatus
     note: str | None
+    payment_method: PaymentMethod | None
+    payment_date: datetime | None
     decline_code: str | None
     decline_class: str | None
     decline_message: str | None
@@ -33,6 +35,8 @@ class PaymentOut(BaseModel):
 class ManualPaymentCreate(BaseModel):
     amount_minor: int = Field(gt=0)
     note: str | None = Field(default=None, max_length=500)
+    payment_method: PaymentMethod = PaymentMethod.bank_transfer
+    payment_date: datetime | None = None
 
 
 class CheckoutRequest(BaseModel):

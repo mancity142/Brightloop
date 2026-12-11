@@ -74,6 +74,8 @@ EVENT_TYPES = frozenset(
         # Phase 56: the customer asked to end service at period end, and a
         # gateway captured money for an invoice that was already settled.
         "subscription.cancel_scheduled",
+        # Sprint 2: a scheduled cancellation was withdrawn before period end.
+        "subscription.cancel_undone",
         "payment.unapplied",
     }
 )

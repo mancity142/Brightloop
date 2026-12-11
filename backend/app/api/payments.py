@@ -71,6 +71,8 @@ def record_manual_payment(
         actor=actor,
         amount_minor=payload.amount_minor,
         note=payload.note,
+        payment_method=payload.payment_method,
+        payment_date=payload.payment_date,
     )
 
 

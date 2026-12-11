@@ -33,12 +33,13 @@ from app.core.periods import add_interval
 from app.core.state_machine import assert_subscription_transition
 from app.models.catalog import Plan
 from app.models.discounts import Discount
-from app.models.invoices import DocumentCounter, Invoice, InvoiceLineItem, InvoiceStatus
+from app.models.invoices import Invoice, InvoiceLineItem, InvoiceStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import UserRole
 from app.repositories.catalog_repository import CatalogRepository
 from app.services.discount_service import compute_discount_minor
-from app.services.invoice_documents import attach_invoice_document
+from app.services.document_numbers import next_document_number
+from app.services.invoice_documents import attach_invoice_document, send_invoice_email
 from app.services.webhooks import emit_event
 
 logger = structlog.get_logger(__name__)
@@ -55,6 +56,7 @@ class BillingRunStats:
     first_invoices: int = 0
     past_due_marked: int = 0
     scheduled_cancellations: int = 0
+    auto_closed: int = 0
     usage_invoices: int = 0
     usage_charges: int = 0
     skipped_locked: int = 0
@@ -67,6 +69,7 @@ class BillingRunStats:
             "first_invoices": self.first_invoices,
             "past_due_marked": self.past_due_marked,
             "scheduled_cancellations": self.scheduled_cancellations,
+            "auto_closed": self.auto_closed,
             "usage_invoices": self.usage_invoices,
             "usage_charges": self.usage_charges,
             "skipped_locked": self.skipped_locked,
@@ -76,15 +79,9 @@ class BillingRunStats:
 
 def next_invoice_number(session: Session) -> str:
     """Sequential document number, guarded by a row lock on the counter."""
-    counter = session.scalar(
-        select(DocumentCounter).where(DocumentCounter.name == "invoice").with_for_update()
+    return next_document_number(
+        session, name="invoice", prefix=INVOICE_PREFIX, width=6
     )
-    if counter is None:
-        counter = DocumentCounter(name="invoice", value=0)
-        session.add(counter)
-        session.flush()
-    counter.value += 1
-    return f"{INVOICE_PREFIX}-{counter.value:06d}"
 
 
 def has_other_overdue_invoice(
@@ -146,6 +143,8 @@ class InvoiceLineSpec:
     unit_amount_minor: int
     amount_minor: int
     metric_key: str | None = None
+    variant_label: str | None = None
+    variant_price_adjustment_minor: int = 0
 
 
 def has_prior_invoice(session: Session, subscription_id: uuid.UUID) -> bool:
@@ -277,7 +276,14 @@ def write_invoice(
         status=InvoiceStatus.paid if settled else InvoiceStatus.open,
         kind=kind,
         issued_at=now,
-        due_date=now + timedelta(days=get_settings().invoice_due_days),
+        due_date=now
+        + timedelta(
+            days=(
+                subscription.payment_terms_days
+                if subscription.payment_terms_days is not None
+                else get_settings().invoice_due_days
+            )
+        ),
         paid_at=now if settled else None,
     )
     session.add(invoice)
@@ -299,6 +305,8 @@ def write_invoice(
                 unit_amount_minor=line.unit_amount_minor,
                 amount_minor=line.amount_minor,
                 metric_key=line.metric_key,
+                variant_label=line.variant_label,
+                variant_price_adjustment_minor=line.variant_price_adjustment_minor,
             )
         )
     session.flush()
@@ -345,9 +353,31 @@ def issue_invoice(
         period_start=period_start,
         period_end=period_end,
         now=now,
-        description=_period_description(plan),
+        description=_period_description(plan)
+        + (
+            f" [{subscription.variant_label}]"
+            if subscription.variant_label
+            else ""
+        ),
         quantity=subscription.quantity,
         unit_amount_minor=subscription.unit_amount_minor,
+        lines=[
+            InvoiceLineSpec(
+                description=_period_description(plan)
+                + (
+                    f" [{subscription.variant_label}]"
+                    if subscription.variant_label
+                    else ""
+                ),
+                quantity=subscription.quantity,
+                unit_amount_minor=subscription.unit_amount_minor,
+                amount_minor=subtotal_minor,
+                variant_label=subscription.variant_label,
+                variant_price_adjustment_minor=(
+                    subscription.variant_price_adjustment_minor
+                ),
+            )
+        ],
     )
 
 
@@ -480,6 +510,56 @@ def run_billing_cycle(session: Session, *, now: datetime | None = None) -> dict[
     # Sessions run with ``autoflush=False``, so make the cancellations visible
     # to the trial/renewal SELECTs below before they run. Without this the
     # same rows would still look due and get renewed.
+    session.flush()
+
+    # 0b) Hard service end (Sprint 2). A subscription whose ``ends_at`` has
+    # passed is expired instead of renewed: the final metre of metered usage
+    # is billed in arrears, then no renewal invoice is issued. Running before
+    # the renewal query means these rows can never be picked up for renewal.
+    ended = session.scalars(
+        select(Subscription)
+        .where(
+            Subscription.ends_at.isnot(None),
+            Subscription.ends_at <= now,
+            Subscription.status.in_(
+                (
+                    SubscriptionStatus.trialing,
+                    SubscriptionStatus.active,
+                    SubscriptionStatus.past_due,
+                    SubscriptionStatus.paused,
+                )
+            ),
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    for subscription in ended:
+        end = subscription.ends_at
+        assert end is not None
+        if subscription.status == SubscriptionStatus.trialing:
+            # Trial usage is free; just close the cursor at the hard end.
+            subscription.usage_period_start = end
+        else:
+            usage = bill_open_usage(
+                session,
+                subscription,
+                until=end,
+                now=now,
+            )
+            if usage.invoice is not None:
+                stats.usage_invoices += 1
+                stats.numbers.append(usage.invoice.number)
+            stats.usage_charges += usage.charges
+        previous_status = subscription.status
+        assert_subscription_transition(
+            subscription.status, SubscriptionStatus.expired
+        )
+        subscription.status = SubscriptionStatus.expired
+        subscription.cancel_at_period_end = False
+        emit_subscription_status(
+            session, subscription, previous=previous_status
+        )
+        stats.auto_closed += 1
+
     session.flush()
 
     # Row locks (Phase 48): SKIP LOCKED makes concurrent cycles safe. The
@@ -651,7 +731,9 @@ class InvoiceService:
 
     def list_invoices(self, *, actor, customer_id: uuid.UUID | None,
                       subscription_id: uuid.UUID | None, status: InvoiceStatus | None,
-                      limit: int, offset: int) -> list[Invoice]:
+                      limit: int, offset: int,
+                      start_date: datetime | None = None,
+                      end_date: datetime | None = None) -> list[Invoice]:
         stmt = select(Invoice).order_by(Invoice.issued_at.desc())
         if actor.role == UserRole.customer:
             customer_id = actor.id
@@ -661,7 +743,20 @@ class InvoiceService:
             stmt = stmt.where(Invoice.subscription_id == subscription_id)
         if status is not None:
             stmt = stmt.where(Invoice.status == status)
+        if start_date is not None:
+            stmt = stmt.where(Invoice.issued_at >= start_date)
+        if end_date is not None:
+            stmt = stmt.where(Invoice.issued_at <= end_date)
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
+
+    def send(self, invoice_id: uuid.UUID, *, actor) -> Invoice:
+        """Queue the invoice email again from its immutable snapshot."""
+        if actor.role == UserRole.customer:
+            raise PermissionDeniedError("Only staff can send invoices.")
+        invoice = self.get_invoice(invoice_id, actor=actor)
+        if invoice.status == InvoiceStatus.void:
+            raise ConflictError("Void invoices cannot be sent.")
+        return send_invoice_email(self._session, invoice)
 
     def void(self, invoice_id: uuid.UUID) -> Invoice:
         # Row lock: a concurrent payment may be crediting this invoice right

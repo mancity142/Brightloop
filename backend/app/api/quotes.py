@@ -13,9 +13,14 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
-from app.models.quotes import Quote, QuoteStatus
+from app.models.quotes import Quote, QuoteStatus, QuoteTemplate
 from app.models.user import User, UserRole
-from app.schemas.billing import QuoteCreate, QuoteOut
+from app.schemas.billing import (
+    QuoteCreate,
+    QuoteOut,
+    QuoteTemplateCreate,
+    QuoteTemplateOut,
+)
 from app.services.quote_service import QuoteService
 from app.services.subscription_service import SubscriptionService
 
@@ -40,6 +45,42 @@ def create_quote(
         quantity=payload.quantity,
         expires_in_days=payload.expires_in_days,
         notes=payload.notes,
+        variant_id=payload.variant_id,
+        template_id=payload.template_id,
+        payment_terms_days=payload.payment_terms_days,
+        line_items=[item.model_dump() for item in payload.line_items],
+    )
+
+
+# -- Quote templates -------------------------------------------------------
+
+
+@router.get("/templates", response_model=list[QuoteTemplateOut])
+def list_quote_templates(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, _write_staff],
+) -> list[QuoteTemplate]:
+    return QuoteService(session).list_templates()
+
+
+@router.post(
+    "/templates",
+    status_code=status.HTTP_201_CREATED,
+    response_model=QuoteTemplateOut,
+)
+def create_quote_template(
+    payload: QuoteTemplateCreate,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, _write_staff],
+) -> QuoteTemplate:
+    return QuoteService(session).create_template(
+        name=payload.name,
+        description=payload.description,
+        default_plan_id=payload.default_plan_id,
+        default_validity_days=payload.default_validity_days,
+        default_payment_terms_days=payload.default_payment_terms_days,
+        is_active=payload.is_active,
+        line_items=[item.model_dump() for item in payload.line_items],
     )
 
 

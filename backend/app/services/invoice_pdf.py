@@ -35,10 +35,20 @@ def _text(value: object) -> str:
 
 
 def format_minor(amount_minor: int, currency: str) -> str:
-    """Format integer minor units without ever using a float."""
+    """Format integer minor units without ever using a float.
+
+    Zero-decimal currencies (JPY, KRW) must not render a fractional part;
+    they share ``core.money.minor_unit_exponent`` with emails and the UI.
+    """
+    from app.core.money import minor_unit_exponent
+
+    digits = minor_unit_exponent(currency)
     sign = "-" if amount_minor < 0 else ""
     value = abs(int(amount_minor))
-    return f"{sign}{value // 100:,}.{value % 100:02d} {currency}"
+    whole, fraction = divmod(value, 10**digits)
+    if digits == 0:
+        return f"{sign}{whole:,} {currency}"
+    return f"{sign}{whole:,}.{fraction:0{digits}d} {currency}"
 
 
 def _wrap(

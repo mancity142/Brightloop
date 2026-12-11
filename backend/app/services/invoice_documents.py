@@ -16,7 +16,9 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import get_settings
+from app.core.errors import ConflictError
 from app.models.discounts import Discount
 from app.models.invoices import Invoice, InvoiceLineItem
 from app.models.subscriptions import Subscription
@@ -104,6 +106,10 @@ def build_invoice_snapshot(
                 "unit_amount_minor": item.unit_amount_minor,
                 "amount_minor": item.amount_minor,
                 "metric_key": item.metric_key,
+                "variant_label": item.variant_label,
+                "variant_price_adjustment_minor": (
+                    item.variant_price_adjustment_minor
+                ),
             }
             for item in line_items
         ],
@@ -135,34 +141,29 @@ def build_invoice_snapshot(
     }
 
 
-def attach_invoice_document(
+def _queue_invoice_email(
     session: Session,
     invoice: Invoice,
-    subscription: Subscription,
-) -> None:
-    """Freeze the snapshot, render the PDF and queue the customer email.
-
-    A rendering problem must not roll back an issued invoice: the snapshot is
-    still stored (the document remains reproducible) and the error is logged
-    for operators. The ledger is never blocked by the presentation layer.
-    """
-    snapshot = build_invoice_snapshot(session, invoice, subscription)
-    invoice.billing_snapshot = snapshot
-    session.flush()
-    try:
-        pdf_bytes = render_invoice_pdf(snapshot)
-    except Exception:
-        logger.exception(
-            "invoice_pdf_render_failed", invoice_number=invoice.number
-        )
-        return
+    snapshot: dict,
+    *,
+    pdf_bytes: bytes | None = None,
+) -> bool:
+    """Queue the invoice email; returns False when there is no recipient."""
     email = (snapshot.get("customer") or {}).get("email")
     if not email:
         logger.warning(
             "invoice_email_skipped_no_customer_email",
             invoice_number=invoice.number,
         )
-        return
+        return False
+    if pdf_bytes is None:
+        try:
+            pdf_bytes = render_invoice_pdf(snapshot)
+        except Exception:
+            logger.exception(
+                "invoice_pdf_render_failed", invoice_number=invoice.number
+            )
+            return False
     currency = invoice.currency
     enqueue_email(
         session,
@@ -182,3 +183,34 @@ def attach_invoice_document(
             data=pdf_bytes,
         ),
     )
+    return True
+
+
+def attach_invoice_document(
+    session: Session,
+    invoice: Invoice,
+    subscription: Subscription,
+) -> None:
+    """Freeze the snapshot, render the PDF and queue the customer email.
+
+    A rendering problem must not roll back an issued invoice: the snapshot is
+    still stored (the document remains reproducible) and the error is logged
+    for operators. The ledger is never blocked by the presentation layer.
+    """
+    snapshot = build_invoice_snapshot(session, invoice, subscription)
+    invoice.billing_snapshot = snapshot
+    session.flush()
+    _queue_invoice_email(session, invoice, snapshot)
+
+
+def send_invoice_email(session: Session, invoice: Invoice) -> Invoice:
+    """Queue an explicit send/re-send from the stored immutable snapshot."""
+    snapshot = invoice.billing_snapshot
+    if snapshot is None:
+        raise ConflictError(
+            "This invoice predates immutable snapshots; it cannot be sent."
+        )
+    if not _queue_invoice_email(session, invoice, snapshot):
+        raise ConflictError("The customer has no email address to send to.")
+    invoice.sent_at = utcnow()
+    return invoice

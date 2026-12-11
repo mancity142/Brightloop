@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -29,6 +30,8 @@ def list_invoices(
     customer_id: uuid.UUID | None = None,
     subscription_id: uuid.UUID | None = None,
     invoice_status: Annotated[InvoiceStatus | None, Query()] = None,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[Invoice]:
@@ -39,6 +42,8 @@ def list_invoices(
         status=invoice_status,
         limit=limit,
         offset=offset,
+        start_date=start_date,
+        end_date=end_date,
     )
 
 
@@ -76,6 +81,16 @@ def get_invoice_pdf(
             "Cache-Control": "private, max-age=0, must-revalidate",
         },
     )
+
+
+@router.post("/{invoice_id}/send", response_model=InvoiceOut)
+def send_invoice(
+    invoice_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_staff],
+) -> Invoice:
+    """Queue the invoice email (with PDF) from its immutable snapshot."""
+    return InvoiceService(session).send(invoice_id, actor=actor)
 
 
 @router.post("/{invoice_id}/void", response_model=InvoiceOut)

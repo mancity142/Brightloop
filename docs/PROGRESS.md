@@ -4281,3 +4281,86 @@ in DECISIONS-085.
   limited to the webhook surface (Phase 75); audit retention/archival,
   observability/tracing and a served churn model are still absent; the Phase
   72/73 honest gaps are unchanged.
+
+---
+
+## Phase 77 - Sprint 2: core specification completion and ERP differentiators (2026-12-09)
+
+**Status**: Done. This sprint completed the specification surface around the
+already-hardened money core: product cost and variants, sell rules, the quote
+workflow, invoice/payment operations, AR reporting and their admin UI. All
+Sprint 1 guarantees (row locking, idempotency, immutable issued invoices,
+integer minor units) are preserved.
+
+**Done**
+
+- **Catalog (migration `0033_catalog_variants_plan_rules`).**
+  `products.cost_price_minor` feeds margin reporting without ever touching an
+  issued invoice. `ProductVariant` adds a signed
+  `price_adjustment_minor`, an optional attribute pair and an active flag, with
+  admin CRUD. Plans gained `minimum_quantity`, `valid_from`, `valid_to` and
+  `auto_close_on_end`; creation paths enforce the sell rules, and an auto-close
+  plan bills open usage then ends as `SubscriptionStatus.expired` (`paused ->
+  expired` is now a legal transition).
+- **Quotes (migration `0034_quote_workflow`).** Quote templates and template
+  line items, multi-line quotes with variant snapshots, payment terms,
+  per-quote currency/totals and durable `expired` status. Quote numbers use the
+  row-locked `document_counters` (`QT-`) via `INSERT ... ON CONFLICT DO
+  NOTHING`. Expiry is persisted through a separate DB session because the
+  request middleware rolls back non-2xx responses.
+- **Subscriptions (migration `0035_subscription_workflow`).** `SUB-` numbers,
+  frozen variant label and adjustment, `payment_terms_days`, and `ends_at`
+  auto-expiry: the billing cycle bills open usage and does not renew past the
+  hard end. `POST /subscriptions/{id}/undo-cancel` withdraws a scheduled
+  cancellation and emits `subscription.cancel_undone`. `PATCH` quantity is now
+  rejected with a 400 that points at `POST /subscriptions/{id}/plan-change`.
+- **Invoice and payment operations (migration `0036_invoice_payment_ops`).**
+  `Invoice.sent_at` plus `POST /invoices/{id}/send` (queued through the
+  transactional outbox; re-send refreshes the timestamp), invoice list
+  `start_date`/`end_date` filters, and `InvoiceOut.line_items` carrying the
+  frozen variant evidence. Manual payments accept an explicit `PaymentMethod`
+  (default `bank_transfer`) and a backdated `payment_date`; reconciliation
+  records `bank_transfer` on the statement date. Zero-decimal currency
+  formatting (JPY/KRW) is centralized in `core/money.py`.
+- **AR analytics.** The snapshot accepts `start_date`/`end_date`/`currency` and
+  echoes the effective window; `GET /admin/analytics/ar-aging` returns five
+  ageing buckets per currency; `GET /admin/analytics/overdue` and
+  `/overdue.csv` expose the collections worklist. Reporting indexes back the
+  new scans.
+- **Admin UI.** Catalog: cost-price editing, variant list/create/deactivate and
+  plan sell-rule editor. Quotes: template list/create and quote creation with
+  numbers, line items, variants, terms and template selection. Invoices: line
+  items, `sent_at`, send/resend, status and issue-date filters, payment method
+  and backdated date. Dashboard: window/currency filters, refunds, AR ageing
+  table, overdue worklist and CSV download. Subscriptions: number, variant,
+  terms, `ends_at` and undo cancellation. New vitest suites cover all four
+  changed pages.
+
+- **Re-audit corrections.** Clearing a plan window now works through explicit
+  `clear_valid_from`/`clear_valid_to` flags. Same-product plan changes preserve
+  the frozen variant adjustment (and price the proration with it); cross-product
+  changes clear the variant. Quote creation applies the template's default
+  validity, and accepting a multi-line quote bills the plan's own quote line
+  rather than the header snapshot. `list_available_plans` hides plans outside
+  their availability window. The quotes admin UI gained variant selectors, an
+  editable line-item editor and template prefill (plan, validity, terms, lines);
+  the dashboard AR-ageing copy now matches the `current` bucket.
+
+**Verification (measured)**
+
+- `pytest --cov=app`: **685 passed**, **94.74%** total coverage against the
+  **92%** gate; `ruff check app tests` clean; `mypy app` clean (136 source
+  files).
+- `npm test`: **58 passed** across 9 test files; `tsc --noEmit` clean.
+- Alembic: `upgrade head` reached `0036_invoice_payment_ops`, `downgrade 0032`
+  removed the four Sprint 2 migrations cleanly, and a re-`upgrade head`
+  returned to `0036` (verified with `alembic current`).
+
+**Known issues**
+
+- The Playwright E2E suite was not re-run in this pass; the backend integration
+  suite and frontend vitest/typecheck are the verification of record here.
+- Cost price is stored and editable but no margin dashboard consumes it yet.
+- A variant is a price/presentation delta, not an inventory or seat dimension;
+  ERP stock semantics remain out of scope.
+

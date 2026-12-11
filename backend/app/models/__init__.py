@@ -8,6 +8,7 @@ from app.models.catalog import (  # noqa: F401
     PlanStatus,
     Price,
     Product,
+    ProductVariant,
     TaxRate,
     UsagePrice,
 )
@@ -40,13 +41,20 @@ from app.models.outbox import OutboxEmail, OutboxStatus  # noqa: F401
 from app.models.payments import (  # noqa: F401
     DeclineClass,
     Payment,
+    PaymentMethod,
     PaymentStatus,
 )
 from app.models.plan_changes import (  # noqa: F401
     PlanChangeKind,
     SubscriptionPlanChange,
 )
-from app.models.quotes import Quote, QuoteStatus  # noqa: F401
+from app.models.quotes import (  # noqa: F401
+    Quote,
+    QuoteLineItem,
+    QuoteStatus,
+    QuoteTemplate,
+    QuoteTemplateLineItem,
+)
 from app.models.reconciliation import (  # noqa: F401
     BankStatement,
     BankStatementRow,

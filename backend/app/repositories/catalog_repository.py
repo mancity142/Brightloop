@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from app.models.catalog import Plan, PlanStatus, Price, Product, TaxRate, UsagePrice
+from app.core.clock import utcnow
+from app.models.catalog import (
+    Plan,
+    PlanStatus,
+    Price,
+    Product,
+    ProductVariant,
+    TaxRate,
+    UsagePrice,
+)
 
 
 class CatalogRepository:
@@ -30,6 +39,39 @@ class CatalogRepository:
             self._session.scalars(
                 select(Product).order_by(Product.created_at.desc()).limit(limit).offset(offset)
             )
+        )
+
+    # -- Product variants -------------------------------------------------
+
+    def create_variant(self, **fields: object) -> ProductVariant:
+        variant = ProductVariant(**fields)
+        self._session.add(variant)
+        self._session.flush()
+        return variant
+
+    def get_variant(self, variant_id: uuid.UUID) -> ProductVariant | None:
+        return self._session.get(ProductVariant, variant_id)
+
+    def get_variant_by_name(
+        self, product_id: uuid.UUID, name: str
+    ) -> ProductVariant | None:
+        return self._session.scalar(
+            select(ProductVariant).where(
+                ProductVariant.product_id == product_id,
+                ProductVariant.name == name,
+            )
+        )
+
+    def list_variants_for_product(
+        self, product_id: uuid.UUID, *, active_only: bool = False
+    ) -> list[ProductVariant]:
+        stmt = select(ProductVariant).where(
+            ProductVariant.product_id == product_id
+        )
+        if active_only:
+            stmt = stmt.where(ProductVariant.is_active.is_(True))
+        return list(
+            self._session.scalars(stmt.order_by(ProductVariant.created_at))
         )
 
     # -- Plans ------------------------------------------------------------
@@ -114,7 +156,13 @@ class CatalogRepository:
     def list_available_plans(
         self, currency: str
     ) -> list[tuple[Plan, Product, Price]]:
-        """Active plans with a live price in ``currency`` (customer-safe)."""
+        """Active plans with a live price in ``currency`` (customer-safe).
+
+        Plans outside their availability window are hidden too: an expired or
+        not-yet-started plan is not something a customer can switch to, even if
+        its status is still ``active`` (Sprint 2 re-audit).
+        """
+        now = utcnow()
         rows = self._session.execute(
             select(Plan, Product, Price)
             .join(Product, Product.id == Plan.product_id)
@@ -124,6 +172,8 @@ class CatalogRepository:
                 Product.is_archived.is_(False),
                 Price.currency == currency,
                 Price.is_archived.is_(False),
+                or_(Plan.valid_from.is_(None), Plan.valid_from <= now),
+                or_(Plan.valid_to.is_(None), Plan.valid_to > now),
             )
             .order_by(Product.name, Plan.name)
         ).all()
