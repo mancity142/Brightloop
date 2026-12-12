@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
@@ -14,9 +14,11 @@ from app.models.catalog import (
     Price,
     Product,
     ProductVariant,
+    StockMovement,
     TaxRate,
     UsagePrice,
 )
+from app.models.subscriptions import LIVE_STATUSES, Subscription
 
 
 class CatalogRepository:
@@ -52,6 +54,16 @@ class CatalogRepository:
     def get_variant(self, variant_id: uuid.UUID) -> ProductVariant | None:
         return self._session.get(ProductVariant, variant_id)
 
+    def get_variant_for_update(
+        self, variant_id: uuid.UUID
+    ) -> ProductVariant | None:
+        """Row-locked read: serialises seat reservations for one variant."""
+        return self._session.scalar(
+            select(ProductVariant)
+            .where(ProductVariant.id == variant_id)
+            .with_for_update()
+        )
+
     def get_variant_by_name(
         self, product_id: uuid.UUID, name: str
     ) -> ProductVariant | None:
@@ -72,6 +84,48 @@ class CatalogRepository:
             stmt = stmt.where(ProductVariant.is_active.is_(True))
         return list(
             self._session.scalars(stmt.order_by(ProductVariant.created_at))
+        )
+
+    # -- Variant inventory -------------------------------------------------
+
+    def reserved_seats(
+        self,
+        variant_id: uuid.UUID,
+        *,
+        exclude_subscription_id: uuid.UUID | None = None,
+    ) -> int:
+        """Seats held by live subscriptions (trialing/active/past_due/paused).
+
+        Reservations are derived, never stored as stock movements: cancelling
+        or expiring a subscription releases its seats immediately because it
+        leaves ``LIVE_STATUSES``.
+        """
+        stmt = select(
+            func.coalesce(func.sum(Subscription.seats_total), 0)
+        ).where(
+            Subscription.variant_id == variant_id,
+            Subscription.status.in_(LIVE_STATUSES),
+        )
+        if exclude_subscription_id is not None:
+            stmt = stmt.where(Subscription.id != exclude_subscription_id)
+        return int(self._session.scalar(stmt) or 0)
+
+    def create_stock_movement(self, **fields: object) -> StockMovement:
+        movement = StockMovement(**fields)
+        self._session.add(movement)
+        self._session.flush()
+        return movement
+
+    def list_stock_movements(
+        self, variant_id: uuid.UUID, *, limit: int
+    ) -> list[StockMovement]:
+        return list(
+            self._session.scalars(
+                select(StockMovement)
+                .where(StockMovement.variant_id == variant_id)
+                .order_by(StockMovement.created_at.desc(), StockMovement.id.desc())
+                .limit(limit)
+            )
         )
 
     # -- Plans ------------------------------------------------------------

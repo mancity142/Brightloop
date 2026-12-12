@@ -145,6 +145,8 @@ class InvoiceLineSpec:
     metric_key: str | None = None
     variant_label: str | None = None
     variant_price_adjustment_minor: int = 0
+    seats_per_unit: int = 0
+    seats_total: int = 0
 
 
 def has_prior_invoice(session: Session, subscription_id: uuid.UUID) -> bool:
@@ -307,6 +309,8 @@ def write_invoice(
                 metric_key=line.metric_key,
                 variant_label=line.variant_label,
                 variant_price_adjustment_minor=line.variant_price_adjustment_minor,
+                seats_per_unit=line.seats_per_unit,
+                seats_total=line.seats_total,
             )
         )
     session.flush()
@@ -376,6 +380,8 @@ def issue_invoice(
                 variant_price_adjustment_minor=(
                     subscription.variant_price_adjustment_minor
                 ),
+                seats_per_unit=subscription.seats_per_unit,
+                seats_total=subscription.seats_total,
             )
         ],
     )

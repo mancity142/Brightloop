@@ -39,6 +39,15 @@ class IntervalUnit(enum.StrEnum):
     year = "year"
 
 
+class StockMovementReason(enum.StrEnum):
+    """Why a variant's stock changed. Only admins append these rows."""
+
+    initial = "initial"
+    restock = "restock"
+    correction = "correction"
+    write_off = "write_off"
+
+
 class Product(Base):
     __tablename__ = "products"
 
@@ -71,12 +80,25 @@ class ProductVariant(Base):
     price must still be positive. Quotes, subscriptions and invoice line
     items snapshot the label + adjustment so later catalog edits cannot
     rewrite an issued document.
+
+    A variant can also be an inventory/seat dimension (Phase 78). When
+    ``track_inventory`` is true, customers may only hold live subscriptions
+    while ``stock_on_hand`` covers their frozen ``seats_total``. Stock itself
+    changes only through the append-only :class:`StockMovement` ledger; live
+    subscriptions are *reservations*, not stock movements, so cancelling or
+    expiring one releases its seats without rewriting history.
     """
 
     __tablename__ = "product_variants"
     __table_args__ = (
         UniqueConstraint(
             "product_id", "name", name="uq_product_variants_product_name"
+        ),
+        CheckConstraint(
+            "seats_per_unit >= 1", name="ck_product_variants_seats_per_unit"
+        ),
+        CheckConstraint(
+            "stock_on_hand >= 0", name="ck_product_variants_stock_non_negative"
         ),
         Index("ix_product_variants_product_active", "product_id", "is_active"),
     )
@@ -91,6 +113,19 @@ class ProductVariant(Base):
     price_adjustment_minor: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )
+    # Inventory/seat dimension. ``seats_per_unit`` is how many seats one sold
+    # unit consumes; a subscription freezes it so a later catalogue edit does
+    # not change a live reservation. Untracked variants keep the Sprint 2
+    # behaviour of being purely a price/presentation delta.
+    seats_per_unit: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    track_inventory: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    stock_on_hand: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
@@ -102,6 +137,61 @@ class ProductVariant(Base):
     )
 
     product: Mapped[Product] = relationship(back_populates="variants")
+
+
+class StockMovement(Base):
+    """Append-only stock ledger for one variant (Phase 78).
+
+    ``stock_on_hand`` on the variant is the current balance; every change is
+    recorded here with the resulting balance so an operator can explain it.
+    Rows are never updated or deleted: a database trigger rejects both, and
+    the API only appends. Live subscriptions are reservations computed from
+    ``subscriptions.seats_total``; they do not create movements.
+    """
+
+    __tablename__ = "stock_movements"
+    __table_args__ = (
+        CheckConstraint(
+            "delta <> 0", name="ck_stock_movements_delta_non_zero"
+        ),
+        CheckConstraint(
+            "stock_after >= 0", name="ck_stock_movements_balance_non_negative"
+        ),
+        CheckConstraint(
+            "reason IN ('initial', 'restock', 'correction', 'write_off')",
+            name="ck_stock_movements_reason",
+        ),
+        Index(
+            "ix_stock_movements_variant_created",
+            "variant_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    variant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("product_variants.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    stock_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[StockMovementReason] = mapped_column(
+        Enum(
+            StockMovementReason,
+            native_enum=False,
+            length=20,
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        nullable=False,
+    )
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class Plan(Base):

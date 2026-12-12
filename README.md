@@ -7,8 +7,9 @@ gateway webhooks, dunning, bank-statement reconciliation, finance dashboards and
 customer portal.
 
 > Status: **Stage E complete (phases 32-36)**, plus application/ledger depth (Phase 56),
-> delivery/backups/E2E-in-CI (Phase 57), Sprint 1 correctness hardening (Phase 76) and
-> Sprint 2 core specification completion and margin reporting (Phase 77). See
+> delivery/backups/E2E-in-CI (Phase 57), Sprint 1 correctness hardening (Phase 76),
+> Sprint 2 core specification completion and margin reporting (Phase 77), and
+> variant inventory/seat reservations (Phase 78). See
 > `docs/PROGRESS.md` and `docs/STAGE_E_REPORT.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`

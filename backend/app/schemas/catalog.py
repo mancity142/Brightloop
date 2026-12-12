@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.catalog import IntervalUnit, PlanStatus
+from app.models.catalog import IntervalUnit, PlanStatus, StockMovementReason
 
 
 class ProductOut(BaseModel):
@@ -44,6 +45,9 @@ class ProductVariantOut(BaseModel):
     attribute_name: str | None
     attribute_value: str | None
     price_adjustment_minor: int
+    seats_per_unit: int
+    track_inventory: bool
+    stock_on_hand: int
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -54,6 +58,11 @@ class ProductVariantCreate(BaseModel):
     attribute_name: str | None = Field(default=None, max_length=100)
     attribute_value: str | None = Field(default=None, max_length=255)
     price_adjustment_minor: int = 0
+    seats_per_unit: int = Field(default=1, ge=1, le=10_000)
+    track_inventory: bool = False
+    # Initial stock is only meaningful for a tracked variant; it is recorded
+    # as the first append-only movement.
+    stock_on_hand: int = Field(default=0, ge=0, le=1_000_000)
     is_active: bool = True
 
 
@@ -62,7 +71,45 @@ class ProductVariantUpdate(BaseModel):
     attribute_name: str | None = Field(default=None, max_length=100)
     attribute_value: str | None = Field(default=None, max_length=255)
     price_adjustment_minor: int | None = None
+    seats_per_unit: int | None = Field(default=None, ge=1, le=10_000)
+    track_inventory: bool | None = None
     is_active: bool | None = None
+
+
+class StockAdjustmentCreate(BaseModel):
+    """Append one stock movement; never a direct balance edit."""
+
+    delta: int = Field(
+        ge=-1_000_000,
+        le=1_000_000,
+        description="Signed change; must leave stock non-negative.",
+    )
+    reason: Literal["restock", "correction", "write_off"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+class StockMovementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    variant_id: uuid.UUID
+    delta: int
+    stock_after: int
+    reason: StockMovementReason
+    note: str | None
+    created_by_id: uuid.UUID | None
+    created_at: datetime
+
+
+class VariantStockOut(BaseModel):
+    """Current stock and the live reservation derived from subscriptions."""
+
+    variant_id: uuid.UUID
+    track_inventory: bool
+    seats_per_unit: int
+    stock_on_hand: int
+    reserved_seats: int
+    available_seats: int
 
 
 class AvailablePlanOut(BaseModel):

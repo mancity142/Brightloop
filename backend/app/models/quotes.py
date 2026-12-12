@@ -13,6 +13,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -99,6 +100,10 @@ class QuoteTemplateLineItem(Base):
 class Quote(Base):
     __tablename__ = "quotes"
     __table_args__ = (
+        CheckConstraint(
+            "seats_per_unit >= 1", name="ck_quotes_seats_per_unit"
+        ),
+        CheckConstraint("seats_total >= 0", name="ck_quotes_seats_total"),
         Index("ix_quotes_customer_created", "customer_id", "created_at"),
     )
 
@@ -134,6 +139,13 @@ class Quote(Base):
     )
     variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # Seat snapshot for the header's single-plan path (Phase 78).
+    seats_per_unit: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    seats_total: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )
     # Per-document terms. ``None`` falls back to config.invoice_due_days when
@@ -179,6 +191,14 @@ class QuoteLineItem(Base):
     """
 
     __tablename__ = "quote_line_items"
+    __table_args__ = (
+        CheckConstraint(
+            "seats_per_unit >= 1", name="ck_quote_line_items_seats_per_unit"
+        ),
+        CheckConstraint(
+            "seats_total >= 0", name="ck_quote_line_items_seats_total"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     quote_id: Mapped[uuid.UUID] = mapped_column(
@@ -213,6 +233,12 @@ class QuoteLineItem(Base):
     )
     variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    seats_per_unit: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    seats_total: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )
     position: Mapped[int] = mapped_column(

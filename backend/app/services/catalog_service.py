@@ -15,11 +15,13 @@ from app.models.catalog import (
     Price,
     Product,
     ProductVariant,
+    StockMovement,
+    StockMovementReason,
     TaxRate,
     UsagePrice,
 )
 from app.repositories.catalog_repository import CatalogRepository
-from app.schemas.catalog import AvailablePlanOut
+from app.schemas.catalog import AvailablePlanOut, VariantStockOut
 from app.services.usage_service import normalize_metric_key
 
 
@@ -114,21 +116,53 @@ class CatalogService:
         attribute_name: str | None,
         attribute_value: str | None,
         price_adjustment_minor: int,
+        seats_per_unit: int = 1,
+        track_inventory: bool = False,
+        stock_on_hand: int = 0,
         is_active: bool,
+        actor_id: uuid.UUID | None = None,
     ) -> ProductVariant:
         self.get_product(product_id)
         if self._repo.get_variant_by_name(product_id, name) is not None:
             raise ConflictError(
                 f"A variant named {name!r} already exists on this product."
             )
-        return self._repo.create_variant(
+        if seats_per_unit < 1:
+            raise ValidationError(
+                "A variant must consume at least one seat per unit.",
+                details={"field": "seats_per_unit"},
+            )
+        if stock_on_hand < 0:
+            raise ValidationError(
+                "The initial stock cannot be negative.",
+                details={"field": "stock_on_hand"},
+            )
+        if stock_on_hand > 0 and not track_inventory:
+            raise ValidationError(
+                "Enable inventory tracking to record an initial stock.",
+                details={"field": "track_inventory"},
+            )
+        variant = self._repo.create_variant(
             product_id=product_id,
             name=name,
             attribute_name=attribute_name,
             attribute_value=attribute_value,
             price_adjustment_minor=price_adjustment_minor,
+            seats_per_unit=seats_per_unit,
+            track_inventory=track_inventory,
+            stock_on_hand=stock_on_hand,
             is_active=is_active,
         )
+        if track_inventory and stock_on_hand > 0:
+            self._repo.create_stock_movement(
+                variant_id=variant.id,
+                delta=stock_on_hand,
+                stock_after=stock_on_hand,
+                reason=StockMovementReason.initial,
+                note="Initial stock on variant creation.",
+                created_by_id=actor_id,
+            )
+        return variant
 
     def get_variant(self, variant_id: uuid.UUID) -> ProductVariant:
         variant = self._repo.get_variant(variant_id)
@@ -152,6 +186,8 @@ class CatalogService:
         attribute_name: str | None = None,
         attribute_value: str | None = None,
         price_adjustment_minor: int | None = None,
+        seats_per_unit: int | None = None,
+        track_inventory: bool | None = None,
         is_active: bool | None = None,
     ) -> ProductVariant:
         variant = self.get_variant(variant_id)
@@ -167,17 +203,53 @@ class CatalogService:
             variant.attribute_value = attribute_value or None
         if price_adjustment_minor is not None:
             variant.price_adjustment_minor = price_adjustment_minor
+        if seats_per_unit is not None:
+            if seats_per_unit < 1:
+                raise ValidationError(
+                    "A variant must consume at least one seat per unit.",
+                    details={"field": "seats_per_unit"},
+                )
+            variant.seats_per_unit = seats_per_unit
+        if track_inventory is not None and track_inventory != variant.track_inventory:
+            if track_inventory:
+                # Enabling tracking must not immediately oversell: live
+                # subscriptions already hold seats and are not re-priced.
+                reserved = self._repo.reserved_seats(variant.id)
+                if reserved > variant.stock_on_hand:
+                    raise ConflictError(
+                        "Stock on hand is below the seats already reserved by "
+                        "live subscriptions; restock before enabling tracking.",
+                        details={
+                            "variant_id": str(variant.id),
+                            "reserved_seats": reserved,
+                            "stock_on_hand": variant.stock_on_hand,
+                        },
+                    )
+            variant.track_inventory = track_inventory
         if is_active is not None:
             variant.is_active = is_active
         return variant
 
     def resolve_variant(
-        self, *, product_id: uuid.UUID, variant_id: uuid.UUID | None
+        self,
+        *,
+        product_id: uuid.UUID,
+        variant_id: uuid.UUID | None,
+        for_update: bool = False,
     ) -> ProductVariant | None:
-        """Validate that ``variant_id`` is an active variant of ``product_id``."""
+        """Validate that ``variant_id`` is an active variant of ``product_id``.
+
+        ``for_update`` takes the row lock used when a variant's seats are
+        about to be reserved, so availability is computed under the same lock
+        that serialises concurrent subscriptions.
+        """
         if variant_id is None:
             return None
-        variant = self._repo.get_variant(variant_id)
+        variant = (
+            self._repo.get_variant_for_update(variant_id)
+            if for_update
+            else self._repo.get_variant(variant_id)
+        )
         if variant is None or variant.product_id != product_id:
             raise ValidationError(
                 "This variant does not belong to the selected product.",
@@ -189,6 +261,106 @@ class CatalogService:
                 details={"field": "variant_id"},
             )
         return variant
+
+    # -- Variant inventory / seats ---------------------------------------
+
+    def get_variant_stock(self, variant_id: uuid.UUID) -> VariantStockOut:
+        variant = self.get_variant(variant_id)
+        reserved = self._repo.reserved_seats(variant_id)
+        available = (
+            variant.stock_on_hand - reserved if variant.track_inventory else 0
+        )
+        return VariantStockOut(
+            variant_id=variant.id,
+            track_inventory=variant.track_inventory,
+            seats_per_unit=variant.seats_per_unit,
+            stock_on_hand=variant.stock_on_hand,
+            reserved_seats=reserved,
+            available_seats=available,
+        )
+
+    def assert_seat_capacity(
+        self,
+        variant: ProductVariant,
+        *,
+        seats: int,
+        exclude_subscription_id: uuid.UUID | None = None,
+    ) -> None:
+        """Reject a reservation that stock cannot cover (tracked variants)."""
+        if not variant.track_inventory:
+            return
+        reserved = self._repo.reserved_seats(
+            variant.id, exclude_subscription_id=exclude_subscription_id
+        )
+        available = variant.stock_on_hand - reserved
+        if seats > available:
+            raise ConflictError(
+                "Not enough stock for the requested variant quantity.",
+                details={
+                    "variant_id": str(variant.id),
+                    "requested_seats": seats,
+                    "reserved_seats": reserved,
+                    "stock_on_hand": variant.stock_on_hand,
+                    "available_seats": max(0, available),
+                },
+            )
+
+    def adjust_stock(
+        self,
+        variant_id: uuid.UUID,
+        *,
+        delta: int,
+        reason: StockMovementReason,
+        note: str | None,
+        actor_id: uuid.UUID | None,
+    ) -> StockMovement:
+        """Append one movement; the ledger and balance change together."""
+        variant = self._repo.get_variant_for_update(variant_id)
+        if variant is None:
+            raise NotFoundError("Product variant not found.")
+        if not variant.track_inventory:
+            raise ValidationError(
+                "Enable inventory tracking before adjusting stock.",
+                details={"field": "track_inventory"},
+            )
+        if delta == 0:
+            raise ValidationError(
+                "A stock movement must change the balance.",
+                details={"field": "delta"},
+            )
+        new_stock = variant.stock_on_hand + delta
+        if new_stock < 0:
+            raise ValidationError(
+                "Stock on hand cannot become negative.",
+                details={"field": "delta", "stock_on_hand": variant.stock_on_hand},
+            )
+        reserved = self._repo.reserved_seats(variant_id)
+        if new_stock < reserved:
+            raise ConflictError(
+                "Stock cannot drop below the seats reserved by live subscriptions.",
+                details={
+                    "variant_id": str(variant.id),
+                    "reserved_seats": reserved,
+                    "stock_on_hand": variant.stock_on_hand,
+                    "requested_stock": new_stock,
+                },
+            )
+        movement = self._repo.create_stock_movement(
+            variant_id=variant.id,
+            delta=delta,
+            stock_after=new_stock,
+            reason=reason,
+            note=note,
+            created_by_id=actor_id,
+        )
+        variant.stock_on_hand = new_stock
+        return movement
+
+    def list_stock_movements(
+        self, variant_id: uuid.UUID, *, limit: int = 50
+    ) -> list[StockMovement]:
+        self.get_variant(variant_id)
+        return self._repo.list_stock_movements(variant_id, limit=limit)
 
     # -- Sell rules -------------------------------------------------------
 

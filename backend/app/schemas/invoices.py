@@ -21,6 +21,8 @@ class InvoiceLineItemOut(BaseModel):
     metric_key: str | None = None
     variant_label: str | None = None
     variant_price_adjustment_minor: int = 0
+    seats_per_unit: int = 0
+    seats_total: int = 0
 
 
 class InvoiceOut(BaseModel):

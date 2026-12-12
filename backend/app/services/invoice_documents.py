@@ -30,7 +30,7 @@ from app.services.outbox import enqueue_email
 
 logger = structlog.get_logger(__name__)
 
-SNAPSHOT_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 2
 
 
 def _iso_date(value: object) -> str:
@@ -98,6 +98,8 @@ def build_invoice_snapshot(
             "interval_count": plan.interval_count if plan is not None else None,
             "quantity": subscription.quantity,
             "unit_amount_minor": subscription.unit_amount_minor,
+            "seats_per_unit": subscription.seats_per_unit,
+            "seats_total": subscription.seats_total,
         },
         "line_items": [
             {
@@ -110,6 +112,8 @@ def build_invoice_snapshot(
                 "variant_price_adjustment_minor": (
                     item.variant_price_adjustment_minor
                 ),
+                "seats_per_unit": item.seats_per_unit,
+                "seats_total": item.seats_total,
             }
             for item in line_items
         ],

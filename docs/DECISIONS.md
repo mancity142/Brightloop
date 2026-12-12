@@ -3939,3 +3939,72 @@ imports need the bank's date; (e) allow arbitrary invoice updates for send
 tracking - rejected: it weakens the immutability guarantee; (f) format
 zero-decimal currencies in the PDF only - rejected: the API and UI would
 disagree.
+
+## DECISIONS-087 - A variant's stock is an append-only ledger; seats are reservations (Phase 78)
+
+**Context**: Sprint 2 shipped variants as a price/presentation delta and
+recorded the limitation explicitly: a variant was not an inventory or seat
+dimension. Operators selling finite editions, licences or seats needed a
+catalogue-level capacity without turning the billing system into an ERP.
+
+**Decision**:
+1. **Inventory is opt-in per variant.** `ProductVariant` gains
+   `seats_per_unit` (default 1), `track_inventory` (default false) and
+   `stock_on_hand` (default 0). An untracked variant behaves exactly as in
+   Sprint 2: unlimited, price/presentation only.
+2. **The balance changes only through the ledger.** `stock_movements` records
+   `delta`, `stock_after`, `reason` (`initial`/`restock`/`correction`/
+   `write_off`), note and actor. A PostgreSQL trigger rejects `UPDATE`,
+   `DELETE` and `TRUNCATE`; the API only inserts. The trigger lives in
+   `core/stock_ledger.py` for `create_all` tests and is pinned in migration
+   `0037`, mirroring the invoice-immutability pattern.
+3. **Live subscriptions are reservations, not movements.** Availability is
+   `stock_on_hand - sum(subscriptions.seats_total)` over
+   `trialing/active/past_due/paused`. Cancelling or expiring releases seats
+   immediately; pausing keeps them because resume is possible. Never writing a
+   release movement keeps the ledger about physical stock, not customer churn.
+4. **Seats are frozen on the sold document.** Quotes, quote lines,
+   subscriptions and invoice lines store `seats_per_unit` and `seats_total`.
+   The subscription's frozen value governs its reservation; later catalogue
+   edits cannot resize it. Invoice snapshots bump to `schema_version` 2 and
+   carry the same evidence.
+5. **Capacity is checked at write boundaries under a row lock.** Direct
+   subscription creation, quote acceptance and plan changes lock the variant
+   row, compute current reservations (excluding the subscription being
+   changed) and reject a target demand larger than availability with a 409.
+   Quote creation only snapshots; acceptance is the binding check.
+6. **Stock cannot be adjusted below reservations.** A negative movement that
+   would leave `stock_on_hand < reserved` is rejected, and enabling tracking
+   refuses when existing live subscriptions already exceed current stock.
+   This prevents a silent oversell through either path.
+7. **ERP scope stays out.** Purchasing, suppliers, warehouses, transfers,
+   valuation and multi-location stock remain out of scope; this is a
+   variant-level seat/stock reservation ledger.
+
+**Rules**:
+- Append stock movements; never update a balance or a ledger row directly.
+- Derive reservations from live subscriptions; never model a cancellation as a
+  stock movement.
+- Copy seats per unit and total onto every sold document and invoice snapshot.
+- Lock the variant before checking capacity, and exclude the subscription being
+  changed when computing its target demand.
+- Keep the migration trigger copy pinned; edit `core/stock_ledger.py` and the
+  migration together only when deliberately changing history semantics.
+
+**Verification (measured)**: **696 backend tests pass** at **94.79%** coverage
+against the 92% gate; `ruff check app tests alembic` and `mypy app` are clean
+(137 files). Frontend: **60 vitest tests pass** across 9 files and `tsc -b` is
+clean; the Playwright suite passes **20/20** against a freshly migrated and
+seeded `brightloop_e2e` database. Migration `0037_variant_inventory` upgrades from `0036`, downgrades back
+to `0036` (dropping the ledger, trigger and seat columns), and re-upgrades
+cleanly on a fresh database.
+
+**Alternatives**: (a) treat every subscription as a stock movement - rejected:
+cancellation would rewrite physical-stock history and make the ledger
+unreconcilable; (b) store only `available_seats` - rejected: no evidence for
+how the balance changed; (c) check stock without a row lock - rejected:
+concurrent subscriptions could both pass a stale availability check; (d) let
+stock adjustments ignore reservations - rejected: it enables silent oversell;
+(e) re-read the variant on plan change - rejected: a catalogue edit would resize
+an existing reservation; (f) build a full stock/warehouse module - rejected:
+out of scope for a billing platform.

@@ -55,6 +55,12 @@ class Subscription(Base):
             "'canceled', 'expired')",
             name="ck_subscriptions_status",
         ),
+        CheckConstraint(
+            "seats_per_unit >= 1", name="ck_subscriptions_seats_per_unit"
+        ),
+        CheckConstraint(
+            "seats_total >= 0", name="ck_subscriptions_seats_total"
+        ),
         # Redundant with the primary key, but a composite foreign key needs a
         # unique constraint covering exactly these columns. ``usage_events``
         # uses it to guarantee a usage row's customer matches its subscription
@@ -119,6 +125,17 @@ class Subscription(Base):
     )
     variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # Frozen seat snapshot (Phase 78). ``seats_per_unit`` is copied from the
+    # variant when sold (1 for an untracked/no-variant subscription), and
+    # ``seats_total`` is quantity * seats_per_unit. Inventory availability is
+    # computed from live subscriptions' seats_total, so a later catalogue edit
+    # cannot resize or silently release an existing reservation.
+    seats_per_unit: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    seats_total: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )
     # Per-document payment terms. ``None`` falls back to

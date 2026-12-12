@@ -29,6 +29,8 @@ class QuoteLineItemOut(BaseModel):
     line_total_minor: int
     variant_label: str | None
     variant_price_adjustment_minor: int
+    seats_per_unit: int
+    seats_total: int
     position: int
 
 
@@ -107,6 +109,8 @@ class QuoteOut(BaseModel):
     variant_id: uuid.UUID | None
     variant_label: str | None
     variant_price_adjustment_minor: int
+    seats_per_unit: int
+    seats_total: int
     payment_terms_days: int | None
     status: QuoteStatus
     currency: str
@@ -160,6 +164,8 @@ class SubscriptionOut(BaseModel):
     variant_id: uuid.UUID | None
     variant_label: str | None
     variant_price_adjustment_minor: int
+    seats_per_unit: int
+    seats_total: int
     payment_terms_days: int | None
     ends_at: datetime | None
     status: SubscriptionStatus

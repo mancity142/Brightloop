@@ -10,7 +10,15 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
-from app.models.catalog import Plan, Price, Product, ProductVariant, UsagePrice
+from app.models.catalog import (
+    Plan,
+    Price,
+    Product,
+    ProductVariant,
+    StockMovement,
+    StockMovementReason,
+    UsagePrice,
+)
 from app.models.user import User, UserRole
 from app.schemas.catalog import (
     AvailablePlanOut,
@@ -25,8 +33,11 @@ from app.schemas.catalog import (
     ProductVariantCreate,
     ProductVariantOut,
     ProductVariantUpdate,
+    StockAdjustmentCreate,
+    StockMovementOut,
     UsagePriceCreate,
     UsagePriceOut,
+    VariantStockOut,
 )
 from app.services.catalog_service import CatalogService
 
@@ -102,7 +113,7 @@ def create_variant(
     product_id: uuid.UUID,
     payload: ProductVariantCreate,
     session: Annotated[Session, Depends(get_db)],
-    _actor: Annotated[ProductVariant, _write_admin],
+    actor: Annotated[User, _write_admin],
 ) -> ProductVariant:
     return CatalogService(session).create_variant(
         product_id,
@@ -110,7 +121,11 @@ def create_variant(
         attribute_name=payload.attribute_name,
         attribute_value=payload.attribute_value,
         price_adjustment_minor=payload.price_adjustment_minor,
+        seats_per_unit=payload.seats_per_unit,
+        track_inventory=payload.track_inventory,
+        stock_on_hand=payload.stock_on_hand,
         is_active=payload.is_active,
+        actor_id=actor.id,
     )
 
 
@@ -142,10 +157,58 @@ def update_variant(
     variant_id: uuid.UUID,
     payload: ProductVariantUpdate,
     session: Annotated[Session, Depends(get_db)],
-    _actor: Annotated[ProductVariant, _write_admin],
+    _actor: Annotated[User, _write_admin],
 ) -> ProductVariant:
     fields = payload.model_dump(exclude_unset=True)
     return CatalogService(session).update_variant(variant_id, **fields)
+
+
+@router.get("/variants/{variant_id}/stock", response_model=VariantStockOut)
+def get_variant_stock(
+    variant_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, _read_staff],
+) -> VariantStockOut:
+    """Stock on hand, live seats reserved by subscriptions, and availability."""
+    return CatalogService(session).get_variant_stock(variant_id)
+
+
+@router.get(
+    "/variants/{variant_id}/stock-movements",
+    response_model=list[StockMovementOut],
+)
+def list_variant_stock_movements(
+    variant_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[User, _read_staff],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[StockMovement]:
+    """The append-only ledger behind the variant's current stock balance."""
+    return CatalogService(session).list_stock_movements(
+        variant_id, limit=limit
+    )
+
+
+@router.post(
+    "/variants/{variant_id}/stock-adjustments",
+    response_model=VariantStockOut,
+)
+def adjust_variant_stock(
+    variant_id: uuid.UUID,
+    payload: StockAdjustmentCreate,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, _write_admin],
+) -> VariantStockOut:
+    """Append a stock movement; direct balance edits are not supported."""
+    service = CatalogService(session)
+    service.adjust_stock(
+        variant_id,
+        delta=payload.delta,
+        reason=StockMovementReason(payload.reason),
+        note=payload.note,
+        actor_id=actor.id,
+    )
+    return service.get_variant_stock(variant_id)
 
 
 @router.post(
