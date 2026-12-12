@@ -36,9 +36,42 @@ export interface ProductVariant {
   attribute_name: string | null;
   attribute_value: string | null;
   price_adjustment_minor: number;
+  /** Seats one sold unit consumes (Phase 78 inventory dimension). */
+  seats_per_unit: number;
+  /** When false the variant is only a price/presentation delta. */
+  track_inventory: boolean;
+  stock_on_hand: number;
   is_active: boolean;
   created_at?: string;
   updated_at?: string;
+}
+
+export type StockMovementReason =
+  | "initial"
+  | "restock"
+  | "correction"
+  | "write_off";
+
+/** One append-only stock-ledger row; the balance only changes here. */
+export interface StockMovement {
+  id: string;
+  variant_id: string;
+  delta: number;
+  stock_after: number;
+  reason: StockMovementReason;
+  note: string | null;
+  created_by_id: string | null;
+  created_at: string;
+}
+
+/** Current balance plus the live seats reserved by subscriptions. */
+export interface VariantStock {
+  variant_id: string;
+  track_inventory: boolean;
+  seats_per_unit: number;
+  stock_on_hand: number;
+  reserved_seats: number;
+  available_seats: number;
 }
 
 export interface Plan {
@@ -135,6 +168,8 @@ export interface QuoteLineItem {
   line_total_minor: number;
   variant_label: string | null;
   variant_price_adjustment_minor: number;
+  seats_per_unit: number;
+  seats_total: number;
   position: number;
 }
 
@@ -152,6 +187,8 @@ export interface Quote {
   variant_id: string | null;
   variant_label: string | null;
   variant_price_adjustment_minor: number;
+  seats_per_unit: number;
+  seats_total: number;
   payment_terms_days: number | null;
   status: "draft" | "sent" | "accepted" | "declined" | "expired";
   currency: string;
@@ -210,6 +247,8 @@ export interface Subscription {
   variant_id: string | null;
   variant_label: string | null;
   variant_price_adjustment_minor: number;
+  seats_per_unit: number;
+  seats_total: number;
   payment_terms_days: number | null;
   ends_at: string | null;
   current_period_start: string | null;
@@ -242,6 +281,8 @@ export interface InvoiceLineItem {
   metric_key: string | null;
   variant_label: string | null;
   variant_price_adjustment_minor: number;
+  seats_per_unit: number;
+  seats_total: number;
 }
 
 export interface Invoice {

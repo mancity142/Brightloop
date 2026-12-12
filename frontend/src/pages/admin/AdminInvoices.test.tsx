@@ -42,6 +42,8 @@ const INVOICE: Invoice = {
       metric_key: null,
       variant_label: "Odoo",
       variant_price_adjustment_minor: 25000,
+      seats_per_unit: 1,
+      seats_total: 1,
     },
   ],
 };

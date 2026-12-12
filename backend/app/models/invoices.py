@@ -133,6 +133,15 @@ class Invoice(Base):
 
 class InvoiceLineItem(Base):
     __tablename__ = "invoice_line_items"
+    __table_args__ = (
+        CheckConstraint(
+            "seats_per_unit >= 0",
+            name="ck_invoice_line_items_seats_per_unit",
+        ),
+        CheckConstraint(
+            "seats_total >= 0", name="ck_invoice_line_items_seats_total"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     invoice_id: Mapped[uuid.UUID] = mapped_column(
@@ -149,6 +158,14 @@ class InvoiceLineItem(Base):
     # predate variants.
     variant_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     variant_price_adjustment_minor: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # Frozen seat evidence (Phase 78). Zero on usage and money-only proration
+    # lines, which are not seat purchases.
+    seats_per_unit: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    seats_total: Mapped[int] = mapped_column(
         BigInteger, default=0, server_default="0", nullable=False
     )
 

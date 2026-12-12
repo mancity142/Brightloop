@@ -57,6 +57,9 @@ const VARIANT: ProductVariant = {
   attribute_name: null,
   attribute_value: null,
   price_adjustment_minor: 2500,
+  seats_per_unit: 1,
+  track_inventory: false,
+  stock_on_hand: 0,
   is_active: true,
 };
 
@@ -74,6 +77,8 @@ const QUOTE: Quote = {
   variant_id: null,
   variant_label: "Odoo",
   variant_price_adjustment_minor: 2500,
+  seats_per_unit: 1,
+  seats_total: 1,
   payment_terms_days: 15,
   status: "draft",
   currency: "INR",
@@ -102,6 +107,8 @@ const QUOTE: Quote = {
       line_total_minor: 102500,
       variant_label: "Odoo",
       variant_price_adjustment_minor: 2500,
+      seats_per_unit: 1,
+      seats_total: 1,
       position: 0,
     },
   ],

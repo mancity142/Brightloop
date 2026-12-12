@@ -36,11 +36,13 @@ import type {
   Quote,
   QuoteTemplate,
   Refund,
+  StockMovement,
   Subscription,
   TaxRate,
   UsageEstimate,
   UsagePrice,
   User,
+  VariantStock,
 } from "./types";
 
 export const authApi = {
@@ -112,6 +114,9 @@ export const catalogApi = {
       attribute_name?: string | null;
       attribute_value?: string | null;
       price_adjustment_minor?: number;
+      seats_per_unit?: number;
+      track_inventory?: boolean;
+      stock_on_hand?: number;
       is_active?: boolean;
     },
   ) => api.post<ProductVariant>(`/products/${productId}/variants`, body),
@@ -122,9 +127,30 @@ export const catalogApi = {
       attribute_name?: string | null;
       attribute_value?: string | null;
       price_adjustment_minor?: number;
+      seats_per_unit?: number;
+      track_inventory?: boolean;
       is_active?: boolean;
     },
   ) => api.patch<ProductVariant>(`/variants/${variantId}`, body),
+  getVariantStock: (variantId: string) =>
+    api.get<VariantStock>(`/variants/${variantId}/stock`),
+  listVariantStockMovements: (variantId: string, limit = 50) =>
+    api.getWithQuery<StockMovement[]>(
+      `/variants/${variantId}/stock-movements`,
+      { limit },
+    ),
+  adjustVariantStock: (
+    variantId: string,
+    body: {
+      delta: number;
+      reason: "restock" | "correction" | "write_off";
+      note?: string | null;
+    },
+  ) =>
+    api.post<VariantStock>(
+      `/variants/${variantId}/stock-adjustments`,
+      body,
+    ),
   listPrices: (planId: string) => api.get<Price[]>(`/plans/${planId}/prices`),
   listUsagePrices: (planId: string) =>
     api.get<UsagePrice[]>(`/plans/${planId}/usage-prices`),

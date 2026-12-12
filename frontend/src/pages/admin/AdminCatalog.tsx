@@ -6,8 +6,10 @@ import type {
   Price,
   Product,
   ProductVariant,
+  StockMovement,
   TaxRate,
   UsagePrice,
+  VariantStock,
 } from "../../api/types";
 import { ErrorNote, Section, Skeleton } from "../../components/ui";
 import { formatBasisPoints, formatDate, formatMoney } from "../../lib/format";
@@ -18,6 +20,7 @@ interface CatalogState {
   prices: Record<string, Price[]>;
   usagePrices: Record<string, UsagePrice[]>;
   variants: Record<string, ProductVariant[]>;
+  stock: Record<string, VariantStock>;
   taxes: TaxRate[];
 }
 
@@ -58,7 +61,18 @@ export function AdminCatalog() {
   const [variantAttributeName, setVariantAttributeName] = useState("");
   const [variantAttributeValue, setVariantAttributeValue] = useState("");
   const [variantAdjustment, setVariantAdjustment] = useState("0");
+  const [variantSeatsPerUnit, setVariantSeatsPerUnit] = useState("1");
+  const [variantTrackInventory, setVariantTrackInventory] = useState(false);
+  const [variantInitialStock, setVariantInitialStock] = useState("0");
   const [variantActive, setVariantActive] = useState(true);
+  // Variant stock ledger / adjustments (Sprint 3).
+  const [movementVariantId, setMovementVariantId] = useState("");
+  const [stockDelta, setStockDelta] = useState("1");
+  const [stockReason, setStockReason] = useState<
+    "restock" | "correction" | "write_off"
+  >("restock");
+  const [stockNote, setStockNote] = useState("");
+  const [movements, setMovements] = useState<StockMovement[]>([]);
   // Plan sell rules (Sprint 2).
   const [rulesPlanId, setRulesPlanId] = useState("");
   const [minimumQuantity, setMinimumQuantity] = useState("1");
@@ -88,8 +102,17 @@ export function AdminCatalog() {
           }
         }
         const taxes = await catalogApi.listTaxes();
+        const allVariants = Object.values(variants).flat();
+        const stock = Object.fromEntries(
+          await Promise.all(
+            allVariants.map(async (variant) => [
+              variant.id,
+              await catalogApi.getVariantStock(variant.id),
+            ]),
+          ),
+        ) as Record<string, VariantStock>;
         if (!cancelled) {
-          setState({ products, plans, prices, usagePrices, variants, taxes });
+          setState({ products, plans, prices, usagePrices, variants, stock, taxes });
           setCostDraft(
             Object.fromEntries(
               products.map((product) => [
@@ -101,6 +124,12 @@ export function AdminCatalog() {
           setVariantProductId((current) =>
             current === "" && products.length > 0 ? products[0].id : current,
           );
+          const firstTracked = allVariants.find(
+            (variant) => variant.track_inventory,
+          );
+          if (firstTracked !== undefined) {
+            setMovementVariantId((current) => current || firstTracked.id);
+          }
           const firstPlan = Object.values(plans).flat()[0];
           if (firstPlan !== undefined) {
             setRulesPlanId((current) => current || firstPlan.id);
@@ -114,6 +143,26 @@ export function AdminCatalog() {
       cancelled = true;
     };
   }, [page]);
+
+  useEffect(() => {
+    if (movementVariantId === "") {
+      setMovements([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows =
+          await catalogApi.listVariantStockMovements(movementVariantId);
+        if (!cancelled) setMovements(rows);
+      } catch (err) {
+        if (!cancelled) setFormError(String((err as Error).message));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [movementVariantId]);
 
   function loadRules(plan: Plan) {
     setRulesPlanId(plan.id);
@@ -156,11 +205,17 @@ export function AdminCatalog() {
     setSaving(true);
     setFormError(null);
     try {
+      const initialStock = variantTrackInventory
+        ? Number(variantInitialStock)
+        : 0;
       const created = await catalogApi.createVariant(variantProductId, {
         name: variantName.trim(),
         attribute_name: variantAttributeName.trim() || null,
         attribute_value: variantAttributeValue.trim() || null,
         price_adjustment_minor: Number(variantAdjustment),
+        seats_per_unit: Number(variantSeatsPerUnit),
+        track_inventory: variantTrackInventory,
+        stock_on_hand: initialStock,
         is_active: variantActive,
       });
       setState((current) =>
@@ -175,12 +230,75 @@ export function AdminCatalog() {
                   created,
                 ],
               },
+              stock: {
+                ...current.stock,
+                [created.id]: {
+                  variant_id: created.id,
+                  track_inventory: created.track_inventory,
+                  seats_per_unit: created.seats_per_unit,
+                  stock_on_hand: created.stock_on_hand,
+                  reserved_seats: 0,
+                  available_seats: created.track_inventory
+                    ? created.stock_on_hand
+                    : 0,
+                },
+              },
             },
       );
+      if (created.track_inventory) setMovementVariantId(created.id);
       setVariantName("");
       setVariantAttributeName("");
       setVariantAttributeValue("");
       setVariantAdjustment("0");
+      setVariantSeatsPerUnit("1");
+      setVariantTrackInventory(false);
+      setVariantInitialStock("0");
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function adjustStock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (movementVariantId === "" || saving) return;
+    const delta = Number(stockDelta);
+    if (!Number.isInteger(delta) || delta === 0) {
+      setFormError("A stock movement must be a non-zero whole number.");
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      const updated = await catalogApi.adjustVariantStock(movementVariantId, {
+        delta,
+        reason: stockReason,
+        note: stockNote.trim() || null,
+      });
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              stock: { ...current.stock, [updated.variant_id]: updated },
+              variants: Object.fromEntries(
+                Object.entries(current.variants).map(([productId, rows]) => [
+                  productId,
+                  rows.map((row) =>
+                    row.id === updated.variant_id
+                      ? { ...row, stock_on_hand: updated.stock_on_hand }
+                      : row,
+                  ),
+                ]),
+              ),
+            },
+      );
+      const rows =
+        await catalogApi.listVariantStockMovements(movementVariantId);
+      setMovements(rows);
+      setStockDelta("1");
+      setStockNote("");
     } catch (err) {
       setFormError(String((err as Error).message));
     } finally {
@@ -207,6 +325,33 @@ export function AdminCatalog() {
               },
             },
       );
+    } catch (err) {
+      setFormError(String((err as Error).message));
+    }
+  }
+
+  async function toggleTracking(variant: ProductVariant) {
+    setFormError(null);
+    try {
+      const updated = await catalogApi.updateVariant(variant.id, {
+        track_inventory: !variant.track_inventory,
+      });
+      const stock = await catalogApi.getVariantStock(updated.id);
+      setState((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              variants: {
+                ...current.variants,
+                [variant.product_id]: (
+                  current.variants[variant.product_id] ?? []
+                ).map((row) => (row.id === updated.id ? updated : row)),
+              },
+              stock: { ...current.stock, [updated.id]: stock },
+            },
+      );
+      if (updated.track_inventory) setMovementVariantId(updated.id);
     } catch (err) {
       setFormError(String((err as Error).message));
     }
@@ -306,6 +451,9 @@ export function AdminCatalog() {
   if (state === null) return <Skeleton rows={4} />;
 
   const allPlans = Object.values(state.plans).flat();
+  const trackedVariants = Object.values(state.variants)
+    .flat()
+    .filter((variant) => variant.track_inventory);
 
   return (
     <>
@@ -461,6 +609,8 @@ export function AdminCatalog() {
         <p className="muted">
           A variant adds a signed price adjustment to the plan price; quotes and
           subscriptions freeze the label and adjustment they were sold with.
+          When inventory tracking is on, a variant also reserves seats and can
+          only be sold while stock covers live subscriptions.
         </p>
         <table>
           <thead>
@@ -469,45 +619,91 @@ export function AdminCatalog() {
               <th>Variant</th>
               <th>Attribute</th>
               <th>Adjustment</th>
+              <th>Seats / unit</th>
+              <th>Stock</th>
+              <th>Reserved</th>
+              <th>Available</th>
               <th>Status</th>
               <th>Action</th>
             </tr>
           </thead>
           <tbody>
             {state.products.flatMap((product) =>
-              (state.variants[product.id] ?? []).map((variant) => (
-                <tr key={variant.id}>
-                  <td>{product.name}</td>
-                  <td>{variant.name}</td>
-                  <td>
-                    {variant.attribute_name === null
-                      ? "-"
-                      : `${variant.attribute_name}: ${
-                          variant.attribute_value ?? "-"
-                        }`}
-                  </td>
-                  <td>
-                    {formatMoney(
-                      variant.price_adjustment_minor,
-                      (state.prices[(state.plans[product.id] ?? [])[0]?.id ?? ""] ??
-                        [])[0]?.currency ?? "INR",
-                    )}
-                  </td>
-                  <td>{variant.is_active ? "active" : "inactive"}</td>
-                  <td>
-                    <button
-                      type="button"
-                      onClick={() => toggleVariant(variant)}
-                    >
-                      {variant.is_active ? "Deactivate" : "Activate"}
-                    </button>
-                  </td>
-                </tr>
-              )),
+              (state.variants[product.id] ?? []).map((variant) => {
+                const stock = state.stock[variant.id];
+                return (
+                  <tr key={variant.id}>
+                    <td>{product.name}</td>
+                    <td>{variant.name}</td>
+                    <td>
+                      {variant.attribute_name === null
+                        ? "-"
+                        : `${variant.attribute_name}: ${
+                            variant.attribute_value ?? "-"
+                          }`}
+                    </td>
+                    <td>
+                      {formatMoney(
+                        variant.price_adjustment_minor,
+                        (state.prices[
+                          (state.plans[product.id] ?? [])[0]?.id ?? ""
+                        ] ?? [])[0]?.currency ?? "INR",
+                      )}
+                    </td>
+                    <td>{variant.seats_per_unit}</td>
+                    <td>
+                      {variant.track_inventory
+                        ? (stock?.stock_on_hand ?? variant.stock_on_hand)
+                        : "untracked"}
+                    </td>
+                    <td>
+                      {variant.track_inventory
+                        ? (stock?.reserved_seats ?? 0)
+                        : "-"}
+                    </td>
+                    <td>
+                      {variant.track_inventory
+                        ? (stock?.available_seats ?? variant.stock_on_hand)
+                        : "-"}
+                    </td>
+                    <td>{variant.is_active ? "active" : "inactive"}</td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => toggleVariant(variant)}
+                      >
+                        {variant.is_active ? "Deactivate" : "Activate"}
+                      </button>
+                      {" "}
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => toggleTracking(variant)}
+                      >
+                        {variant.track_inventory
+                          ? "Stop tracking"
+                          : "Track inventory"}
+                      </button>
+                      {variant.track_inventory && (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() => setMovementVariantId(variant.id)}
+                          >
+                            Adjust stock
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              }),
             )}
             {Object.values(state.variants).flat().length === 0 && (
               <tr>
-                <td colSpan={6} className="muted">
+                <td colSpan={10} className="muted">
                   No variants yet.
                 </td>
               </tr>
@@ -555,6 +751,33 @@ export function AdminCatalog() {
             value={variantAdjustment}
             onChange={(event) => setVariantAdjustment(event.target.value)}
           />
+          <label htmlFor="variant-seats">Seats per unit</label>
+          <input
+            id="variant-seats"
+            type="number"
+            min={1}
+            value={variantSeatsPerUnit}
+            onChange={(event) => setVariantSeatsPerUnit(event.target.value)}
+          />
+          <label htmlFor="variant-track">Track inventory</label>
+          <input
+            id="variant-track"
+            type="checkbox"
+            checked={variantTrackInventory}
+            onChange={(event) => {
+              setVariantTrackInventory(event.target.checked);
+              if (!event.target.checked) setVariantInitialStock("0");
+            }}
+          />
+          <label htmlFor="variant-initial-stock">Initial stock (units)</label>
+          <input
+            id="variant-initial-stock"
+            type="number"
+            min={0}
+            disabled={!variantTrackInventory}
+            value={variantInitialStock}
+            onChange={(event) => setVariantInitialStock(event.target.value)}
+          />
           <label htmlFor="variant-active">Active</label>
           <input
             id="variant-active"
@@ -571,6 +794,87 @@ export function AdminCatalog() {
             Add variant
           </button>
         </form>
+
+        <h3>Stock movements</h3>
+        <p className="muted">
+          Stock changes only by appending a movement to the ledger. Live
+          subscriptions hold reservations, so stock cannot drop below the seats
+          they already reserve.
+        </p>
+        <form onSubmit={adjustStock}>
+          <label htmlFor="stock-variant">Variant for stock movement</label>
+          <select
+            id="stock-variant"
+            value={movementVariantId}
+            onChange={(event) => setMovementVariantId(event.target.value)}
+          >
+            <option value="">Select a tracked variant</option>
+            {trackedVariants.map((variant) => (
+              <option key={variant.id} value={variant.id}>
+                {variant.name}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="stock-delta">Stock change (units)</label>
+          <input
+            id="stock-delta"
+            type="number"
+            value={stockDelta}
+            onChange={(event) => setStockDelta(event.target.value)}
+          />
+          <label htmlFor="stock-reason">Reason</label>
+          <select
+            id="stock-reason"
+            value={stockReason}
+            onChange={(event) =>
+              setStockReason(
+                event.target.value as "restock" | "correction" | "write_off",
+              )
+            }
+          >
+            <option value="restock">restock</option>
+            <option value="correction">correction</option>
+            <option value="write_off">write_off</option>
+          </select>
+          <label htmlFor="stock-note">Note</label>
+          <input
+            id="stock-note"
+            value={stockNote}
+            onChange={(event) => setStockNote(event.target.value)}
+            placeholder="New batch"
+          />
+          <button
+            type="submit"
+            disabled={saving || movementVariantId === ""}
+          >
+            Record stock movement
+          </button>
+        </form>
+        {movements.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Change</th>
+                <th>Balance after</th>
+                <th>Reason</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {movements.map((movement) => (
+                <tr key={movement.id}>
+                  <td>{formatDate(movement.created_at)}</td>
+                  <td>{movement.delta > 0 ? `+${movement.delta}` : movement.delta}</td>
+                  <td>{movement.stock_after}</td>
+                  <td>{movement.reason}</td>
+                  <td>{movement.note ?? "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <ErrorNote message={formError} />
       </Section>
 
       <Section title="Plan sell rules">

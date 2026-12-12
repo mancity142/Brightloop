@@ -68,7 +68,19 @@ const VARIANT: ProductVariant = {
   attribute_name: "Brand",
   attribute_value: "Odoo",
   price_adjustment_minor: 2500,
+  seats_per_unit: 1,
+  track_inventory: false,
+  stock_on_hand: 0,
   is_active: true,
+};
+
+const TRACKED_VARIANT: ProductVariant = {
+  ...VARIANT,
+  id: "variant-2",
+  name: "Enterprise",
+  seats_per_unit: 2,
+  track_inventory: true,
+  stock_on_hand: 4,
 };
 
 const TAX: TaxRate = {
@@ -96,6 +108,53 @@ function stubApi(
     }
     if (url.endsWith("/variants/variant-1")) {
       return jsonResponse({ ...VARIANT, is_active: false });
+    }
+    if (url.endsWith("/variants/variant-1/stock")) {
+      return jsonResponse({
+        variant_id: "variant-1",
+        track_inventory: false,
+        seats_per_unit: 1,
+        stock_on_hand: 0,
+        reserved_seats: 0,
+        available_seats: 0,
+      });
+    }
+    if (url.endsWith("/variants/variant-2/stock")) {
+      return jsonResponse({
+        variant_id: "variant-2",
+        track_inventory: true,
+        seats_per_unit: 2,
+        stock_on_hand: 4,
+        reserved_seats: 1,
+        available_seats: 3,
+      });
+    }
+    if (url.includes("/variants/variant-2/stock-movements")) {
+      return jsonResponse([
+        {
+          id: "movement-2",
+          variant_id: "variant-2",
+          delta: 4,
+          stock_after: 4,
+          reason: "initial",
+          note: "Opening stock",
+          created_by_id: null,
+          created_at: "2026-12-01T00:00:00+00:00",
+        },
+      ]);
+    }
+    if (url.includes("/variants/variant-2/stock-adjustments")) {
+      return jsonResponse({
+        variant_id: "variant-2",
+        track_inventory: true,
+        seats_per_unit: 2,
+        stock_on_hand: 6,
+        reserved_seats: 1,
+        available_seats: 5,
+      });
+    }
+    if (url.includes("/variants/variant-1/stock-movements")) {
+      return jsonResponse([]);
     }
     if (url.endsWith("/products/product-1")) {
       return jsonResponse({ ...PRODUCT, cost_price_minor: 2500 });
@@ -259,6 +318,9 @@ describe("AdminCatalog Sprint 2 sell rules", () => {
       attribute_name: "Brand",
       attribute_value: "Odoo",
       price_adjustment_minor: 2500,
+      seats_per_unit: 1,
+      track_inventory: false,
+      stock_on_hand: 0,
       is_active: true,
     });
     expect(await screen.findByText("Odoo")).toBeTruthy();
@@ -279,6 +341,40 @@ describe("AdminCatalog Sprint 2 sell rules", () => {
     );
     expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toEqual({
       is_active: false,
+    });
+  });
+
+  it("records a stock movement and shows live availability", async () => {
+    const fetchMock = stubApi([USAGE_PRICE], [VARIANT, TRACKED_VARIANT]);
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AdminCatalog />);
+    await screen.findAllByText("Enterprise");
+
+    // The tracked variant shows stock, reserved and available seats.
+    expect(await screen.findByText("Opening stock")).toBeTruthy();
+    expect(screen.getByText("untracked")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Adjust stock" }));
+    fireEvent.change(screen.getByLabelText("Stock change (units)"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(screen.getByLabelText("Note"), {
+      target: { value: "New batch" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Record stock movement" }),
+    );
+
+    const post = await findCall(
+      fetchMock,
+      (url, init) =>
+        url.endsWith("/variants/variant-2/stock-adjustments") &&
+        init?.method === "POST",
+    );
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({
+      delta: 2,
+      reason: "restock",
+      note: "New batch",
     });
   });
 

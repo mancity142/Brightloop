@@ -66,6 +66,8 @@ class _ChangeTarget:
     variant_id: uuid.UUID | None
     variant_label: str | None
     variant_adjustment_minor: int
+    seats_per_unit: int
+    seats_total: int
 
 
 class SubscriptionService:
@@ -214,6 +216,19 @@ class SubscriptionService:
             if plan_line is not None
             else quote.variant_price_adjustment_minor
         )
+        seats_per_unit = (
+            plan_line.seats_per_unit
+            if plan_line is not None
+            else quote.seats_per_unit
+        )
+        seats_total = quantity * seats_per_unit
+        if variant_id is not None:
+            variant = self.catalog.get_variant_for_update(variant_id)
+            if variant is None:
+                raise NotFoundError("Product variant not found.")
+            CatalogService(self._session).assert_seat_capacity(
+                variant, seats=seats_total
+            )
         tax_rate_id = (
             plan_line.tax_rate_id if plan_line is not None else quote.tax_rate_id
         )
@@ -249,6 +264,8 @@ class SubscriptionService:
             variant_id=variant_id,
             variant_label=variant_label,
             variant_price_adjustment_minor=variant_adjustment,
+            seats_per_unit=seats_per_unit,
+            seats_total=seats_total,
             payment_terms_days=quote.payment_terms_days,
             ends_at=ends_at,
             status=SubscriptionStatus.trialing if trial_ends else SubscriptionStatus.active,
@@ -283,9 +300,14 @@ class SubscriptionService:
             plan_id=plan_id, price_id=price_id, quantity=quantity
         )
         self._assert_no_live_subscription(customer_id=customer_id, plan_id=plan_id)
-        variant = CatalogService(self._session).resolve_variant(
-            product_id=plan.product_id, variant_id=variant_id
+        catalog_service = CatalogService(self._session)
+        variant = catalog_service.resolve_variant(
+            product_id=plan.product_id, variant_id=variant_id, for_update=True
         )
+        seats_per_unit = variant.seats_per_unit if variant is not None else 1
+        seats_total = quantity * seats_per_unit
+        if variant is not None:
+            catalog_service.assert_seat_capacity(variant, seats=seats_total)
         unit_amount_minor = price.unit_amount_minor + (
             variant.price_adjustment_minor if variant is not None else 0
         )
@@ -325,6 +347,8 @@ class SubscriptionService:
             variant_price_adjustment_minor=(
                 variant.price_adjustment_minor if variant is not None else 0
             ),
+            seats_per_unit=seats_per_unit,
+            seats_total=seats_total,
             payment_terms_days=payment_terms_days,
             ends_at=ends_at,
             status=SubscriptionStatus.trialing if trial_ends else SubscriptionStatus.active,
@@ -622,17 +646,31 @@ class SubscriptionService:
         variant_id: uuid.UUID | None = None
         variant_label: str | None = None
         variant_adjustment = 0
+        seats_per_unit = 1
         if subscription.variant_id is not None:
             old_plan = self.catalog.get_plan(subscription.plan_id)
             if old_plan is not None and old_plan.product_id == plan.product_id:
                 variant_id = subscription.variant_id
                 variant_label = subscription.variant_label
                 variant_adjustment = subscription.variant_price_adjustment_minor
+                # Keep the seat terms the subscription was sold with, not the
+                # variant's current catalogue value (Phase 78).
+                seats_per_unit = subscription.seats_per_unit
         unit_amount_minor = price.unit_amount_minor + variant_adjustment
         if unit_amount_minor <= 0:
             raise ValidationError(
                 "The variant adjustment makes the unit price non-positive.",
                 details={"field": "variant_id"},
+            )
+        seats_total = target_quantity * seats_per_unit
+        if variant_id is not None:
+            variant = self.catalog.get_variant_for_update(variant_id)
+            if variant is None:  # pragma: no cover - FK guarantees it
+                raise NotFoundError("Product variant not found.")
+            CatalogService(self._session).assert_seat_capacity(
+                variant,
+                seats=seats_total,
+                exclude_subscription_id=subscription.id,
             )
         return _ChangeTarget(
             plan=plan,
@@ -642,6 +680,8 @@ class SubscriptionService:
             variant_id=variant_id,
             variant_label=variant_label,
             variant_adjustment_minor=variant_adjustment,
+            seats_per_unit=seats_per_unit,
+            seats_total=seats_total,
         )
 
     def _build_preview(
@@ -893,6 +933,8 @@ class SubscriptionService:
         subscription.variant_price_adjustment_minor = (
             target.variant_adjustment_minor
         )
+        subscription.seats_per_unit = target.seats_per_unit
+        subscription.seats_total = target.seats_total
         if preview.charge_today.subtotal_minor > 0:
             invoice = issue_proration_invoice(
                 self._session,

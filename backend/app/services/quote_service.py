@@ -216,6 +216,10 @@ class QuoteService:
         variant = CatalogService(self._session).resolve_variant(
             product_id=plan.product_id, variant_id=variant_id
         )
+        quote_seats_per_unit = (
+            variant.seats_per_unit if variant is not None else 1
+        )
+        quote_seats_total = quantity * quote_seats_per_unit
         unit_amount_minor = price.unit_amount_minor + (
             variant.price_adjustment_minor if variant is not None else 0
         )
@@ -262,6 +266,8 @@ class QuoteService:
             variant_price_adjustment_minor=(
                 variant.price_adjustment_minor if variant is not None else 0
             ),
+            seats_per_unit=quote_seats_per_unit,
+            seats_total=quote_seats_total,
             payment_terms_days=payment_terms_days,
             status=QuoteStatus.draft,
             currency=price.currency,
@@ -315,6 +321,11 @@ class QuoteService:
             "variant_price_adjustment_minor": (
                 variant.price_adjustment_minor if variant is not None else 0
             ),
+            "seats_per_unit": (
+                variant.seats_per_unit if variant is not None else 1
+            ),
+            "seats_total": quantity
+            * (variant.seats_per_unit if variant is not None else 1),
         }
         return {
             "subtotal_minor": subtotal_minor,
@@ -349,6 +360,16 @@ class QuoteService:
             variant = CatalogService(self._session).resolve_variant(
                 product_id=product_id, variant_id=item.get("variant_id")
             )
+            # A line for the quoted plan inherits the header variant when it
+            # omits one: the unit price already applies that adjustment, so
+            # the label, variant id and seat snapshot must match it.
+            line_variant = variant
+            if (
+                line_variant is None
+                and plan_variant is not None
+                and product_id == plan.product_id
+            ):
+                line_variant = plan_variant
             unit = item.get("unit_amount_minor")
             if unit is None:
                 if product_id != plan.product_id:
@@ -358,9 +379,9 @@ class QuoteService:
                         details={"field": "unit_amount_minor"},
                     )
                 unit = price.unit_amount_minor + (
-                    variant.price_adjustment_minor
-                    if variant is not None
-                    else (plan_variant.price_adjustment_minor if plan_variant else 0)
+                    line_variant.price_adjustment_minor
+                    if line_variant is not None
+                    else 0
                 )
             unit = int(unit)
             if unit <= 0:
@@ -379,20 +400,37 @@ class QuoteService:
             prepared.append(
                 {
                     "product_id": product_id,
-                    "variant_id": variant.id if variant is not None else None,
+                    "variant_id": line_variant.id if line_variant is not None else None,
                     "description": item.get("description")
                     or product.name
-                    + (f" [{variant.name}]" if variant is not None else ""),
+                    + (
+                        f" [{line_variant.name}]"
+                        if line_variant is not None
+                        else ""
+                    ),
                     "quantity": quantity,
                     "unit_amount_minor": unit,
                     "tax_rate_id": tax_id,
                     "tax_basis_points": tax_bp,
                     "line_subtotal_minor": unit * quantity,
-                    "variant_label": variant.name if variant is not None else None,
+                    "variant_label": (
+                        line_variant.name if line_variant is not None else None
+                    ),
                     "variant_price_adjustment_minor": (
-                        variant.price_adjustment_minor
-                        if variant is not None
+                        line_variant.price_adjustment_minor
+                        if line_variant is not None
                         else 0
+                    ),
+                    "seats_per_unit": (
+                        line_variant.seats_per_unit
+                        if line_variant is not None
+                        else 1
+                    ),
+                    "seats_total": quantity
+                    * (
+                        line_variant.seats_per_unit
+                        if line_variant is not None
+                        else 1
                     ),
                 }
             )
@@ -526,6 +564,8 @@ def _quote_line_from(line: dict, position: int) -> QuoteLineItem:
         line_total_minor=line["line_total_minor"],
         variant_label=line["variant_label"],
         variant_price_adjustment_minor=line["variant_price_adjustment_minor"],
+        seats_per_unit=line["seats_per_unit"],
+        seats_total=line["seats_total"],
         position=position,
     )
 

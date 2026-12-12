@@ -1,5 +1,6 @@
 """Registers every ORM model module so Alembic autogenerate sees all tables."""
 
+import app.core.stock_ledger  # noqa: F401  (installs the stock-ledger trigger)
 from app.models.audit import AuditLog  # noqa: F401
 from app.models.catalog import (  # noqa: F401
     IntervalUnit,
@@ -9,6 +10,8 @@ from app.models.catalog import (  # noqa: F401
     Price,
     Product,
     ProductVariant,
+    StockMovement,
+    StockMovementReason,
     TaxRate,
     UsagePrice,
 )

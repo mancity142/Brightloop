@@ -4371,9 +4371,57 @@ integer minor units) are preserved.
 
 **Known issues**
 
-- A variant is a price/presentation delta, not an inventory or seat dimension;
-  ERP stock semantics remain out of scope.
+- ~~A variant is a price/presentation delta, not an inventory or seat
+  dimension; ERP stock semantics remain out of scope.~~ Resolved by Phase 78:
+  variants can declare seats per unit and tracked stock. ERP purchasing,
+  warehouses, transfers and supplier stock remain out of scope; this is a
+  reservation ledger, not an ERP stock module.
 
 The earlier known issues - Playwright not re-run and cost price not consumed by
 a margin view - are closed by the follow-up above; the E2E suite is green.
+
+## Phase 78 - Variants as an inventory/seat dimension (2026-12-12)
+
+Closes the Sprint 2 accepted limitation. A variant is no longer only a
+price/presentation delta: it can declare how many seats one sold unit consumes
+and whether its stock is finite. The money ledger and every Sprint 1/2
+invariant are unchanged.
+
+**What changed**
+
+- Migration `0037_variant_inventory` adds `seats_per_unit`,
+  `track_inventory` and `stock_on_hand` to `product_variants`, and freezes
+  `seats_per_unit`/`seats_total` on quotes, quote lines, subscriptions and
+  invoice lines. Existing rows backfill to the old behaviour
+  (`seats_per_unit = 1`, `seats_total = quantity`, untracked).
+- `stock_movements` is an append-only ledger. Application code only inserts;
+  a PostgreSQL trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`, so the
+  balance always has evidence. Stock changes through
+  `POST /api/v1/variants/{id}/stock-adjustments`, never a direct edit.
+- Availability is derived as `stock_on_hand - live subscription seats`. A
+  subscription freezes its seats at creation (direct and quote acceptance) and
+  plan changes re-check the target demand under a row lock. Cancelling or
+  expiring releases seats because reservations are not movements; paused
+  subscriptions keep their seats because they may resume.
+- Stock adjustments cannot drop the balance below seats already reserved, and
+  enabling tracking on a variant with existing live subscriptions refuses to
+  oversell. Untracked variants keep unlimited Sprint 2 behaviour.
+- Invoice snapshots carry the frozen seats and bump `schema_version` to 2;
+  issued documents remain immutable.
+- Admin catalog UI shows seats/unit, stock, reserved and available seats, adds
+  inventory fields to variant creation, and records stock movements against a
+  visible ledger.
+
+**Verification (measured)**
+
+- `pytest --cov=app`: **696 passed**, **94.79%** total coverage against the
+  **92%** gate; `ruff check app tests alembic` clean; `mypy app` clean (137
+  source files).
+- `npm test`: **60 passed** across 9 test files; `tsc -b` clean.
+- Playwright E2E against a freshly migrated and seeded `brightloop_e2e`
+  database: **20/20 passed**.
+- Alembic against a fresh database: `upgrade head` reached
+  `0037_variant_inventory`; `downgrade -1` removed the stock table, trigger and
+  seat columns; a re-`upgrade head` restored them (verified with
+  `alembic current` and PostgreSQL trigger/column queries).
 
