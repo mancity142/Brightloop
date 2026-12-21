@@ -41,6 +41,9 @@ AUDITED_TABLES: tuple[str, ...] = (
     # Phase 72: the churn gate's measurements and decisions are auditable too.
     "churn_evaluation_runs",
     "churn_promotion_reviews",
+    # Sprint 3: privilege and integration-secret changes.
+    "users",
+    "webhook_endpoints",
 )
 
 AUDIT_ROW_CHANGE_FUNCTION = """
@@ -78,8 +81,38 @@ BEGIN
     ) VALUES (
         actor_id, actor_role, source, correlation_id, request_id,
         lower(TG_OP), TG_TABLE_NAME, entity_id,
-        CASE WHEN TG_OP IN ('UPDATE', 'DELETE') THEN to_jsonb(OLD) ELSE NULL END,
-        CASE WHEN TG_OP IN ('INSERT', 'UPDATE') THEN to_jsonb(NEW) ELSE NULL END
+        CASE WHEN TG_OP IN ('UPDATE', 'DELETE') THEN
+            CASE TG_TABLE_NAME
+                WHEN 'users' THEN jsonb_build_object(
+                    'id', to_jsonb(OLD)->'id',
+                    'role', to_jsonb(OLD)->'role',
+                    'is_active', to_jsonb(OLD)->'is_active'
+                )
+                WHEN 'webhook_endpoints' THEN
+                    (to_jsonb(OLD) - 'secret_encrypted')
+                    || jsonb_build_object(
+                        'secret_fingerprint',
+                        md5(to_jsonb(OLD)->>'secret_encrypted')
+                    )
+                ELSE to_jsonb(OLD)
+            END
+        ELSE NULL END,
+        CASE WHEN TG_OP IN ('INSERT', 'UPDATE') THEN
+            CASE TG_TABLE_NAME
+                WHEN 'users' THEN jsonb_build_object(
+                    'id', to_jsonb(NEW)->'id',
+                    'role', to_jsonb(NEW)->'role',
+                    'is_active', to_jsonb(NEW)->'is_active'
+                )
+                WHEN 'webhook_endpoints' THEN
+                    (to_jsonb(NEW) - 'secret_encrypted')
+                    || jsonb_build_object(
+                        'secret_fingerprint',
+                        md5(to_jsonb(NEW)->>'secret_encrypted')
+                    )
+                ELSE to_jsonb(NEW)
+            END
+        ELSE NULL END
     );
 
     RETURN NULL;

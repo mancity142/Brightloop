@@ -18,6 +18,7 @@ import hmac
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
@@ -52,15 +53,66 @@ class MockPaymentIntent:
         self.checkout_url = checkout_url
 
 
+@dataclass(frozen=True)
+class GatewayChargeResult:
+    """The outcome of charging a saved method.
+
+    ``status`` is ``succeeded``, ``failed`` or ``pending``. A pending charge is
+    real but not yet final; the gateway's webhook (or a later poll) resolves
+    it. Decline fields are preserved verbatim when the issuer refused.
+    """
+
+    gateway_payment_id: str
+    status: str = "succeeded"
+    decline_code: str | None = None
+    decline_message: str | None = None
+
+
+@dataclass(frozen=True)
+class GatewayRefundResult:
+    gateway_refund_id: str
+    status: str = "succeeded"
+
+
 class PaymentGateway(Protocol):
     name: str
 
     def create_intent(self, invoice: Invoice, *, amount_minor: int) -> MockPaymentIntent: ...
 
+    def charge_saved_method(
+        self,
+        *,
+        amount_minor: int,
+        currency: str,
+        payment_method_id: str,
+        idempotency_key: str,
+        gateway_customer_id: str | None = None,
+    ) -> GatewayChargeResult: ...
+
+    def refund_payment(
+        self,
+        *,
+        gateway_payment_id: str,
+        amount_minor: int,
+        idempotency_key: str,
+    ) -> GatewayRefundResult: ...
+
+
+def _mock_digest(*parts: object) -> str:
+    material = "|".join(str(part) for part in parts).encode()
+    return hashlib.sha256(material).hexdigest()[:24]
+
 
 class MockGateway:
     """Deterministic test gateway: intents are created, captures arrive via
-    the mock webhook (``POST /webhooks/mock``) or auto-succeed in tests."""
+    the mock webhook (``POST /webhooks/mock``) or auto-succeed in tests.
+
+    Saved-method charges are deterministic on the idempotency key. A method
+    token may encode a scripted decline: ``pm_decline_soft`` fails with
+    ``insufficient_funds`` (retryable) and ``pm_decline_hard`` /
+    ``pm_decline_noretry`` fail with a hard / do-not-retry code. This keeps
+    dunning tests honest without a network or a real card.
+    """
 
     name = "mock"
 
@@ -70,6 +122,57 @@ class MockGateway:
         return MockPaymentIntent(
             gateway_payment_id=f"mockpay_{token_hex(12)}",
             checkout_url=f"/mock-checkout/{invoice.number}",
+        )
+
+    def charge_saved_method(
+        self,
+        *,
+        amount_minor: int,
+        currency: str,
+        payment_method_id: str,
+        idempotency_key: str,
+        gateway_customer_id: str | None = None,
+    ) -> GatewayChargeResult:
+        digest = _mock_digest(
+            payment_method_id, idempotency_key, amount_minor, currency
+        )
+        if payment_method_id.startswith("pm_decline_noretry"):
+            return GatewayChargeResult(
+                gateway_payment_id=f"mockcharge_{digest}",
+                status="failed",
+                decline_code="stolen_card",
+                decline_message="The card was reported stolen.",
+            )
+        if payment_method_id.startswith("pm_decline_hard"):
+            return GatewayChargeResult(
+                gateway_payment_id=f"mockcharge_{digest}",
+                status="failed",
+                decline_code="do_not_honor",
+                decline_message="The issuer declined the charge.",
+            )
+        if payment_method_id.startswith("pm_decline_soft"):
+            return GatewayChargeResult(
+                gateway_payment_id=f"mockcharge_{digest}",
+                status="failed",
+                decline_code="insufficient_funds",
+                decline_message="Insufficient funds; try again later.",
+            )
+        return GatewayChargeResult(
+            gateway_payment_id=f"mockcharge_{digest}", status="succeeded"
+        )
+
+    def refund_payment(
+        self,
+        *,
+        gateway_payment_id: str,
+        amount_minor: int,
+        idempotency_key: str,
+    ) -> GatewayRefundResult:
+        return GatewayRefundResult(
+            gateway_refund_id=(
+                "mockrefund_"
+                + _mock_digest(gateway_payment_id, amount_minor, idempotency_key)
+            )
         )
 
 
@@ -173,6 +276,108 @@ class RazorpayGateway:
             gateway_payment_id=link_id, checkout_url=checkout_url
         )
 
+    def charge_saved_method(
+        self,
+        *,
+        amount_minor: int,
+        currency: str,
+        payment_method_id: str,
+        idempotency_key: str,
+        gateway_customer_id: str | None = None,
+    ) -> GatewayChargeResult:
+        """Charge a Razorpay saved card/token.
+
+        Razorpay's recurring flow supplies a token id from its client SDK; the
+        adapter never sees a card number. ``X-Razorpay-Idempotency-Key`` makes
+        a retried collection attempt safe.
+        """
+        settings = get_settings()
+        if not self._key_id or not self._key_secret:
+            raise ValidationError(
+                "Razorpay gateway is not configured (missing RAZORPAY_KEY_ID/SECRET)."
+            )
+        if not settings.razorpay_webhook_secret:
+            raise ValidationError(
+                "Razorpay gateway requires RAZORPAY_WEBHOOK_SECRET so the "
+                "payment callbacks can be authenticated."
+            )
+        payload: dict[str, Any] = {
+            "amount": amount_minor,
+            "currency": currency,
+            "method": "card",
+            "card": {"token_id": payment_method_id},
+            "capture": True,
+        }
+        if gateway_customer_id:
+            payload["customer_id"] = gateway_customer_id
+        try:
+            resp = self._client().post(
+                "/payments",
+                json=payload,
+                headers={
+                    **self._auth_headers(),
+                    "X-Razorpay-Idempotency-Key": idempotency_key,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise GatewayError(f"Razorpay API unreachable: {exc}") from exc
+        if resp.status_code >= 400:
+            detail = self._error_detail(resp)
+            logger.warning("razorpay_charge_failed", status=resp.status_code)
+            raise GatewayError(f"Razorpay rejected the charge request: {detail}")
+        data = resp.json()
+        payment_id = data.get("id")
+        if not payment_id:
+            raise GatewayError("Razorpay returned an unexpected charge response.")
+        status = str(data.get("status") or "")
+        if status in ("captured", "authorized"):
+            return GatewayChargeResult(gateway_payment_id=str(payment_id))
+        code = data.get("error_code")
+        message = data.get("error_description") or data.get("error_reason")
+        return GatewayChargeResult(
+            gateway_payment_id=str(payment_id),
+            status="failed" if status == "failed" else "pending",
+            decline_code=str(code) if code else None,
+            decline_message=str(message) if message else None,
+        )
+
+    def refund_payment(
+        self,
+        *,
+        gateway_payment_id: str,
+        amount_minor: int,
+        idempotency_key: str,
+    ) -> GatewayRefundResult:
+        if not self._key_id or not self._key_secret:
+            raise ValidationError(
+                "Razorpay gateway is not configured (missing RAZORPAY_KEY_ID/SECRET)."
+            )
+        try:
+            resp = self._client().post(
+                f"/payments/{gateway_payment_id}/refund",
+                json={"amount": amount_minor},
+                headers={
+                    **self._auth_headers(),
+                    "X-Razorpay-Idempotency-Key": idempotency_key,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise GatewayError(f"Razorpay API unreachable: {exc}") from exc
+        if resp.status_code >= 400:
+            detail = self._error_detail(resp)
+            logger.warning("razorpay_refund_failed", status=resp.status_code)
+            raise GatewayError(f"Razorpay rejected the refund request: {detail}")
+        data = resp.json()
+        refund_id = data.get("id")
+        if not refund_id:
+            raise GatewayError("Razorpay returned an unexpected refund response.")
+        return GatewayRefundResult(
+            gateway_refund_id=str(refund_id),
+            status="succeeded"
+            if str(data.get("status") or "") == "processed"
+            else "pending",
+        )
+
     @staticmethod
     def _error_detail(resp: httpx.Response) -> str:
         try:
@@ -246,6 +451,107 @@ class StripeGateway:
         if not link_id or not checkout_url:
             raise GatewayError("Stripe returned an unexpected payment link response.")
         return MockPaymentIntent(gateway_payment_id=link_id, checkout_url=checkout_url)
+
+    def charge_saved_method(
+        self,
+        *,
+        amount_minor: int,
+        currency: str,
+        payment_method_id: str,
+        idempotency_key: str,
+        gateway_customer_id: str | None = None,
+    ) -> GatewayChargeResult:
+        """Create and confirm an off-session PaymentIntent on a saved method.
+
+        The caller passes the tokenized ``pm_...`` id; no raw card data ever
+        leaves the gateway's client-side flow. The idempotency key makes a
+        retried collection attempt return the original intent instead of
+        charging twice.
+        """
+        if not self._secret_key:
+            raise ValidationError(
+                "Stripe gateway is not configured (missing STRIPE_SECRET_KEY)."
+            )
+        payload: dict[str, Any] = {
+            "amount": amount_minor,
+            "currency": currency.lower(),
+            "payment_method": payment_method_id,
+            "confirm": "true",
+            "off_session": "true",
+        }
+        if gateway_customer_id:
+            payload["customer"] = gateway_customer_id
+        try:
+            resp = self._client().post(
+                "/payment_intents",
+                data=payload,
+                auth=(self._secret_key, ""),
+                headers={"Idempotency-Key": idempotency_key},
+            )
+        except httpx.HTTPError as exc:
+            raise GatewayError(f"Stripe API unreachable: {exc}") from exc
+        if resp.status_code >= 400:
+            detail = self._error_detail(resp)
+            logger.warning("stripe_charge_failed", status=resp.status_code)
+            raise GatewayError(f"Stripe rejected the charge request: {detail}")
+        data = resp.json()
+        intent_id = data.get("id")
+        if not intent_id:
+            raise GatewayError("Stripe returned an unexpected charge response.")
+        status = str(data.get("status") or "")
+        if status == "succeeded":
+            return GatewayChargeResult(gateway_payment_id=str(intent_id))
+        if status in ("processing", "requires_action", "requires_confirmation"):
+            return GatewayChargeResult(
+                gateway_payment_id=str(intent_id), status="pending"
+            )
+        error = data.get("last_payment_error") or {}
+        return GatewayChargeResult(
+            gateway_payment_id=str(intent_id),
+            status="failed",
+            decline_code=str(error.get("code")) if error.get("code") else None,
+            decline_message=(
+                str(error.get("message")) if error.get("message") else None
+            ),
+        )
+
+    def refund_payment(
+        self,
+        *,
+        gateway_payment_id: str,
+        amount_minor: int,
+        idempotency_key: str,
+    ) -> GatewayRefundResult:
+        if not self._secret_key:
+            raise ValidationError(
+                "Stripe gateway is not configured (missing STRIPE_SECRET_KEY)."
+            )
+        try:
+            resp = self._client().post(
+                "/refunds",
+                data={
+                    "payment_intent": gateway_payment_id,
+                    "amount": amount_minor,
+                },
+                auth=(self._secret_key, ""),
+                headers={"Idempotency-Key": idempotency_key},
+            )
+        except httpx.HTTPError as exc:
+            raise GatewayError(f"Stripe API unreachable: {exc}") from exc
+        if resp.status_code >= 400:
+            detail = self._error_detail(resp)
+            logger.warning("stripe_refund_failed", status=resp.status_code)
+            raise GatewayError(f"Stripe rejected the refund request: {detail}")
+        data = resp.json()
+        refund_id = data.get("id")
+        if not refund_id:
+            raise GatewayError("Stripe returned an unexpected refund response.")
+        return GatewayRefundResult(
+            gateway_refund_id=str(refund_id),
+            status="succeeded"
+            if str(data.get("status") or "") == "succeeded"
+            else "pending",
+        )
 
     @staticmethod
     def _error_detail(resp: httpx.Response) -> str:

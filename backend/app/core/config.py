@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     forgot_rate_window_seconds: int = 3600
     reset_rate_limit: int = 10
     reset_rate_window_seconds: int = 3600
+    # Account lockout (Sprint 3): five wrong passwords lock the account for
+    # 15 minutes regardless of source IP, so rotating IPs does not bypass the
+    # per-IP rate limit. A successful login clears the counter.
+    login_lockout_attempts: int = 5
+    login_lockout_seconds: int = 900
 
     # -- Billing -------------------------------------------------------------
     invoice_due_days: int = 7
@@ -64,6 +69,12 @@ class Settings(BaseSettings):
     # Dunning ladder (Stage D Phase 27): day offsets past the due date.
     # Position kinds: last-1 = final notice, last = suspend; rest reminders.
     dunning_schedule_days: str = "0,3,7,10"
+    # Self-serve cancellation save offer (Sprint 3). The action is configurable
+    # per deployment; the discount percent is in whole percent (20 = 20%).
+    retention_save_action: Literal["pause_one_month", "retention_discount"] = (
+        "pause_one_month"
+    )
+    retention_discount_percent: int = 20
     # Retention (Stage D Phase 28): password-reset tokens are purged once
     # used, or expired by this many days. Financial tables are never touched.
     retention_reset_token_days: int = 30

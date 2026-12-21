@@ -213,7 +213,9 @@ def test_backtest_endpoint_requires_staff(client: TestClient) -> None:
     assert client.get(BACKTEST).status_code == 403
 
 
-def test_backtest_endpoint_returns_the_report(client: TestClient) -> None:
+def test_backtest_endpoint_returns_the_report(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sub = _create_subscription(client)
     session = _session()
     try:
@@ -222,6 +224,10 @@ def test_backtest_endpoint_returns_the_report(client: TestClient) -> None:
     finally:
         session.close()
 
+    # The fixture is seeded relative to the fixed NOW above, so the endpoint's
+    # clock must be frozen to the same instant or the train/test split moves
+    # with the wall clock and drifts across the window boundary.
+    monkeypatch.setattr("app.services.forecast_backtest.utcnow", lambda: NOW)
     _login(client, STAFF)
     response = client.get(BACKTEST)
     assert response.status_code == 200, response.text

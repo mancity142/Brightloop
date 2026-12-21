@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.payments import PaymentMethod, PaymentStatus
+from app.models.payments import PaymentMethodKind, PaymentStatus
 
 
 class PaymentOut(BaseModel):
@@ -23,7 +23,7 @@ class PaymentOut(BaseModel):
     currency: str
     status: PaymentStatus
     note: str | None
-    payment_method: PaymentMethod | None
+    payment_method: PaymentMethodKind | None
     payment_date: datetime | None
     decline_code: str | None
     decline_class: str | None
@@ -35,7 +35,7 @@ class PaymentOut(BaseModel):
 class ManualPaymentCreate(BaseModel):
     amount_minor: int = Field(gt=0)
     note: str | None = Field(default=None, max_length=500)
-    payment_method: PaymentMethod = PaymentMethod.bank_transfer
+    payment_method: PaymentMethodKind = PaymentMethodKind.bank_transfer
     payment_date: datetime | None = None
 
 
@@ -68,6 +68,17 @@ class RefundCreate(BaseModel):
     payment_id: uuid.UUID | None = None
 
 
+class CreditNoteLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    description: str
+    quantity: int
+    unit_amount_minor: int
+    amount_minor: int
+    tax_minor: int
+    position: int
+
+
 class RefundOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -78,7 +89,11 @@ class RefundOut(BaseModel):
     customer_id: uuid.UUID
     gateway: str
     gateway_payment_id: str | None
+    gateway_refund_id: str | None = None
     amount_minor: int
     currency: str
+    subtotal_minor: int | None = None
+    tax_minor: int | None = None
     reason: str | None
     created_at: datetime
+    lines: list[CreditNoteLineOut] = []

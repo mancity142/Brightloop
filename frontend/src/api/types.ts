@@ -787,6 +787,130 @@ export interface ChurnEvaluationRun {
   effective_decision: ChurnPromotionDecision | null;
 }
 
+/* --- Sprint 3: saved methods, retention, revenue recognition ---------- */
+
+/**
+ * A saved, tokenized payment method. Only non-sensitive display metadata is
+ * exposed; the gateway token never comes back from the API (PCI-DSS).
+ */
+export interface SavedPaymentMethod {
+  id: string;
+  customer_id: string;
+  gateway: string;
+  gateway_customer_id: string | null;
+  brand: string | null;
+  last4: string | null;
+  exp_month: number | null;
+  exp_year: number | null;
+  is_default: boolean;
+  status: "active" | "removed";
+  created_at: string;
+}
+
+export interface PaymentMethodAttach {
+  customer_id?: string | null;
+  gateway: "mock" | "chaos" | "razorpay" | "stripe";
+  gateway_method_id: string;
+  gateway_customer_id?: string | null;
+  brand?: string | null;
+  last4?: string | null;
+  exp_month?: number | null;
+  exp_year?: number | null;
+  make_default?: boolean;
+}
+
+export type CancellationReason =
+  | "too_expensive"
+  | "missing_features"
+  | "switching_competitor"
+  | "temporary_pause"
+  | "other";
+
+export type RetentionSaveAction =
+  | "none"
+  | "pause_one_month"
+  | "retention_discount";
+
+export interface CancellationFeedback {
+  id: string;
+  subscription_id: string;
+  customer_id: string;
+  reason: CancellationReason;
+  feedback: string | null;
+  save_action: RetentionSaveAction;
+  offer_percent: number | null;
+  applied: boolean;
+  canceled: boolean;
+  created_at: string;
+}
+
+export interface CancellationRequest {
+  reason: CancellationReason;
+  feedback?: string | null;
+  /** Accept the platform's configured save offer instead of leaving. */
+  accept_save_action?: boolean;
+}
+
+/** One currency's MRR movement over the reporting window. */
+export interface MrrMovementCurrency {
+  currency: string;
+  starting_mrr_minor: number;
+  ending_mrr_minor: number;
+  new_mrr_minor: number;
+  expansion_mrr_minor: number;
+  contraction_mrr_minor: number;
+  churned_mrr_minor: number;
+  net_new_mrr_minor: number;
+  nrr_bps: number | null;
+  starting_logos: number;
+  new_logos: number;
+  churned_logos: number;
+  logo_churn_bps: number | null;
+  revenue_churn_bps: number | null;
+}
+
+export interface MrrMovementReport {
+  as_of: string;
+  window: { start_date: string; end_date: string };
+  movement_by_currency: MrrMovementCurrency[];
+  arr_by_currency: CustomerAmount[];
+}
+
+export interface CohortMonthPoint {
+  month_offset: number;
+  period_start: string;
+  retained_logos: number;
+  logo_retention_bps: number | null;
+  retained_mrr_minor: number;
+  revenue_retention_bps: number | null;
+}
+
+export interface RetentionCohort {
+  cohort: string;
+  cohort_size: number;
+  cohort_mrr_minor: number;
+  months: CohortMonthPoint[];
+}
+
+export interface CohortReport {
+  as_of: string;
+  months: number;
+  cohorts: RetentionCohort[];
+}
+
+export interface RevenueRecognitionCurrency {
+  currency: string;
+  cash_collected_minor: number;
+  recognized_minor: number;
+  deferred_balance_minor: number;
+}
+
+export interface RevenueRecognitionReport {
+  as_of: string;
+  window: { start_date: string; end_date: string };
+  by_currency: RevenueRecognitionCurrency[];
+}
+
 export interface ChurnEvaluationRunDetail extends ChurnEvaluationRun {
   report: ChurnEvaluation;
 }

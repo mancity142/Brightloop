@@ -35,18 +35,19 @@ from sqlalchemy import func, select
 
 from app.core.clock import utcnow
 from app.core.config import get_settings
-from app.core.errors import ValidationError
+from app.core.errors import GatewayError, ValidationError
 from app.core.metrics import increment_counter
 from app.core.state_machine import assert_subscription_transition
 from app.models.dunning import DunningAttempt, DunningKind
 from app.models.invoices import Invoice, InvoiceStatus
-from app.models.payments import Payment
+from app.models.payments import Payment, PaymentStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
 from app.services.billing_engine import emit_subscription_status
 from app.services.declines import RetryPolicy, policy_for
 from app.services.invoice_pdf import format_minor
 from app.services.outbox import enqueue_email
+from app.services.payment_service import PaymentService
 
 logger = structlog.get_logger(__name__)
 
@@ -180,6 +181,7 @@ def run_dunning_ladder(
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
                              "suspensions": 0, "emails_queued": 0,
                              "usage_invoices": 0, "usage_charges": 0,
+                             "auto_charged": 0, "auto_declined": 0,
                              "skipped_locked": 0}
 
     # One dunning run at a time (Phase 58). A second concurrent run returns
@@ -207,24 +209,55 @@ def run_dunning_ladder(
         .with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)
     ).all()
-    decline_policies = _latest_decline_policies(
-        session, [invoice.id for invoice in invoices]
-    )
+    # Set-based eager loading (Sprint 3). The ladder used to issue one query
+    # per step for the attempt and one per invoice for the subscription and
+    # customer; on a large backlog that was the dominant cost. One query per
+    # association now feeds the loop from dictionaries.
+    invoice_ids = [invoice.id for invoice in invoices]
+    subscriptions: dict[uuid.UUID, Subscription] = {}
+    customers: dict[uuid.UUID, User] = {}
+    existing_steps: dict[uuid.UUID, set[int]] = {}
+    if invoice_ids:
+        subscriptions = {
+            subscription.id: subscription
+            for subscription in session.scalars(
+                select(Subscription)
+                .where(
+                    Subscription.id.in_(
+                        {invoice.subscription_id for invoice in invoices}
+                    )
+                )
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            )
+        }
+        customers = {
+            user.id: user
+            for user in session.scalars(
+                select(User).where(
+                    User.id.in_({invoice.customer_id for invoice in invoices})
+                )
+            )
+        }
+        for attempt in session.scalars(
+            select(DunningAttempt).where(
+                DunningAttempt.invoice_id.in_(invoice_ids)
+            )
+        ):
+            existing_steps.setdefault(attempt.invoice_id, set()).add(
+                attempt.attempt_number
+            )
+    decline_policies = _latest_decline_policies(session, invoice_ids)
     for invoice in invoices:
         if invoice.due_date is None:
             continue
         days_overdue = (now - invoice.due_date).days
         if days_overdue < 0:
             continue
-        # Lock the subscription too: a concurrent cancel/pause/resume must not
-        # interleave with a suspension transition. SKIP LOCKED means a busy
-        # subscription is retried next tick rather than blocking the run.
-        subscription = session.scalar(
-            select(Subscription)
-            .where(Subscription.id == invoice.subscription_id)
-            .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
-        )
+        # The subscription was locked in the bulk load above. A subscription
+        # held by another transaction is absent (SKIP LOCKED) and is retried
+        # next tick rather than blocking the run.
+        subscription = subscriptions.get(invoice.subscription_id)
         if subscription is None or subscription.status not in (
             SubscriptionStatus.active,
             SubscriptionStatus.past_due,
@@ -235,19 +268,39 @@ def run_dunning_ladder(
             if days_overdue < offset_days:
                 break  # schedule is strictly increasing
             kind = _kind_for_step(index, len(schedule))
-            existing = session.scalar(
-                select(DunningAttempt).where(
-                    DunningAttempt.invoice_id == invoice.id,
-                    DunningAttempt.attempt_number == index + 1,
-                )
-            )
-            if existing is not None:
+            if (index + 1) in existing_steps.get(invoice.id, set()):
                 continue  # step already taken; DB constraint backs this up
 
-            email_queued = False
-            customer = session.get(User, invoice.customer_id)
-            customer_email = customer.email if customer is not None else None
+            # Active retry before any notice (Sprint 3). A hard decline stops
+            # further card retries for this invoice; soft declines are retried
+            # on the next step. The attempt number is offset past the initial
+            # issuance auto-charge so the gateway idempotency keys never clash.
             policy = decline_policies.get(invoice.id)
+            if policy is None or policy.retryable:
+                try:
+                    charged = PaymentService(session).auto_charge_invoice(
+                        invoice.id, attempt=index + 2
+                    )
+                except (GatewayError, ValidationError):
+                    logger.exception(
+                        "dunning_auto_charge_failed",
+                        invoice_number=invoice.number,
+                    )
+                    charged = None
+                if charged is not None and charged.status == PaymentStatus.succeeded:
+                    stats["auto_charged"] += 1
+                    break  # invoice settled: no email, no further steps
+                if charged is not None and charged.status == PaymentStatus.failed:
+                    stats["auto_declined"] += 1
+                    policy = policy_for(
+                        charged.decline_code, charged.decline_message
+                    )
+                    if policy is not None:
+                        decline_policies[invoice.id] = policy
+
+            email_queued = False
+            customer = customers.get(invoice.customer_id)
+            customer_email = customer.email if customer is not None else None
             if customer_email:
                 # Same transaction as the attempt row: the email exists iff
                 # the recorded step does. Delivery/retries are the outbox's

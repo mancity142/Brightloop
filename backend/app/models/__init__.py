@@ -2,6 +2,11 @@
 
 import app.core.stock_ledger  # noqa: F401  (installs the stock-ledger trigger)
 from app.models.audit import AuditLog  # noqa: F401
+from app.models.cancellation import (  # noqa: F401
+    CancellationFeedback,
+    CancellationReason,
+    RetentionSaveAction,
+)
 from app.models.catalog import (  # noqa: F401
     IntervalUnit,
     Plan,
@@ -42,10 +47,14 @@ from app.models.invoices import (  # noqa: F401
 )
 from app.models.outbox import OutboxEmail, OutboxStatus  # noqa: F401
 from app.models.payments import (  # noqa: F401
+    CreditNoteLine,
     DeclineClass,
     Payment,
     PaymentMethod,
+    PaymentMethodKind,
     PaymentStatus,
+    Refund,
+    SavedPaymentMethodStatus,
 )
 from app.models.plan_changes import (  # noqa: F401
     PlanChangeKind,
@@ -58,6 +67,7 @@ from app.models.quotes import (  # noqa: F401
     QuoteTemplate,
     QuoteTemplateLineItem,
 )
+from app.models.recognition import RevenueScheduleEntry  # noqa: F401
 from app.models.reconciliation import (  # noqa: F401
     BankStatement,
     BankStatementRow,

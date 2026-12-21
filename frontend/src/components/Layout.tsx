@@ -22,6 +22,7 @@ export function Layout() {
     ...(isStaff
       ? [
           { to: "/admin", label: "Dashboard" },
+          { to: "/admin/analytics", label: "SaaS analytics" },
           { to: "/admin/catalog", label: "Catalog" },
           { to: "/admin/quotes", label: "Quotes" },
           { to: "/admin/subscriptions", label: "Subscriptions" },
@@ -40,6 +41,7 @@ export function Layout() {
       ? [
           { to: "/app/subscriptions", label: "My subscriptions" },
           { to: "/app/invoices", label: "My invoices" },
+          { to: "/app/payment-methods", label: "Payment methods" },
           { to: "/app/data", label: "My data" },
         ]
       : []),

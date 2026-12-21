@@ -654,3 +654,30 @@ path.
   gating is a supported-code guard, not a network egress policy; only the
   webhook entitlement surface is enforced (Phase 75); and the model/churn/
   audit-retention/observability gaps from Phases 72-74 are unchanged.
+
+### Phase 79 update (measured, 2026-12-21)
+
+- Backend: **730 tests passed**, coverage **94.73%** (10,260 statements, 541
+  missed) against the 92% gate, `ruff` and `mypy` (151 files) clean.
+- Frontend: **64 vitest tests passed** across 10 files; `tsc --noEmit` clean;
+  `npm run build` succeeds.
+- Migrations `0038`–`0041` upgrade to `0041_audit_users_webhooks`, downgrade to
+  `0037_variant_inventory`, and re-upgrade cleanly on a disposable database.
+- Scale benchmark on `brightloop_scale` (10,000 subscriptions, 20,000
+  invoices): dashboard p95 14.06 ms, invoice list p95 7.17 ms, AR aging p95
+  7.08 ms, all under the 2,000 ms p95 SLA.
+- Honest gaps that remain for Sprint 3: gateway adapters (`charge_saved_method`,
+  `refund_payment`) are verified with recorded HTTP transports rather than a
+  live Stripe/Razorpay sandbox certification; attaching a payment method takes
+  a client-produced gateway token (token paste), not an embedded hosted card
+  element; only tokenized references and display metadata are stored, never
+  PAN/CVV/bank credentials; partial refunds issue credit notes and reverse
+  proportional tax but do not re-amortize the straight-line recognition
+  schedule (only a full refund deletes it); revenue recognition is
+  straight-line only (no usage-based or milestone recognition); the 10k
+  benchmark is a single-node local service-layer measurement, not a network
+  load test; CSRF protection relies on Origin/Referer checks and deliberately
+  allows requests with no origin headers (non-browser clients); account lockout
+  is backed by the rate-limiter store (in-process by default, Redis when
+  configured); keyset cursors are optional alongside kept `limit`/`offset`;
+  and the earlier model/churn/audit-retention/observability gaps remain.

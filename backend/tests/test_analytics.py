@@ -135,8 +135,8 @@ def test_mrr_normalizes_yearly_plans(client: TestClient) -> None:
     _subscription(client, catalog)
     snap = _snapshot(client)
     mrr = {b["currency"]: b["amount_minor"] for b in snap["mrr_by_currency"]}
-    # 12000000 / 12 -> basis-points helper 833/10000 approximation = 999,600
-    assert mrr["INR"] == 999_600
+    # 12000000 / 12 exactly = 1,000,000 (the old 833bp approximation lost 400)
+    assert mrr["INR"] == 1_000_000
 
 
 def test_revenue_and_receivables(client: TestClient) -> None:

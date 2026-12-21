@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
+from app.core.pagination import keyset_condition
 from app.models.quotes import Quote, QuoteStatus, QuoteTemplate
 from app.models.subscriptions import LIVE_STATUSES, Subscription, SubscriptionStatus
 
@@ -101,13 +102,21 @@ class SubscriptionRepository:
         )
 
     def list_for(self, *, customer_id: uuid.UUID | None,
-                 status: SubscriptionStatus | None, limit: int, offset: int
+                 status: SubscriptionStatus | None, limit: int, offset: int,
+                 cursor: str | None = None
                  ) -> list[Subscription]:
-        stmt = select(Subscription).order_by(Subscription.created_at.desc())
+        stmt = select(Subscription).order_by(
+            Subscription.created_at.desc(), Subscription.id.desc()
+        )
         if customer_id is not None:
             stmt = stmt.where(Subscription.customer_id == customer_id)
         if status is not None:
             stmt = stmt.where(Subscription.status == status)
+        condition = keyset_condition(
+            Subscription, Subscription.created_at, cursor
+        )
+        if condition is not None:
+            stmt = stmt.where(condition)
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
 
     def count_active(self) -> int:

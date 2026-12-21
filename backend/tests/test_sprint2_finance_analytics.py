@@ -13,7 +13,7 @@ from app.core.db import get_session_factory
 from app.core.money import format_amount, minor_unit_exponent
 from app.core.security import hash_password
 from app.models.invoices import Invoice
-from app.models.payments import Payment, PaymentMethod
+from app.models.payments import Payment, PaymentMethodKind
 from app.models.user import User, UserRole
 from app.services.invoice_pdf import format_minor
 
@@ -323,7 +323,7 @@ def test_reconciliation_records_bank_transfer_on_statement_date(
     try:
         stored = session.get(Payment, UUID(row["payment_id"]))
         assert stored is not None
-        assert stored.payment_method == PaymentMethod.bank_transfer
+        assert stored.payment_method == PaymentMethodKind.bank_transfer
     finally:
         session.close()
 

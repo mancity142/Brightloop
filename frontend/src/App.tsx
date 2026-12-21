@@ -7,6 +7,7 @@ import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
 import { ResetPassword } from "./pages/ResetPassword";
 import { AdminAudit } from "./pages/admin/AdminAudit";
+import { AdminAnalytics } from "./pages/admin/AdminAnalytics";
 import { AdminCatalog } from "./pages/admin/AdminCatalog";
 import { AdminCustomer360 } from "./pages/admin/AdminCustomer360";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
@@ -19,6 +20,7 @@ import { AdminSubscriptions } from "./pages/admin/AdminSubscriptions";
 import { AdminUsers } from "./pages/admin/AdminUsers";
 import { CustomerData } from "./pages/customer/CustomerData";
 import { CustomerInvoices } from "./pages/customer/CustomerInvoices";
+import { CustomerPaymentMethods } from "./pages/customer/CustomerPaymentMethods";
 import { CustomerSubscriptions } from "./pages/customer/CustomerSubscriptions";
 
 function RequireRole({
@@ -60,6 +62,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin", "staff"]}>
               <AdminDashboard />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/analytics"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminAnalytics />
             </RequireRole>
           }
         />
@@ -156,6 +166,14 @@ export default function App() {
           element={
             <RequireRole roles={["customer"]}>
               <CustomerInvoices />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/app/payment-methods"
+          element={
+            <RequireRole roles={["customer"]}>
+              <CustomerPaymentMethods />
             </RequireRole>
           }
         />

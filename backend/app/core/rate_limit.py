@@ -58,6 +58,29 @@ class RateLimiter:
         with self._lock:
             self._hits.clear()
 
+    # -- account lockout (Sprint 3) ---------------------------------------
+    def is_locked(self, key: str, limit: int, window_seconds: float) -> bool:
+        """True when ``key`` has reached ``limit`` failures in the window."""
+        now = time.monotonic()
+        with self._lock:
+            recent = [t for t in self._hits.get(key, []) if now - t < window_seconds]
+            if recent:
+                self._hits[key] = recent
+            else:
+                self._hits.pop(key, None)
+            return len(recent) >= limit
+
+    def record_failure(self, key: str, window_seconds: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            recent = [t for t in self._hits.get(key, []) if now - t < window_seconds]
+            recent.append(now)
+            self._hits[key] = recent
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._hits.pop(key, None)
+
 
 class RedisRateLimiter:
     """Shared sliding-window limiter backed by a Redis sorted set.
@@ -126,6 +149,37 @@ class RedisRateLimiter:
                 self._client.delete(*keys)
         except Exception:
             logger.exception("rate_limiter_reset_failed", backend="redis")
+
+    # -- account lockout (Sprint 3) ---------------------------------------
+    def is_locked(self, key: str, limit: int, window_seconds: float) -> bool:
+        storage_key = self._storage_key(key)
+        now = self._clock()
+        try:
+            with self._client.pipeline() as pipe:
+                pipe.zremrangebyscore(storage_key, 0, now - window_seconds)
+                pipe.zcard(storage_key)
+                return int(pipe.execute()[1]) >= limit
+        except Exception:
+            logger.exception("rate_limiter_unavailable", backend="redis")
+            return False  # fail open, like check()
+
+    def record_failure(self, key: str, window_seconds: float) -> None:
+        storage_key = self._storage_key(key)
+        now = self._clock()
+        try:
+            member = f"{now:.6f}-{uuid.uuid4().hex}"
+            with self._client.pipeline() as pipe:
+                pipe.zadd(storage_key, {member: now})
+                pipe.pexpire(storage_key, int(window_seconds * 1000) + 1_000)
+                pipe.execute()
+        except Exception:
+            logger.exception("rate_limiter_unavailable", backend="redis")
+
+    def clear(self, key: str) -> None:
+        try:
+            self._client.delete(self._storage_key(key))
+        except Exception:
+            logger.exception("rate_limiter_unavailable", backend="redis")
 
 
 _limiter: RateLimiter | RedisRateLimiter | None = None

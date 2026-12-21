@@ -34,6 +34,10 @@ from app.core.audit_ddl import (
     AUDITED_TABLES,
     audit_trigger_statements,
 )
+from app.core.credit_note_immutability import (
+    CREDIT_NOTE_IMMUTABILITY_FUNCTION_STATEMENTS,
+    credit_note_immutability_statements,
+)
 from app.core.db import Base
 from app.core.invoice_immutability import (
     INVOICE_IMMUTABILITY_FUNCTION_STATEMENTS,
@@ -110,4 +114,11 @@ def _install_audit_triggers(
         for statement in INVOICE_IMMUTABILITY_FUNCTION_STATEMENTS:
             connection.execute(text(statement))
         for statement in invoice_immutability_statements(invoice_tables):
+            connection.execute(text(statement))
+    # Sprint 3: credit notes are immutable documents like invoices.
+    credit_note_tables = {"refunds", "credit_note_lines"}
+    if credit_note_tables <= created:
+        for statement in CREDIT_NOTE_IMMUTABILITY_FUNCTION_STATEMENTS:
+            connection.execute(text(statement))
+        for statement in credit_note_immutability_statements(credit_note_tables):
             connection.execute(text(statement))

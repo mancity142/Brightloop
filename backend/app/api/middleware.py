@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import jwt
 import structlog
@@ -33,7 +34,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from app.core.clock import bind_clock, current_clock, reset_clock, utcnow
 from app.core.config import get_settings
@@ -162,6 +163,57 @@ def _replay_response(row: IdempotencyKey) -> Response:
         headers=headers,
         media_type=row.response_content_type,
     )
+
+
+class CsrfMiddleware(BaseHTTPMiddleware):
+    """Origin/Referer check for cookie-authenticated unsafe requests.
+
+    Session cookies are ``SameSite=Lax``, which already blocks most
+    cross-site form posts, but a browser that sends a cookie on a cross-site
+    ``POST`` (or a user agent that ignores SameSite) must not be able to make
+    a state change. Unsafe requests that carry the session cookie are accepted
+    only when their ``Origin``/``Referer`` matches an allowed frontend origin
+    or the request's own host.
+
+    Requests without either header are allowed: a non-browser client (CLI,
+    server-to-server integration) has no ambient cookie to abuse, and tests
+    deliberately omit the header. Bearer-token requests are not affected
+    because they carry no session cookie.
+    """
+
+    _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method in self._SAFE_METHODS:
+            return await call_next(request)
+        settings = get_settings()
+        if not request.cookies.get(settings.cookie_name):
+            return await call_next(request)
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        if origin:
+            candidate = origin.rstrip("/")
+        elif referer:
+            parts = urlsplit(referer)
+            candidate = f"{parts.scheme}://{parts.netloc}"
+        else:
+            return await call_next(request)
+        allowed = {value.rstrip("/") for value in settings.cors_origins}
+        same_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if candidate not in allowed and candidate != same_origin:
+            logger.warning(
+                "csrf_origin_rejected",
+                origin=candidate,
+                path=request.url.path,
+            )
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Cross-site request blocked.",
+                    "code": "csrf_origin_rejected",
+                },
+            )
+        return await call_next(request)
 
 
 class DbTransactionMiddleware(BaseHTTPMiddleware):

@@ -4008,3 +4008,107 @@ stock adjustments ignore reservations - rejected: it enables silent oversell;
 (e) re-read the variant on plan change - rejected: a catalogue edit would resize
 an existing reservation; (f) build a full stock/warehouse module - rejected:
 out of scope for a billing platform.
+
+## DECISIONS-088 - Revenue recovery, SaaS analytics, credit notes and scale hardening without breaking the money invariants (Sprint 3)
+
+**Context**: Sprint 3 turns Brightloop from a correct billing ledger into a
+market-leading revenue platform: saved tokenized methods and auto-debit,
+active dunning recovery, executive MRR/cohort analytics, self-serve retention,
+credit-note documents, straight-line revenue recognition, and production
+hardening proven at 10,000 subscriptions. Every Sprint 1 and Sprint 2 invariant
+(integer minor-unit money, row locking, immutable issued invoices, append-only
+ledgers, idempotent gateway calls) had to remain intact.
+
+**Decision**:
+1. **Tokenized methods only.** `payment_methods` stores gateway tokens and
+   display metadata (`brand`, `last4`, `exp_month`, `exp_year`). The service
+   rejects PAN-like tokens (12-19 digits) and raw card fields are never
+   accepted; the API never serializes `gateway_method_id`. The existing
+   manual-payment enum was renamed `PaymentMethodKind`.
+2. **Gateway contract extended.** `PaymentGateway.charge_saved_method` and
+   `PaymentGateway.refund_payment` are implemented by Mock, Chaos, Stripe and
+   Razorpay with idempotency keys. Recurring issuance auto-charges a default
+   saved method with `inv_charge:{invoice_id}:{attempt}` (attempt 1); dunning
+   retries use attempts starting at 2 so keys never collide, retry soft
+   declines (`insufficient_funds`) and stop on hard / do-not-retry declines
+   (`stolen_card`, `do_not_honor`, ...), including a historical decline on the
+   same invoice. A charge failure never rolls back invoice issuance.
+3. **Refunds return gateway money.** `record_refund` calls `refund_payment`
+   for every gateway-captured allocation with `refund:{credit_note_number}` as
+   the idempotency key and stores `gateway_refund_id`; manual payments remain
+   ledger-only.
+4. **Credit notes extend `Refund`.** One credit note per FIFO allocation
+   carries `subtotal_minor`, `tax_minor` (proportionally reversed by a
+   cumulative integer formula so split refunds reverse exactly the tax
+   charged), an immutable `billing_snapshot`, immutable `credit_note_lines`
+   and `gateway_refund_id`. PostgreSQL triggers reject `UPDATE`/`DELETE` on
+   `refunds` and `credit_note_lines`. `CN-000001.pdf` is rendered
+   deterministically from the frozen snapshot; pre-Sprint-3 refunds without a
+   snapshot return a conflict rather than an invented document.
+5. **Straight-line revenue recognition.** Paying a prepaid multi-month or
+   annual invoice creates calendar-month `RevenueScheduleEntry` rows using
+   cumulative integer allocation (`total * elapsed // total_seconds`) so the
+   schedule sums exactly to the invoice total. The schedule is created once
+   (idempotent), built from the invoice's frozen period, and deleted when a
+   full refund reopens the invoice. Report deferred balance is
+   `max(total_contract - SUM(recognized where period_start <= now), 0)` per
+   invoice.
+6. **Analytics are derived from committed rows only.** MRR movement is New
+   (live created in window) + Expansion/Contraction (plan-change
+   `mrr_delta_minor`) - Churned (canceled/expired in window), with starting
+   MRR backed out so `ending = starting + new + expansion - contraction -
+   churned` holds in every currency. NRR and churn are basis points of
+   starting MRR; ARR = ending MRR x 12. Annual MRR uses exact half-up integer
+   division `(amount + 6) // 12`, replacing the lossy 833-bp approximation.
+   Cohorts are by sign-up month with logo and revenue retention by month
+   offset (capped at M0..M11).
+7. **Retention before cancellation.** `POST /subscriptions/{id}/cancellation`
+   always records `CancellationFeedback`; accepting the save action pauses
+   (`retention_save_action=pause_one_month`, default) or applies a reusable
+   `SAVE-{subscription.number}` percent discount
+   (`retention_discount`, `retention_discount_percent` default 20). Declining
+   schedules cancellation at period end. `subscription.retention_applied` is
+   a webhook event.
+8. **Hardening and scale.** Audit triggers cover `users` (only `id`, `role`,
+   `is_active`) and `webhook_endpoints` (secret replaced by an md5
+   fingerprint). Five failed logins lock the account for 15 minutes (`429`)
+   using the rate-limiter store. Unsafe cookie-authenticated requests with a
+   cross-site `Origin`/`Referer` are rejected (`403 csrf_origin_rejected`);
+   absent origin headers stay allowed for non-browser clients. `forecast_service`
+   aggregates in SQL. Invoices, payments and subscriptions accept an additive
+   `cursor` and return `X-Next-Cursor` while keeping `limit`/`offset`. The
+   10k scale seed targets a separate disposable database and the benchmark
+   exits non-zero when any p95 reaches 2,000 ms.
+
+**Alternatives**: (a) store card data or CVV - rejected: PCI-DSS violation;
+(b) reuse the same idempotency key for issuance and dunning - rejected: a
+legitimate retry would be swallowed as a duplicate of attempt 1; (c) a
+parallel credit-note header table - rejected: `Refund` is already the money
+movement and the credit note is its immutable document; (d) round each
+recognition month independently - rejected: minor units would be invented or
+lost; (e) persist the final schedule row's deferred as the report balance -
+rejected: it is always zero; (f) one-click cancel - rejected: loses the
+retention signal and save opportunity; (g) universal CSRF tokens - rejected:
+the API is cookie-authenticated with an origin allow-list, and origin checks
+protect state-changing requests without breaking non-browser clients;
+(h) reuse `app.scripts.seed` for 10k subscriptions - rejected: it creates
+~166k invoices and is not a clean SLA fixture.
+
+**Verification (measured)**: **730 backend tests pass** at **94.73% coverage**
+against the 92% gate (10,260 statements, 541 missed); `ruff check app tests
+alembic` and `mypy app` are clean (151 files). Frontend: **64 vitest tests pass**
+across 10 files, `tsc --noEmit` is clean and `vite build` succeeds. Migrations
+`0038`–`0041` upgrade `0036 → 0041` cleanly, downgrade to
+`0037_variant_inventory` and re-upgrade cleanly. On the disposable
+`brightloop_scale` database (10,000 subscriptions, 20,000 invoices), the
+scale benchmark passes the p95 < 2,000 ms SLA: dashboard p50 12.14 ms / p95
+14.06 ms, invoice list p50 5.73 ms / p95 7.17 ms, AR aging p50 6.19 ms / p95
+7.08 ms.
+
+**Honest gaps**: adapters are tested against `httpx.MockTransport` only, not a
+live Stripe/Razorpay sandbox certification; attaching a method takes a
+client-produced gateway token rather than hosting the gateway's card widget;
+partial refunds reduce invoice balances and issue credit notes but do not
+prospectively re-amortize the revenue recognition schedule (only a full refund
+deletes it); the benchmark is a local single-node service-layer measurement,
+not a network load test.
