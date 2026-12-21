@@ -18,20 +18,19 @@ The service is read-only and aggregate-only.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
-from app.models.catalog import IntervalUnit, Plan
+from app.models.catalog import Plan
 from app.models.dunning import DunningAttempt
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.plan_changes import SubscriptionPlanChange
 from app.models.subscriptions import Subscription, SubscriptionStatus
-from app.services.analytics_service import normalize_to_month
+from app.services.analytics_service import _monthly_expr
 
 HORIZONS = (30, 60, 90)
 RECOVERY_WINDOW_DAYS = 30
@@ -41,39 +40,15 @@ PLAN_CHANGE_MIN_COVERAGE_DAYS = 90
 BILLABLE_STATUSES = (SubscriptionStatus.active, SubscriptionStatus.past_due)
 
 
-@dataclass(frozen=True)
-class BillableSubscription:
-    currency: str
-    interval_unit: IntervalUnit
-    unit_amount_minor: int
-    quantity: int
-    cancel_at_period_end: bool
-    current_period_end: datetime | None
-
-    @property
-    def monthly_minor(self) -> int:
-        return normalize_to_month(
-            self.unit_amount_minor * self.quantity, self.interval_unit.value
-        )
-
-
 class ForecastService:
     def __init__(self, session: Session, *, now: datetime | None = None) -> None:
         self._session = session
         self._now = now or utcnow()
 
     def forecast(self) -> dict[str, Any]:
-        subscriptions = self._billable_subscriptions()
-        current_mrr: dict[str, int] = {}
-        scheduled: list[tuple[str, datetime, int]] = []
-        for subscription in subscriptions:
-            current_mrr[subscription.currency] = (
-                current_mrr.get(subscription.currency, 0)
-                + subscription.monthly_minor
-            )
-            end = subscription.current_period_end
-            if subscription.cancel_at_period_end and end is not None and end > self._now:
-                scheduled.append((subscription.currency, end, subscription.monthly_minor))
+        current_mrr, scheduled, billable_count, scheduled_count = (
+            self._mrr_and_scheduled()
+        )
 
         rates = self._recovery_rates()
         recoverable = self._recoverable_exposure(rates)
@@ -113,8 +88,8 @@ class ForecastService:
             "dunning_recovery_rates": rates,
             "plan_change_activity": plan_changes,
             "basis": {
-                "billable_subscriptions": len(subscriptions),
-                "scheduled_cancellations": len(scheduled),
+                "billable_subscriptions": billable_count,
+                "scheduled_cancellations": scheduled_count,
                 "past_due_invoices": self._past_due_count(),
                 "recovery_window_days": RECOVERY_WINDOW_DAYS,
                 "plan_change_history": {
@@ -168,30 +143,57 @@ class ForecastService:
 
     # -- inputs ------------------------------------------------------------
 
-    def _billable_subscriptions(self) -> list[BillableSubscription]:
-        rows = self._session.execute(
+    def _mrr_and_scheduled(
+        self,
+    ) -> tuple[dict[str, int], list[tuple[str, datetime, int]], int, int]:
+        """Current MRR and scheduled cancellations, aggregated in SQL.
+
+        The old implementation loaded every billable subscription into Python
+        and summed it there. On a 10k-subscription book that was the largest
+        cost in the forecast; the database now returns one row per currency
+        (and one per currency/period for scheduled cancellations).
+        """
+        monthly = _monthly_expr(
+            Subscription.unit_amount_minor * Subscription.quantity
+        )
+        mrr_rows = self._session.execute(
             select(
                 Subscription.currency,
-                Plan.interval_unit,
-                Subscription.unit_amount_minor,
-                Subscription.quantity,
-                Subscription.cancel_at_period_end,
-                Subscription.current_period_end,
+                func.count(),
+                func.sum(monthly),
             )
             .join(Plan, Subscription.plan_id == Plan.id)
             .where(Subscription.status.in_(BILLABLE_STATUSES))
+            .group_by(Subscription.currency)
         ).all()
-        return [
-            BillableSubscription(
-                currency=currency,
-                interval_unit=unit,
-                unit_amount_minor=amount,
-                quantity=quantity,
-                cancel_at_period_end=cancel,
-                current_period_end=end,
+        current_mrr = {
+            currency: int(amount or 0) for currency, _count, amount in mrr_rows
+        }
+        billable_count = sum(int(count) for _currency, count, _amount in mrr_rows)
+
+        scheduled_rows = self._session.execute(
+            select(
+                Subscription.currency,
+                Subscription.current_period_end,
+                func.count(),
+                func.sum(monthly),
             )
-            for currency, unit, amount, quantity, cancel, end in rows
-        ]
+            .join(Plan, Subscription.plan_id == Plan.id)
+            .where(
+                Subscription.status.in_(BILLABLE_STATUSES),
+                Subscription.cancel_at_period_end.is_(True),
+                Subscription.current_period_end.is_not(None),
+                Subscription.current_period_end > self._now,
+            )
+            .group_by(Subscription.currency, Subscription.current_period_end)
+        ).all()
+        scheduled: list[tuple[str, datetime, int]] = []
+        scheduled_count = 0
+        for currency, end, count, amount in scheduled_rows:
+            scheduled_count += int(count)
+            if end is not None:
+                scheduled.append((currency, end, int(amount or 0)))
+        return current_mrr, scheduled, billable_count, scheduled_count
 
     def _plan_change_activity(self) -> dict[str, Any]:
         """Recent upgrades/downgrades and a gated run-rate.
@@ -297,61 +299,70 @@ class ForecastService:
         }
 
     def _recovery_rates(self) -> dict[str, float]:
-        """Per dunning step: share of attempts followed by payment in 30 days."""
+        """Per dunning step: share of attempts followed by payment in 30 days.
+
+        Aggregated in SQL: only one row per attempt step crosses the wire,
+        instead of every attempt in the history.
+        """
+        recovered_condition = and_(
+            Invoice.paid_at.is_not(None),
+            Invoice.paid_at >= DunningAttempt.created_at,
+            Invoice.paid_at
+            <= DunningAttempt.created_at
+            + timedelta(days=RECOVERY_WINDOW_DAYS),
+        )
         rows = self._session.execute(
             select(
                 DunningAttempt.attempt_number,
-                DunningAttempt.created_at,
-                Invoice.paid_at,
-            ).join(Invoice, Invoice.id == DunningAttempt.invoice_id)
+                func.count(),
+                func.count().filter(recovered_condition),
+            )
+            .join(Invoice, Invoice.id == DunningAttempt.invoice_id)
+            .group_by(DunningAttempt.attempt_number)
         ).all()
-        totals: dict[int, int] = {}
-        recovered: dict[int, int] = {}
-        for attempt_number, created_at, paid_at in rows:
-            totals[attempt_number] = totals.get(attempt_number, 0) + 1
-            created = created_at
-            if (
-                paid_at is not None
-                and created is not None
-                and paid_at >= created
-                and paid_at <= created + timedelta(days=RECOVERY_WINDOW_DAYS)
-            ):
-                recovered[attempt_number] = recovered.get(attempt_number, 0) + 1
         return {
-            str(step): round(recovered.get(step, 0) / total, 4)
-            for step, total in sorted(totals.items())
+            str(step): round(int(recovered) / int(total), 4)
+            for step, total, recovered in rows
+            if int(total) > 0
         }
 
-    def _latest_attempt_steps(self) -> dict[str, int]:
-        rows = self._session.execute(
-            select(DunningAttempt.invoice_id, func.max(DunningAttempt.attempt_number))
-            .group_by(DunningAttempt.invoice_id)
-        ).all()
-        return {str(invoice_id): int(step) for invoice_id, step in rows}
-
     def _recoverable_exposure(self, rates: dict[str, float]) -> dict[str, int]:
-        latest = self._latest_attempt_steps()
+        """Expected dunning recovery, grouped in SQL by currency and step.
+
+        Only one row per (currency, latest step) is returned; the historical
+        rate is applied in Python with integer truncation, not by loading
+        every open invoice.
+        """
+        latest_steps = (
+            select(
+                DunningAttempt.invoice_id,
+                func.max(DunningAttempt.attempt_number).label("step"),
+            )
+            .group_by(DunningAttempt.invoice_id)
+            .subquery()
+        )
         rows = self._session.execute(
             select(
-                Invoice.id,
                 Invoice.currency,
-                Invoice.total_minor,
-                Invoice.amount_paid_minor,
-            ).where(
+                latest_steps.c.step,
+                func.sum(Invoice.total_minor - Invoice.amount_paid_minor),
+            )
+            .join(latest_steps, latest_steps.c.invoice_id == Invoice.id)
+            .where(
                 Invoice.status == InvoiceStatus.open,
                 Invoice.due_date < self._now,
+                Invoice.total_minor > Invoice.amount_paid_minor,
             )
+            .group_by(Invoice.currency, latest_steps.c.step)
         ).all()
         expected: dict[str, int] = {}
-        for invoice_id, currency, total, paid in rows:
-            remaining = max(0, int(total) - int(paid))
-            if remaining == 0:
-                continue
-            step = latest.get(str(invoice_id))
-            rate = rates.get(str(step), 0.0) if step is not None else 0.0
+        for currency, step, remaining in rows:
+            rate = rates.get(str(step), 0.0)
             if rate <= 0:
                 continue
-            expected[currency] = expected.get(currency, 0) + int(remaining * rate)
+            expected[currency] = expected.get(currency, 0) + int(
+                int(remaining or 0) * rate
+            )
         return expected
 
     def _past_due_count(self) -> int:

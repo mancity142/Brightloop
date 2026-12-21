@@ -182,6 +182,9 @@ test("staff records a partial then a full refund from the admin invoices page", 
   await row.getByPlaceholder("Reason (optional)").fill("E2E partial credit");
   await row.getByRole("button", { name: "Refund" }).click();
   await expect(row.getByText("Paid", { exact: true })).toBeVisible();
+  // Wait for the partial refund to finish and clear its form before typing
+  // the next amount, so the second submission can never race the first.
+  await expect(row.getByPlaceholder("Refund (minor)")).toHaveValue("");
 
   // Full refund reopens the invoice.
   await row

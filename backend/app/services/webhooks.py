@@ -76,6 +76,9 @@ EVENT_TYPES = frozenset(
         "subscription.cancel_scheduled",
         # Sprint 2: a scheduled cancellation was withdrawn before period end.
         "subscription.cancel_undone",
+        # Sprint 3: a cancellation flow saved the customer with a pause or a
+        # retention discount.
+        "subscription.retention_applied",
         "payment.unapplied",
     }
 )

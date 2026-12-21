@@ -40,9 +40,16 @@ from app.core.errors import (
     ValidationError,
 )
 from app.core.metrics import increment_counter
+from app.core.pagination import keyset_condition
 from app.core.state_machine import assert_subscription_transition
 from app.models.invoices import Invoice, InvoiceStatus
-from app.models.payments import Payment, PaymentMethod, PaymentStatus, Refund
+from app.models.payments import (
+    Payment,
+    PaymentMethod,
+    PaymentMethodKind,
+    PaymentStatus,
+    Refund,
+)
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.services.billing_engine import (
@@ -50,6 +57,7 @@ from app.services.billing_engine import (
     has_other_overdue_invoice,
     invoice_event_data,
 )
+from app.services.credit_notes import already_refunded_total, attach_credit_note
 from app.services.declines import CODE_TO_CLASS, classify_decline
 from app.services.document_numbers import next_document_number
 from app.services.gateways import (
@@ -57,6 +65,7 @@ from app.services.gateways import (
     get_gateway,
     verify_webhook_timestamp,
 )
+from app.services.revenue_recognition import RevenueRecognitionService
 from app.services.webhooks import emit_event
 
 logger = structlog.get_logger(__name__)
@@ -98,8 +107,11 @@ class PaymentService:
         status: PaymentStatus | None,
         limit: int,
         offset: int,
+        cursor: str | None = None,
     ) -> list[Payment]:
-        stmt = select(Payment).order_by(Payment.created_at.desc())
+        stmt = select(Payment).order_by(
+            Payment.created_at.desc(), Payment.id.desc()
+        )
         if actor.role == UserRole.customer:
             customer_id = actor.id
         if invoice_id is not None:
@@ -108,6 +120,9 @@ class PaymentService:
             stmt = stmt.where(Payment.customer_id == customer_id)
         if status is not None:
             stmt = stmt.where(Payment.status == status)
+        condition = keyset_condition(Payment, Payment.created_at, cursor)
+        if condition is not None:
+            stmt = stmt.where(condition)
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
 
     def _load_invoice(self, invoice_id: uuid.UUID) -> Invoice:
@@ -134,7 +149,7 @@ class PaymentService:
         actor: User,
         amount_minor: int,
         note: str | None,
-        payment_method: PaymentMethod = PaymentMethod.bank_transfer,
+        payment_method: PaymentMethodKind = PaymentMethodKind.bank_transfer,
         payment_date: datetime | None = None,
     ) -> Payment:
         """Staff records an off-platform payment (cash, bank transfer, ...)."""
@@ -226,6 +241,118 @@ class PaymentService:
         self._session.add(payment)
         self._session.flush()
         self._session.info["checkout_url"] = intent.checkout_url
+        return payment
+
+    # -- Saved-method auto charge (Sprint 3) ------------------------------------
+
+    def auto_charge_invoice(
+        self,
+        invoice_id: uuid.UUID,
+        *,
+        attempt: int = 1,
+        payment_method_id: uuid.UUID | None = None,
+    ) -> Payment | None:
+        """Charge the customer's saved method for an open invoice.
+
+        Idempotency is layered: the gateway receives
+        ``inv_charge:{invoice_id}:{attempt}`` and this method first looks for a
+        payment row already written for the same attempt, so a replayed dunning
+        tick or billing retry never double-charges.
+
+        Returns ``None`` when the customer has no saved method (nothing is
+        charged and the invoice keeps following the manual/dunning path).
+        """
+        invoice = self._load_invoice(invoice_id)
+        if invoice.status != InvoiceStatus.open:
+            return None
+        remaining = _remaining_minor(invoice)
+        if remaining <= 0:
+            return None
+
+        marker = f"auto_charge:{attempt}"
+        existing = self._session.scalar(
+            select(Payment).where(
+                Payment.invoice_id == invoice.id,
+                Payment.note == marker,
+            )
+        )
+        if existing is not None:
+            return existing
+
+        method = None
+        if payment_method_id is not None:
+            method = self._session.get(PaymentMethod, payment_method_id)
+        else:
+            from app.services.payment_methods import PaymentMethodService
+
+            method = PaymentMethodService(self._session).default_for_customer(
+                invoice.customer_id
+            )
+        if method is None:
+            return None
+
+        gateway = get_gateway(method.gateway)
+        idempotency_key = f"inv_charge:{invoice.id}:{attempt}"
+        result = gateway.charge_saved_method(
+            amount_minor=remaining,
+            currency=invoice.currency,
+            payment_method_id=method.gateway_method_id,
+            idempotency_key=idempotency_key,
+            gateway_customer_id=method.gateway_customer_id,
+        )
+        succeeded = result.status == "succeeded"
+        payment = Payment(
+            invoice_id=invoice.id,
+            customer_id=invoice.customer_id,
+            gateway=gateway.name,
+            gateway_payment_id=result.gateway_payment_id,
+            amount_minor=remaining,
+            currency=invoice.currency,
+            status=(
+                PaymentStatus.succeeded
+                if succeeded
+                else PaymentStatus.pending
+                if result.status == "pending"
+                else PaymentStatus.failed
+            ),
+            note=marker,
+            payment_method=PaymentMethodKind.card,
+            payment_date=utcnow(),
+            succeeded_at=utcnow() if succeeded else None,
+        )
+        self._session.add(payment)
+        self._session.flush()
+
+        if succeeded:
+            self._apply(payment, invoice)
+            increment_counter(
+                "bl_payments_total", gateway=gateway.name, result="auto_charged"
+            )
+            logger.info(
+                "invoice_auto_charged",
+                invoice_number=invoice.number,
+                payment_id=str(payment.id),
+                attempt=attempt,
+            )
+        elif result.status == "failed":
+            self._record_decline(
+                payment,
+                gateway_name=gateway.name,
+                decline_code=result.decline_code,
+                decline_message=result.decline_message,
+            )
+            increment_counter(
+                "bl_payments_total", gateway=gateway.name, result="auto_declined"
+            )
+            logger.info(
+                "invoice_auto_charge_declined",
+                invoice_number=invoice.number,
+                decline_code=payment.decline_code,
+                decline_class=payment.decline_class.value
+                if payment.decline_class
+                else None,
+                attempt=attempt,
+            )
         return payment
 
     # -- Webhooks ----------------------------------------------------------------
@@ -485,6 +612,10 @@ class PaymentService:
                 event_type="invoice.paid",
                 data=invoice_event_data(invoice),
             )
+            # ASC 606 / IFRS 15: cash collected is not necessarily revenue
+            # earned. Freeze the straight-line schedule in the same
+            # transaction that settles the invoice.
+            RevenueRecognitionService(self._session).ensure_schedule(invoice)
         # Lock the subscription before reading its status (Phase 58): a
         # concurrent cancel/pause or billing cycle must not be overwritten
         # by this transition. The invoice is already locked above, so every
@@ -605,6 +736,7 @@ class PaymentService:
             )
 
         now = utcnow()
+        already_refunded = already_refunded_total(self._session, invoice.id)
         refunds: list[Refund] = []
         remaining = amount_minor
         for payment in candidate_payments:
@@ -627,6 +759,27 @@ class PaymentService:
                 created_by_id=actor.id,
                 created_at=now,
             )
+            # Gateway-captured money must be returned through the gateway.
+            # The credit-note number is the idempotency key, so a retried
+            # refund request returns the same gateway refund.
+            if payment.gateway != MANUAL_GATEWAY and payment.gateway_payment_id:
+                gateway = get_gateway(payment.gateway)
+                result = gateway.refund_payment(
+                    gateway_payment_id=payment.gateway_payment_id,
+                    amount_minor=take,
+                    idempotency_key=f"refund:{refund.number}",
+                )
+                refund.gateway_refund_id = result.gateway_refund_id
+            # Build the immutable document BEFORE adding the row: the credit
+            # note is written once, and a refund row that was already flushed
+            # without its snapshot could not be updated afterwards (the
+            # database trigger freezes it).
+            attach_credit_note(
+                self._session,
+                invoice,
+                refund,
+                already_refunded_minor=already_refunded,
+            )
             self._session.add(refund)
             refunds.append(refund)
             refunded_per_payment[payment.id] = (
@@ -636,6 +789,8 @@ class PaymentService:
                 payment.status = PaymentStatus.refunded
                 payment.refunded_at = now
             remaining -= take
+            already_refunded += take
+            self._session.flush()
 
         self._session.flush()
         # Reopen only when no succeeded payment remains (Phase 76). Using
@@ -660,6 +815,9 @@ class PaymentService:
             invoice.paid_at = None
             invoice.amount_paid_minor = 0
             invoice.due_date = now + timedelta(days=get_settings().invoice_due_days)
+            # Recognized revenue attached to cash that has now been returned
+            # must not remain on the books.
+            RevenueRecognitionService(self._session).reverse_schedule(invoice.id)
         self._session.flush()
         emit_event(
             self._session,

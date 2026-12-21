@@ -5,11 +5,13 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
+from app.core.pagination import encode_cursor
+from app.models.cancellation import CancellationFeedback
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User, UserRole
 from app.schemas.billing import (
@@ -22,6 +24,11 @@ from app.schemas.billing import (
     SubscriptionOut,
     SubscriptionUpdate,
 )
+from app.schemas.cancellation import (
+    CancellationFeedbackCreate,
+    CancellationFeedbackOut,
+)
+from app.services.cancellation import CancellationService
 from app.services.plan_changes import list_plan_changes
 from app.services.subscription_service import SubscriptionService
 
@@ -54,18 +61,26 @@ def create_subscription(
 def list_subscriptions(
     session: Annotated[Session, Depends(get_db)],
     actor: Annotated[User, Depends(get_current_user)],
+    response: Response,
     customer_id: uuid.UUID | None = None,
     subscription_status: Annotated[SubscriptionStatus | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    cursor: str | None = None,
 ) -> list[Subscription]:
-    return SubscriptionService(session).list_subscriptions(
+    rows = SubscriptionService(session).list_subscriptions(
         actor=actor,
         customer_id=customer_id,
         status=subscription_status,
         limit=limit,
         offset=offset,
+        cursor=cursor,
     )
+    if len(rows) == limit:
+        response.headers["X-Next-Cursor"] = encode_cursor(
+            rows[-1].created_at, rows[-1].id
+        )
+    return rows
 
 
 @router.get("/{subscription_id}", response_model=SubscriptionOut)
@@ -163,6 +178,51 @@ def cancel_subscription(
         actor=actor,
         reason=payload.reason,
         at_period_end=payload.at_period_end,
+    )
+
+
+@router.post(
+    "/{subscription_id}/cancellation",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CancellationFeedbackOut,
+)
+def cancelled_with_feedback(
+    subscription_id: uuid.UUID,
+    payload: CancellationFeedbackCreate,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+) -> object:
+    """Self-serve cancellation: record the reason, then save or schedule.
+
+    ``accept_save_action`` accepts the deployment's configured offer (pause
+    until period end, or a retention discount) and leaves the subscription
+    live. Otherwise cancellation is scheduled for the end of the paid period.
+    """
+    return CancellationService(session).record_decision(
+        subscription_id,
+        actor=actor,
+        reason=payload.reason,
+        feedback=payload.feedback,
+        accept_save_action=payload.accept_save_action,
+    )
+
+
+@router.get(
+    "/{subscription_id}/cancellation-feedback",
+    response_model=list[CancellationFeedbackOut],
+)
+def list_cancellation_feedback(
+    subscription_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(get_current_user)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[CancellationFeedback]:
+    return CancellationService(session).list_feedback(
+        actor=actor,
+        subscription_id=subscription_id,
+        limit=limit,
+        offset=offset,
     )
 
 

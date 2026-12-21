@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.errors import AuthenticationError, RateLimitError
 from app.core.rate_limit import get_rate_limiter
 from app.core.security import create_access_token, decode_access_token
 from app.core.session_revocation import get_revocation_store
@@ -84,12 +85,34 @@ def login(
     session: Session = Depends(get_db),
 ) -> User:
     settings = get_settings()
-    get_rate_limiter().check(
-        f"login:{_client_ip(request)}:{payload.email.strip().lower()}",
+    limiter = get_rate_limiter()
+    email_key = payload.email.strip().lower()
+    lockout_key = f"login_lockout:{email_key}"
+    if limiter.is_locked(
+        lockout_key,
+        settings.login_lockout_attempts,
+        settings.login_lockout_seconds,
+    ):
+        raise RateLimitError(
+            "This account is temporarily locked after repeated failed "
+            "sign-ins. Try again in 15 minutes.",
+            details={"retry_after_seconds": settings.login_lockout_seconds},
+        )
+    limiter.check(
+        f"login:{_client_ip(request)}:{email_key}",
         limit=settings.login_rate_limit,
         window_seconds=settings.login_rate_window_seconds,
     )
-    user = _get_service(session).login(email=payload.email, password=payload.password)
+    try:
+        user = _get_service(session).login(
+            email=payload.email, password=payload.password
+        )
+    except AuthenticationError:
+        limiter.record_failure(
+            lockout_key, window_seconds=settings.login_lockout_seconds
+        )
+        raise
+    limiter.clear(lockout_key)
     token = create_access_token(user.id, user.role.value)
     response.set_cookie(
         key=settings.cookie_name,

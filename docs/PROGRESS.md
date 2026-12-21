@@ -4425,3 +4425,80 @@ invariant are unchanged.
   seat columns; a re-`upgrade head` restored them (verified with
   `alembic current` and PostgreSQL trigger/column queries).
 
+## Phase 79 - Sprint 3: market-leader upgrades (2026-12-21)
+
+Adds revenue recovery, executive SaaS analytics, accounting depth and
+production hardening. Migrations `0038_payment_methods_credit_notes`,
+`0039_cancellation_feedback`, `0040_revenue_recognition` and
+`0041_audit_users_webhook_endpoints` are additive and reversible. Sprint 1
+and Sprint 2 invariants are unchanged.
+
+**What changed**
+
+- **Saved methods and auto-debit.** Token-only `payment_methods` table and
+  `/api/v1/payment-methods`; customers list, attach (gateway token), set
+  default and remove methods from `/app/payment-methods`. PAN-like tokens are
+  rejected and the token is never returned. Recurring invoices with a default
+  method auto-charge with idempotency key `inv_charge:{invoice_id}:{attempt}`.
+  Stripe and Razorpay adapters implement `charge_saved_method` and
+  `refund_payment`; `record_refund` returns gateway-captured money through the
+  gateway (`refund:{credit_note_number}`) and stores `gateway_refund_id`.
+- **Active dunning.** Each ladder step retries a saved method before emailing:
+  soft declines are retried, hard / do-not-retry declines stop retries, and a
+  successful retry settles the ladder. The ladder is set-based (no N+1).
+- **SaaS analytics.** `/api/v1/admin/analytics/mrr-movement` (New, Expansion,
+  Contraction, Churned, Net New, starting/ending MRR, ARR, NRR, logo and
+  revenue churn), `/cohorts` (12-month logo/revenue retention matrix) and the
+  `/admin/analytics` UI. Annual MRR now uses exact `(amount + 6) // 12`.
+- **Retention flow.** Customer cancellation records `CancellationFeedback`
+  (structured reason + optional text) and offers the configured save action
+  (`pause_one_month` or `retention_discount`, default 20% reusable `SAVE-...`
+  discount) before scheduling cancellation at period end. The portal uses the
+  new dialog instead of one-click cancel.
+- **Credit notes.** Every refund allocation carries a proportional tax
+  reversal, line-item breakdown, immutable `billing_snapshot` and
+  `credit_note_lines`, and renders deterministic `CN-000001.pdf` at
+  `/api/v1/refunds/{id}/credit-note.pdf`. DB triggers freeze refunds and
+  credit-note lines.
+- **Revenue recognition.** Paid prepaid multi-month/annual invoices create a
+  straight-line calendar-month `RevenueScheduleEntry` schedule that sums
+  exactly to the invoice total and is reversed when a full refund reopens the
+  invoice. `/api/v1/admin/analytics/revenue-recognition` and `.csv` report
+  Cash Collected vs. Recognized Revenue vs. Deferred Balance.
+- **Security, audit, scale.** Audit triggers on `users` (role/status) and
+  `webhook_endpoints` (secret redacted, fingerprint recorded); account lockout
+  (5 failures, 15 min); CSRF origin checks on unsafe cookie-authenticated
+  requests; SQL aggregation in `forecast_service`; additive keyset
+  pagination (`cursor` + `X-Next-Cursor`) for invoices, payments and
+  subscriptions; deterministic 10k-subscription seed and p95 < 2s benchmark
+  scripts (`app/scripts/seed_scale.py`, `benchmark_scale.py`).
+
+**Verification (measured)**
+
+- **Backend tests**: **730 passed** with `pytest -q --cov=app
+  --cov-report=term-missing`; coverage **94.73%** (10,260 statements, 541
+  missed) against the 92% gate.
+- **Static checks**: `ruff check app tests alembic` clean; `mypy app` clean
+  (151 source files); `git diff --check` clean.
+- **Frontend**: **64 vitest tests passed** across 10 files; `tsc --noEmit`
+  clean; `npm run build` succeeds; **20 Playwright E2E tests passed** against a
+  freshly migrated and seeded `brightloop_e2e` database (Playwright's backend
+  now receives `CORS_ORIGINS=http://localhost:5174` so the Sprint 3 CSRF origin
+  check accepts the dedicated E2E origin).
+- **Migrations**: `alembic upgrade head` on `brightloop_test` reaches
+  `0041_audit_users_webhooks` (head); `0038`–`0041` round-trip cleanly through
+  `downgrade 0037_variant_inventory` and re-upgrade.
+- **Scale**: disposable `brightloop_scale` database seeded with 10,000
+  subscriptions / 10,002 users / 20,000 invoices / 20,000 invoice lines /
+  15,618 payments; benchmark (20 runs after 2 warm-ups) PASSES p95 < 2,000 ms:
+  dashboard p50 12.14 / p95 14.06 ms, invoice list p50 5.73 / p95 7.17 ms,
+  AR aging p50 6.19 / p95 7.08 ms.
+- **Honest gaps**: gateway adapters are unit-tested via `httpx.MockTransport`
+  (no live sandbox certification); payment methods are attached by token paste
+  rather than a hosted gateway element; partial refunds do not re-amortize the
+  straight-line recognition schedule; the benchmark is local and
+  service-layer only, not a network load test.
+- **Test harness fix**: `test_forecast_backtest.py::test_backtest_endpoint_returns_the_report`
+  now freezes `app.services.forecast_backtest.utcnow` to the test's fixed
+  `NOW` so its train/test split no longer drifts with the wall clock.
+

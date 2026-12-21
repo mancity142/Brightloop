@@ -26,6 +26,7 @@ from app.api import (
     health,
     intelligence,
     invoices,
+    payment_methods,
     payments,
     quotes,
     reconciliation,
@@ -37,6 +38,7 @@ from app.api import (
     webhooks,
 )
 from app.api.middleware import (
+    CsrfMiddleware,
     DbTransactionMiddleware,
     MetricsMiddleware,
     RequestContextMiddleware,
@@ -79,6 +81,7 @@ def create_app() -> FastAPI:
     # Transaction commits must happen before responses are delivered
     # (DECISIONS-021); the request-context middleware stays outermost so the
     # access log also covers commit time.
+    app.add_middleware(CsrfMiddleware)
     app.add_middleware(DbTransactionMiddleware)
     app.add_middleware(RequestContextMiddleware)
     # Metrics must be outermost (added last) so timings cover everything.
@@ -111,6 +114,7 @@ def create_app() -> FastAPI:
     app.include_router(gdpr.router, prefix="/api/v1")
     app.include_router(consents.router, prefix="/api/v1")
     app.include_router(payments.router, prefix="/api/v1")
+    app.include_router(payment_methods.router, prefix="/api/v1")
     app.include_router(reconciliation.router, prefix="/api/v1")
     app.include_router(webhook_endpoints.router, prefix="/api/v1")
     # Inbound gateway webhooks are gateway-facing: no /api/v1 prefix, no

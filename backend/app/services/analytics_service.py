@@ -20,6 +20,7 @@ import csv
 import io
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TypedDict
 
 from sqlalchemy import (
     BigInteger,
@@ -37,16 +38,24 @@ from app.core.money import is_valid_currency
 from app.models.catalog import IntervalUnit, Plan, Product
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus, Refund
+from app.models.plan_changes import SubscriptionPlanChange
+from app.models.recognition import RevenueScheduleEntry
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.user import User
 
-# Monthly normalization factors (basis points), shared by the Python helper
-# and the SQL expression below so they can never drift apart.
+# Monthly normalization factors, shared by the Python helper and the SQL
+# expression below so they can never drift apart. Annual plans are divided by
+# 12 exactly (half-up); the old 833-basis-point approximation lost money on
+# large annual contracts (Sprint 3 fix).
 _DAY_TO_MONTH_BP = 3000  # x30
-_YEAR_TO_MONTH_BP = 833  # /12
 _WEEK_TO_MONTH = 4
 
 _MONTHLY_DIVISOR = literal(10_000, type_=BigInteger)
+
+
+class _CohortMember(TypedDict):
+    monthly_minor: int
+    canceled_at: datetime | None
 
 
 def _monthly_expr(amount: ColumnElement[int]) -> ColumnElement[int]:
@@ -54,14 +63,14 @@ def _monthly_expr(amount: ColumnElement[int]) -> ColumnElement[int]:
 
     ``round_half_up(v, bp) == (v * bp + 5000) // 10000``; Postgres ``/`` on
     integers truncates, which matches ``//`` for non-negative values.
-    The result is coerced to BigInteger so SUM returns Python ints.
+    Annual amounts use exact integer division by 12 instead of a rounded
+    basis-point factor. The result is coerced to BigInteger so SUM returns
+    Python ints.
     """
     day_monthly = func.floor(
         (amount * _DAY_TO_MONTH_BP + 5_000) / _MONTHLY_DIVISOR
     )
-    year_monthly = func.floor(
-        (amount * _YEAR_TO_MONTH_BP + 5_000) / _MONTHLY_DIVISOR
-    )
+    year_monthly = (amount + 6) / literal(12, type_=BigInteger)
     expr = case(
         (Plan.interval_unit == IntervalUnit.day, day_monthly),
         (Plan.interval_unit == IntervalUnit.year, year_monthly),
@@ -164,8 +173,23 @@ def normalize_to_month(amount_minor: int, unit: str) -> int:
     if unit == "week":
         return amount_minor * _WEEK_TO_MONTH
     if unit == "year":
-        return (amount_minor * _YEAR_TO_MONTH_BP + 5_000) // 10_000
+        return (amount_minor + 6) // 12
     return amount_minor
+
+
+def _month_start(value: datetime) -> datetime:
+    return value.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _add_months(value: datetime, months: int) -> datetime:
+    index = value.year * 12 + (value.month - 1) + months
+    return value.replace(year=index // 12, month=index % 12 + 1, day=1)
+
+
+def _bps(numerator: int, denominator: int) -> int | None:
+    if denominator <= 0:
+        return None
+    return (numerator * 10_000 + denominator // 2) // denominator
 
 
 class AnalyticsService:
@@ -504,4 +528,464 @@ class AnalyticsService:
         writer.writeheader()
         for row in self.overdue_worklist(currency=currency, now=now):
             writer.writerow(row)
+        return buffer.getvalue()
+
+    # -- MRR movement, NRR, churn and cohorts (Sprint 3) ------------------
+
+    def _mrr_rows(self, currency_code: str | None) -> dict[str, int]:
+        stmt = (
+            select(
+                Subscription.currency,
+                func.sum(_monthly_amount_expr()),
+            )
+            .join(Plan, Subscription.plan_id == Plan.id, isouter=True)
+            .where(
+                Subscription.status.in_(
+                    (SubscriptionStatus.active, SubscriptionStatus.past_due)
+                )
+            )
+            .group_by(Subscription.currency)
+        )
+        if currency_code is not None:
+            stmt = stmt.where(Subscription.currency == currency_code)
+        return {
+            row_currency: int(amount or 0)
+            for row_currency, amount in self._session.execute(stmt).all()
+        }
+
+    def _live_logo_counts(self, currency_code: str | None) -> dict[str, int]:
+        stmt = (
+            select(Subscription.currency, func.count())
+            .where(
+                Subscription.status.in_(
+                    (SubscriptionStatus.active, SubscriptionStatus.past_due)
+                )
+            )
+            .group_by(Subscription.currency)
+        )
+        if currency_code is not None:
+            stmt = stmt.where(Subscription.currency == currency_code)
+        return {
+            row_currency: int(count)
+            for row_currency, count in self._session.execute(stmt).all()
+        }
+
+    def mrr_movement(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        currency: str | None = None,
+    ) -> dict[str, object]:
+        """MRR waterfall, ARR, NRR and logo/revenue churn for a window.
+
+        The waterfall is derived from committed rows only:
+
+        - **New**: live subscriptions created inside the window;
+        - **Churned**: subscriptions that reached ``canceled``/``expired`` in
+          the window (``canceled_at``, falling back to ``updated_at``);
+        - **Expansion/Contraction**: recorded plan changes' normalised monthly
+          delta, split by sign.
+
+        ``starting_mrr`` is backed out of the current book and the movements
+        (``ending - new - expansion + contraction + churned``), so the identity
+        ``ending = starting + new + expansion - contraction - churned`` holds
+        for every currency. NRR excludes new logos, as it should.
+        """
+        now = end_date or utcnow()
+        window_start = start_date or _month_start(now)
+        currency_code = self._currency(currency)
+
+        ending = self._mrr_rows(currency_code)
+        live_logos = self._live_logo_counts(currency_code)
+
+        new_stmt = (
+            select(
+                Subscription.currency,
+                func.count(),
+                func.sum(_monthly_amount_expr()),
+            )
+            .join(Plan, Subscription.plan_id == Plan.id, isouter=True)
+            .where(
+                Subscription.status.in_(
+                    (SubscriptionStatus.active, SubscriptionStatus.past_due)
+                ),
+                Subscription.created_at >= window_start,
+                Subscription.created_at <= now,
+            )
+            .group_by(Subscription.currency)
+        )
+        if currency_code is not None:
+            new_stmt = new_stmt.where(Subscription.currency == currency_code)
+        new_mrr: dict[str, int] = {}
+        new_logos: dict[str, int] = {}
+        for row_currency, count, amount in self._session.execute(new_stmt).all():
+            new_mrr[row_currency] = int(amount or 0)
+            new_logos[row_currency] = int(count)
+
+        churn_stmt = (
+            select(
+                Subscription.currency,
+                func.count(),
+                func.sum(_monthly_amount_expr()),
+            )
+            .join(Plan, Subscription.plan_id == Plan.id, isouter=True)
+            .where(
+                Subscription.status.in_(
+                    (SubscriptionStatus.canceled, SubscriptionStatus.expired)
+                ),
+                func.coalesce(
+                    Subscription.canceled_at, Subscription.updated_at
+                )
+                >= window_start,
+                func.coalesce(
+                    Subscription.canceled_at, Subscription.updated_at
+                )
+                <= now,
+            )
+            .group_by(Subscription.currency)
+        )
+        if currency_code is not None:
+            churn_stmt = churn_stmt.where(Subscription.currency == currency_code)
+        churned_mrr: dict[str, int] = {}
+        churned_logos: dict[str, int] = {}
+        for row_currency, count, amount in self._session.execute(churn_stmt).all():
+            churned_mrr[row_currency] = int(amount or 0)
+            churned_logos[row_currency] = int(count)
+
+        change_stmt = (
+            select(
+                SubscriptionPlanChange.currency,
+                func.sum(
+                    case(
+                        (
+                            SubscriptionPlanChange.mrr_delta_minor > 0,
+                            SubscriptionPlanChange.mrr_delta_minor,
+                        ),
+                        else_=0,
+                    )
+                ),
+                func.sum(
+                    case(
+                        (
+                            SubscriptionPlanChange.mrr_delta_minor < 0,
+                            -SubscriptionPlanChange.mrr_delta_minor,
+                        ),
+                        else_=0,
+                    )
+                ),
+            )
+            .where(
+                SubscriptionPlanChange.created_at >= window_start,
+                SubscriptionPlanChange.created_at <= now,
+            )
+            .group_by(SubscriptionPlanChange.currency)
+        )
+        if currency_code is not None:
+            change_stmt = change_stmt.where(
+                SubscriptionPlanChange.currency == currency_code
+            )
+        expansion: dict[str, int] = {}
+        contraction: dict[str, int] = {}
+        for row_currency, up, down in self._session.execute(change_stmt).all():
+            expansion[row_currency] = int(up or 0)
+            contraction[row_currency] = int(down or 0)
+
+        currencies = sorted(
+            set(ending)
+            | set(new_mrr)
+            | set(churned_mrr)
+            | set(expansion)
+            | set(contraction)
+            | set(live_logos)
+        )
+        movement = []
+        arr = []
+        for code in currencies:
+            end = ending.get(code, 0)
+            new = new_mrr.get(code, 0)
+            churned = churned_mrr.get(code, 0)
+            up = expansion.get(code, 0)
+            down = contraction.get(code, 0)
+            net_new = new + up - down - churned
+            start = end - net_new
+            nrr_numerator = start + up - down - churned
+            logo_start = (
+                live_logos.get(code, 0)
+                + churned_logos.get(code, 0)
+                - new_logos.get(code, 0)
+            )
+            movement.append(
+                {
+                    "currency": code,
+                    "starting_mrr_minor": start,
+                    "ending_mrr_minor": end,
+                    "new_mrr_minor": new,
+                    "expansion_mrr_minor": up,
+                    "contraction_mrr_minor": down,
+                    "churned_mrr_minor": churned,
+                    "net_new_mrr_minor": net_new,
+                    "nrr_bps": _bps(nrr_numerator, start),
+                    "starting_logos": logo_start,
+                    "new_logos": new_logos.get(code, 0),
+                    "churned_logos": churned_logos.get(code, 0),
+                    "logo_churn_bps": _bps(churned_logos.get(code, 0), logo_start),
+                    "revenue_churn_bps": _bps(churned, start),
+                }
+            )
+            arr.append({"currency": code, "amount_minor": end * 12})
+        return {
+            "as_of": now.isoformat(),
+            "window": {
+                "start_date": window_start.isoformat(),
+                "end_date": now.isoformat(),
+            },
+            "movement_by_currency": movement,
+            "arr_by_currency": arr,
+        }
+
+    def cohort_retention(
+        self,
+        *,
+        months: int = 12,
+        currency: str | None = None,
+        as_of: datetime | None = None,
+    ) -> dict[str, object]:
+        """Logo and revenue retention for the last ``months`` sign-up cohorts.
+
+        A subscription belongs to the cohort of its ``created_at`` month. It is
+        retained at month offset *n* when it had not been canceled before the
+        first instant of *cohort month + n* (``canceled_at``; a terminal row
+        without it falls back to ``updated_at``). Revenue retention compares
+        the monthly amount of survivors with the cohort's original monthly
+        amount, so an expansion still counts as retained revenue.
+        """
+        if months < 1 or months > 24:
+            from app.core.errors import ValidationError
+
+            raise ValidationError(
+                "months must be between 1 and 24.",
+                details={"field": "months"},
+            )
+        now = as_of or utcnow()
+        current_month = _month_start(now)
+        first_month = _add_months(current_month, -(months - 1))
+        currency_code = self._currency(currency)
+        stmt = (
+            select(
+                Subscription.id,
+                Subscription.created_at,
+                Subscription.canceled_at,
+                Subscription.updated_at,
+                Subscription.status,
+                _monthly_amount_expr(),
+            )
+            .join(Plan, Subscription.plan_id == Plan.id, isouter=True)
+            .where(Subscription.created_at >= first_month)
+        )
+        if currency_code is not None:
+            stmt = stmt.where(Subscription.currency == currency_code)
+        rows = self._session.execute(stmt).all()
+
+        cohorts: dict[datetime, list[_CohortMember]] = {}
+        for (
+            _subscription_id,
+            created_at,
+            canceled_at,
+            updated_at,
+            status,
+            monthly,
+        ) in rows:
+            cohort_month = _month_start(created_at)
+            terminal_at = canceled_at
+            if terminal_at is None and status in (
+                SubscriptionStatus.canceled,
+                SubscriptionStatus.expired,
+            ):
+                terminal_at = updated_at
+            cohorts.setdefault(cohort_month, []).append(
+                {
+                    "monthly_minor": int(monthly or 0),
+                    "canceled_at": terminal_at,
+                }
+            )
+
+        matrix = []
+        for cohort_month in sorted(cohorts):
+            members = cohorts[cohort_month]
+            cohort_size = len(members)
+            cohort_mrr = sum(int(member["monthly_minor"]) for member in members)
+            available = (current_month.year - cohort_month.year) * 12 + (
+                current_month.month - cohort_month.month
+            )
+            points = []
+            for offset in range(0, min(available, 11) + 1):
+                boundary = _add_months(cohort_month, offset)
+                survivors = [
+                    member
+                    for member in members
+                    if member["canceled_at"] is None
+                    or member["canceled_at"] >= boundary
+                ]
+                survivor_mrr = sum(
+                    int(member["monthly_minor"]) for member in survivors
+                )
+                points.append(
+                    {
+                        "month_offset": offset,
+                        "period_start": boundary.isoformat(),
+                        "retained_logos": len(survivors),
+                        "logo_retention_bps": _bps(len(survivors), cohort_size),
+                        "retained_mrr_minor": survivor_mrr,
+                        "revenue_retention_bps": _bps(survivor_mrr, cohort_mrr),
+                    }
+                )
+            matrix.append(
+                {
+                    "cohort": cohort_month.date().isoformat(),
+                    "cohort_size": cohort_size,
+                    "cohort_mrr_minor": cohort_mrr,
+                    "months": points,
+                }
+            )
+        return {
+            "as_of": now.isoformat(),
+            "months": months,
+            "cohorts": matrix,
+        }
+
+    # -- Revenue recognition report (Sprint 3) ----------------------------
+
+    def revenue_recognition(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        currency: str | None = None,
+    ) -> dict[str, object]:
+        """Cash collected vs revenue recognized vs deferred balance.
+
+        Cash is what customers actually paid in the window. Recognized revenue
+        comes from each paid invoice's straight-line schedule; the deferred
+        balance is the contract value not yet earned as of the window end.
+        """
+        now = end_date or utcnow()
+        window_start = start_date or _month_start(now)
+        currency_code = self._currency(currency)
+
+        cash_stmt = (
+            select(Payment.currency, func.sum(Payment.amount_minor))
+            .where(
+                Payment.status == PaymentStatus.succeeded,
+                Payment.succeeded_at >= window_start,
+                Payment.succeeded_at <= now,
+            )
+            .group_by(Payment.currency)
+        )
+        if currency_code is not None:
+            cash_stmt = cash_stmt.where(Payment.currency == currency_code)
+        cash = {
+            row_currency: int(amount or 0)
+            for row_currency, amount in self._session.execute(cash_stmt).all()
+        }
+
+        recognized_stmt = (
+            select(
+                RevenueScheduleEntry.currency,
+                func.sum(RevenueScheduleEntry.recognized_minor),
+            )
+            .where(
+                RevenueScheduleEntry.period_start >= window_start,
+                RevenueScheduleEntry.period_start <= now,
+            )
+            .group_by(RevenueScheduleEntry.currency)
+        )
+        if currency_code is not None:
+            recognized_stmt = recognized_stmt.where(
+                RevenueScheduleEntry.currency == currency_code
+            )
+        recognized = {
+            row_currency: int(amount or 0)
+            for row_currency, amount in self._session.execute(
+                recognized_stmt
+            ).all()
+        }
+
+        ranked = (
+            select(
+                RevenueScheduleEntry.invoice_id,
+                RevenueScheduleEntry.currency,
+                func.max(RevenueScheduleEntry.total_contract_minor).label("total"),
+                func.sum(
+                    case(
+                        (
+                            RevenueScheduleEntry.period_start <= now,
+                            RevenueScheduleEntry.recognized_minor,
+                        ),
+                        else_=0,
+                    )
+                ).label("recognized"),
+            )
+            .group_by(
+                RevenueScheduleEntry.invoice_id, RevenueScheduleEntry.currency
+            )
+            .subquery()
+        )
+        deferred_expr = func.greatest(
+            ranked.c.total - ranked.c.recognized, literal(0, type_=BigInteger)
+        )
+        deferred_stmt = (
+            select(ranked.c.currency, func.sum(deferred_expr))
+            .group_by(ranked.c.currency)
+        )
+        if currency_code is not None:
+            deferred_stmt = deferred_stmt.where(ranked.c.currency == currency_code)
+        deferred = {
+            row_currency: int(amount or 0)
+            for row_currency, amount in self._session.execute(deferred_stmt).all()
+        }
+
+        by_currency = []
+        for code in sorted(set(cash) | set(recognized) | set(deferred)):
+            by_currency.append(
+                {
+                    "currency": code,
+                    "cash_collected_minor": cash.get(code, 0),
+                    "recognized_minor": recognized.get(code, 0),
+                    "deferred_balance_minor": deferred.get(code, 0),
+                }
+            )
+        return {
+            "as_of": now.isoformat(),
+            "window": {
+                "start_date": window_start.isoformat(),
+                "end_date": now.isoformat(),
+            },
+            "by_currency": by_currency,
+        }
+
+    def revenue_recognition_csv(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        currency: str | None = None,
+    ) -> str:
+        """CSV export of the revenue recognition report."""
+        columns = [
+            "currency",
+            "cash_collected_minor",
+            "recognized_minor",
+            "deferred_balance_minor",
+        ]
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        report = self.revenue_recognition(
+            start_date=start_date, end_date=end_date, currency=currency
+        )
+        rows = report["by_currency"]
+        if isinstance(rows, list):
+            for row in rows:
+                writer.writerow(row)
         return buffer.getvalue()

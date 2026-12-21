@@ -8,12 +8,15 @@ import type {
   AuditLogPage,
   AvailablePlan,
   BankStatement,
+  CancellationFeedback,
+  CancellationRequest,
   CheckoutResponse,
   ChurnEvaluation,
   ChurnEvaluationRun,
   ChurnEvaluationRunDetail,
   ChurnPromotionDecision,
   ChurnRiskReport,
+  CohortReport,
   CopilotActionProposal,
   CopilotAnswer,
   CustomerOverview,
@@ -23,9 +26,11 @@ import type {
   ForecastReport,
   Invoice,
   MarginReport,
+  MrrMovementReport,
   OverdueInvoice,
   Payment,
   PaymentMethod,
+  PaymentMethodAttach,
   Plan,
   PlanChangePreview,
   PlanChangeRequest,
@@ -36,6 +41,8 @@ import type {
   Quote,
   QuoteTemplate,
   Refund,
+  RevenueRecognitionReport,
+  SavedPaymentMethod,
   StockMovement,
   Subscription,
   TaxRate,
@@ -44,6 +51,17 @@ import type {
   User,
   VariantStock,
 } from "./types";
+
+/** Drop empty filter values before they reach the query string. */
+function compactQuery(
+  filters: Record<string, string | number | undefined>,
+): Record<string, string | number> {
+  const query: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== "") query[key] = value;
+  }
+  return query;
+}
 
 export const authApi = {
   me: () => api.get<User>("/auth/me"),
@@ -232,6 +250,13 @@ export const subscriptionsApi = {
       reason: options?.reason ?? null,
       at_period_end: options?.at_period_end ?? false,
     }),
+  /** Self-serve cancellation with a reason and an optional save offer. */
+  cancellation: (id: string, body: CancellationRequest) =>
+    api.post<CancellationFeedback>(`/subscriptions/${id}/cancellation`, body),
+  cancellationFeedback: (id: string) =>
+    api.get<CancellationFeedback[]>(
+      `/subscriptions/${id}/cancellation-feedback`,
+    ),
   pause: (id: string) => api.post<Subscription>(`/subscriptions/${id}/pause`),
   resume: (id: string) => api.post<Subscription>(`/subscriptions/${id}/resume`),
   undoCancel: (id: string) =>
@@ -293,6 +318,8 @@ export const invoicesApi = {
     }),
   listRefunds: (invoiceId: string) =>
     api.get<Refund[]>(`/invoices/${invoiceId}/refunds`),
+  creditNotePdf: (refundId: string) =>
+    api.downloadFile(`/refunds/${refundId}/credit-note.pdf`),
 };
 
 export const paymentsApi = {
@@ -307,6 +334,22 @@ export const paymentsApi = {
       `/invoices/${invoiceId}/pay`,
       gateway ? { gateway } : {},
     ),
+};
+
+/** Saved, tokenized payment methods (Sprint 3). The gateway token is only
+ * sent when attaching; the API never returns it. */
+export const paymentMethodsApi = {
+  list: (options: { customerId?: string; includeRemoved?: boolean } = {}) =>
+    api.getWithQuery<SavedPaymentMethod[]>("/payment-methods", {
+      ...(options.customerId ? { customer_id: options.customerId } : {}),
+      ...(options.includeRemoved ? { include_removed: "true" } : {}),
+    }),
+  attach: (body: PaymentMethodAttach) =>
+    api.post<SavedPaymentMethod>("/payment-methods", body),
+  setDefault: (methodId: string) =>
+    api.post<SavedPaymentMethod>(`/payment-methods/${methodId}/default`),
+  remove: (methodId: string) =>
+    api.delete<SavedPaymentMethod>(`/payment-methods/${methodId}`),
 };
 
 export const reconciliationApi = {
@@ -381,6 +424,45 @@ export const analyticsApi = {
         ? "/admin/analytics/overdue.csv"
         : `/admin/analytics/overdue.csv?currency=${encodeURIComponent(currency)}`,
     ),
+  /** MRR waterfall + ARR + NRR and logo/revenue churn for a window. */
+  mrrMovement: (filters: {
+    start_date?: string;
+    end_date?: string;
+    currency?: string;
+  } = {}) =>
+    api.getWithQuery<MrrMovementReport>(
+      "/admin/analytics/mrr-movement",
+      compactQuery(filters),
+    ),
+  /** Sign-up cohort logo and revenue retention matrix. */
+  cohorts: (filters: { months?: number; currency?: string } = {}) =>
+    api.getWithQuery<CohortReport>(
+      "/admin/analytics/cohorts",
+      compactQuery(filters),
+    ),
+  /** Cash collected vs revenue recognized vs deferred balance. */
+  revenueRecognition: (filters: {
+    start_date?: string;
+    end_date?: string;
+    currency?: string;
+  } = {}) =>
+    api.getWithQuery<RevenueRecognitionReport>(
+      "/admin/analytics/revenue-recognition",
+      compactQuery(filters),
+    ),
+  revenueRecognitionCsv: (filters: {
+    start_date?: string;
+    end_date?: string;
+    currency?: string;
+  } = {}) => {
+    const query = compactQuery(filters);
+    const suffix = Object.keys(query).length
+      ? `?${new URLSearchParams(
+          Object.entries(query).map(([k, v]) => [k, String(v)]),
+        ).toString()}`
+      : "";
+    return api.downloadText(`/admin/analytics/revenue-recognition.csv${suffix}`);
+  },
 };
 
 /** Admin-only audit trail (Phase 59): keyset-paginated, newest first. */

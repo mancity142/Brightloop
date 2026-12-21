@@ -73,15 +73,14 @@ test("a hot bucket locks out even the correct password, in the UI", async ({
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill("WrongPass1!");
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(
-    page.getByText("Too many attempts. Please try again later."),
-  ).toBeVisible();
+  // After five failed sign-ins the account lockout (Sprint 3) fires before
+  // the IP+email limiter; both are 429 rate_limited and both refuse entry.
+  const blocked = /Too many attempts\. Please try again later\.|temporarily locked/;
+  await expect(page.getByText(blocked)).toBeVisible();
 
   // The CORRECT password cannot get in either while the window is hot:
   // brute-force protection wins over credential validity.
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(
-    page.getByText("Too many attempts. Please try again later."),
-  ).toBeVisible();
+  await expect(page.getByText(blocked)).toBeVisible();
 });

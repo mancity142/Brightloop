@@ -29,6 +29,7 @@ from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
 from app.core.money import round_half_up
+from app.core.pagination import keyset_condition
 from app.core.periods import add_interval
 from app.core.state_machine import assert_subscription_transition
 from app.models.catalog import Plan
@@ -331,6 +332,19 @@ def write_invoice(
             data=invoice_event_data(invoice),
             occurred_at=now,
         )
+    elif kind == "subscription":
+        # Sprint 3 auto-collection: if the customer has a saved default method,
+        # charge the renewal immediately. A gateway outage must never roll back
+        # the issued invoice - the dunning ladder is the fallback.
+        from app.services.payment_service import PaymentService
+
+        try:
+            PaymentService(session).auto_charge_invoice(invoice.id)
+        except Exception:
+            logger.exception(
+                "invoice_auto_charge_failed_on_issue",
+                invoice_number=invoice.number,
+            )
     return invoice
 
 
@@ -739,8 +753,11 @@ class InvoiceService:
                       subscription_id: uuid.UUID | None, status: InvoiceStatus | None,
                       limit: int, offset: int,
                       start_date: datetime | None = None,
-                      end_date: datetime | None = None) -> list[Invoice]:
-        stmt = select(Invoice).order_by(Invoice.issued_at.desc())
+                      end_date: datetime | None = None,
+                      cursor: str | None = None) -> list[Invoice]:
+        stmt = select(Invoice).order_by(
+            Invoice.issued_at.desc(), Invoice.id.desc()
+        )
         if actor.role == UserRole.customer:
             customer_id = actor.id
         if customer_id is not None:
@@ -753,6 +770,11 @@ class InvoiceService:
             stmt = stmt.where(Invoice.issued_at >= start_date)
         if end_date is not None:
             stmt = stmt.where(Invoice.issued_at <= end_date)
+        condition = keyset_condition(
+            Invoice, Invoice.issued_at, cursor
+        )
+        if condition is not None:
+            stmt = stmt.where(condition)
         return list(self._session.scalars(stmt.limit(limit).offset(offset)))
 
     def send(self, invoice_id: uuid.UUID, *, actor) -> Invoice:

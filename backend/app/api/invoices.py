@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_roles
 from app.core.db import get_db
 from app.core.errors import ConflictError
+from app.core.pagination import encode_cursor
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.user import User, UserRole
 from app.schemas.invoices import InvoiceOut
@@ -27,6 +28,7 @@ _write_staff = Depends(require_roles(UserRole.admin, UserRole.staff))
 def list_invoices(
     session: Annotated[Session, Depends(get_db)],
     actor: Annotated[User, Depends(get_current_user)],
+    response: Response,
     customer_id: uuid.UUID | None = None,
     subscription_id: uuid.UUID | None = None,
     invoice_status: Annotated[InvoiceStatus | None, Query()] = None,
@@ -34,8 +36,9 @@ def list_invoices(
     end_date: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    cursor: str | None = None,
 ) -> list[Invoice]:
-    return InvoiceService(session).list_invoices(
+    rows = InvoiceService(session).list_invoices(
         actor=actor,
         customer_id=customer_id,
         subscription_id=subscription_id,
@@ -44,7 +47,13 @@ def list_invoices(
         offset=offset,
         start_date=start_date,
         end_date=end_date,
+        cursor=cursor,
     )
+    if len(rows) == limit:
+        response.headers["X-Next-Cursor"] = encode_cursor(
+            rows[-1].issued_at, rows[-1].id
+        )
+    return rows
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)

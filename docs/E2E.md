@@ -10,6 +10,11 @@ The suite runs on **dedicated ports** - frontend `5174`, backend `8010`
 (`5173`/`8000`) or the container demo stack (which enforces real rate
 limits). You can run E2E while `npm run dev` or the demo stack is up.
 
+The Playwright config also gives the dedicated backend
+`CORS_ORIGINS=http://localhost:5174`, so Sprint 3's CSRF origin check accepts
+cookie-authenticated unsafe requests from the E2E frontend origin (and only
+that origin; the default dev allow-list stays on `http://localhost:5173`).
+
 ## Prerequisites
 
 - PostgreSQL and Mailpit containers running:

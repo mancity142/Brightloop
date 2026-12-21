@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError } from "../../api/client";
 import { subscriptionsApi, usageApi } from "../../api/endpoints";
-import type { Subscription, UsageEstimate } from "../../api/types";
+import type { CancellationFeedback, Subscription, UsageEstimate } from "../../api/types";
+import { CancelRetentionDialog } from "../../components/CancelRetentionDialog";
 import { PlanChangePanel } from "../../components/PlanChangePanel";
 import {
   EmptyState,
@@ -10,14 +11,17 @@ import {
   Section,
   Skeleton,
   StatusBadge,
+  useToast,
 } from "../../components/ui";
 import { formatDate, formatMoney } from "../../lib/format";
 
 export function CustomerSubscriptions() {
+  const toast = useToast();
   const [subs, setSubs] = useState<Subscription[] | null>(null);
   const [estimates, setEstimates] = useState<Record<string, UsageEstimate>>({});
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState<Subscription | null>(null);
+  const [canceling, setCanceling] = useState<Subscription | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -50,6 +54,20 @@ export function CustomerSubscriptions() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String((err as Error).message));
     }
+  }
+
+  async function onRetentionDone(result: CancellationFeedback) {
+    setCanceling(null);
+    if (result.applied) {
+      toast(
+        result.save_action === "retention_discount"
+          ? "Retention discount applied — your subscription stays active"
+          : "Subscription paused — your subscription stays yours",
+      );
+    } else {
+      toast("Cancellation scheduled for the end of your period");
+    }
+    await reload();
   }
 
   if (subs === null) {
@@ -119,11 +137,8 @@ export function CustomerSubscriptions() {
                     <button type="button" onClick={() => setChanging(sub)}>
                       Change plan
                     </button>
-                    <button type="button" onClick={() => cancel(sub, true)}>
-                      Cancel at period end
-                    </button>
-                    <button type="button" onClick={() => cancel(sub, false)}>
-                      Cancel now
+                    <button type="button" onClick={() => setCanceling(sub)}>
+                      Cancel subscription…
                     </button>
                   </>
                 )}
@@ -137,11 +152,8 @@ export function CustomerSubscriptions() {
                     <button type="button" onClick={() => setChanging(sub)}>
                       Change plan
                     </button>
-                    <button type="button" onClick={() => cancel(sub, true)}>
-                      Cancel at trial end
-                    </button>
-                    <button type="button" onClick={() => cancel(sub, false)}>
-                      Cancel now
+                    <button type="button" onClick={() => setCanceling(sub)}>
+                      Cancel subscription…
                     </button>
                     <span className="muted">
                       Trial ends {formatDate(sub.trial_ends_at)}
@@ -169,6 +181,13 @@ export function CustomerSubscriptions() {
           subscription={changing}
           onClose={() => setChanging(null)}
           onChanged={reload}
+        />
+      )}
+      {canceling !== null && (
+        <CancelRetentionDialog
+          subscription={canceling}
+          onClose={() => setCanceling(null)}
+          onDone={onRetentionDone}
         />
       )}
     </Section>

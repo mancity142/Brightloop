@@ -378,12 +378,14 @@ class SubscriptionService:
         return subscription
 
     def list_subscriptions(self, *, actor: User, customer_id: uuid.UUID | None,
-                           status: SubscriptionStatus | None, limit: int, offset: int
+                           status: SubscriptionStatus | None, limit: int, offset: int,
+                           cursor: str | None = None
                            ) -> list[Subscription]:
         if actor.role == UserRole.customer:
             customer_id = actor.id
         return self.subscriptions.list_for(
-            customer_id=customer_id, status=status, limit=limit, offset=offset
+            customer_id=customer_id, status=status, limit=limit, offset=offset,
+            cursor=cursor,
         )
 
     # -- Lifecycle --------------------------------------------------------

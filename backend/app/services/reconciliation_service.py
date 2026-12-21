@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.models.invoices import Invoice, InvoiceStatus
-from app.models.payments import PaymentMethod
+from app.models.payments import PaymentMethodKind
 from app.models.reconciliation import (
     BankStatement,
     BankStatementRow,
@@ -295,7 +295,7 @@ class ReconciliationService:
                 f"Bank statement {statement.filename} line {line_number} "
                 f"({note_suffix})"
             ),
-            payment_method=PaymentMethod.bank_transfer,
+            payment_method=PaymentMethodKind.bank_transfer,
             payment_date=datetime.combine(
                 row.occurred_on, time.min, tzinfo=UTC
             ),
