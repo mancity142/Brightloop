@@ -8,15 +8,16 @@ customer portal.
 
 > Status: **Stage E complete (phases 32-36)**, plus application/ledger depth (Phase 56),
 > delivery/backups/E2E-in-CI (Phase 57), Sprint 1 correctness hardening (Phase 76),
-> Sprint 2 core specification completion and margin reporting (Phase 77), and
-> variant inventory/seat reservations (Phase 78). See
-> `docs/PROGRESS.md` and `docs/STAGE_E_REPORT.md`.
+> Sprint 2 core specification completion and margin reporting (Phase 77),
+> variant inventory/seat reservations (Phase 78), and Sprint 3 market-leader
+> upgrades (Phase 79). See `docs/PROGRESS.md`, `docs/SPRINT3_REPORT.md` and
+> `docs/STAGE_E_REPORT.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Data model: `docs/ER_DIAGRAM.md`
 - Decisions log: `docs/DECISIONS.md`
 - Operations runbook: `docs/OPERATIONS.md`
-- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (end of Stage B)
+- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Phase 79)
 
 ## Quick start (dev)
 

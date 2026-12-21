@@ -16,10 +16,13 @@ renewal invoices, pro-rated changes, past-due marking,
 cancel-at-period-end), plan features resolved into customer
 entitlements, discounts, payments (manual records, mock/chaos-gateway
 checkout, Razorpay and Stripe Payment Link adapters,
-HMAC-authenticated webhooks), staff-recorded refunds as credit notes
-with FIFO allocation, CSV bank-statement reconciliation with
-deterministic matching, MRR/revenue/receivables analytics, an admin
-portal and a customer portal (React), a one-command Docker demo stack,
+HMAC-authenticated webhooks), saved tokenized payment methods with auto-debit
+and active dunning retries, staff-recorded refunds as credit notes with FIFO
+allocation, proportional tax reversal, gateway refund calls and deterministic
+credit-note PDFs, straight-line revenue recognition, CSV bank-statement
+reconciliation with deterministic matching, MRR-movement/cohort and
+revenue/receivables analytics, a self-serve cancellation retention flow, an
+admin portal and a customer portal (React), a one-command Docker demo stack,
 Prometheus metrics with a read-only ledger invariant check,
 immutable invoice snapshots rendered to deterministic PDFs, an API-wide
 `Idempotency-Key` contract, and an ops runbook. Money is integer minor
@@ -28,17 +31,16 @@ path.
 
 ## Explicit non-goals (never claimed, not built)
 
-- **No real money movement.** No gateway is wired to a production
-  account. Razorpay and Stripe are both integrated against their Payment
-  Links APIs (DECISIONS-027, DECISIONS-033) and their webhook signatures
-  are verified with the real HMAC contracts, but neither adapter has been
-  exercised with live API keys. The mock gateway is the checkout used in
-  demos and tests. No card data ever reaches this application: checkout
-  happens on the gateway's hosted page.
-- **No gateway-side refunds.** Refunds are staff-recorded credit notes
-  with FIFO allocation against payments (DECISIONS-028). The platform
-  never calls a gateway to reverse a charge; "refund" here means the
-  ledger operation, not a money transfer.
+- **No real money movement or live gateway certification.** No gateway is
+  wired to a production account. Razorpay and Stripe implement Payment Links
+  plus Sprint 3 saved-method charges and refund calls with idempotency keys,
+  and their webhook signatures are verified against the real HMAC contracts,
+  but the adapters are exercised only with `httpx.MockTransport` and a live
+  account has never been charged. The mock gateway is the checkout used in
+  demos and tests. No raw card data, CVV or bank credentials ever reach this
+  application: only gateway tokens (`pm_...`, `tok_...`) and display metadata
+  (brand, last4, expiry) are stored, and attaching a method takes a token
+  produced by the gateway's client flow rather than hosting a card widget.
 - **No bank-statement format translation.** Reconciliation imports a
   documented CSV contract only. MT940, CAMT.053, and OFX are out of
   scope; there is no bank API integration.
@@ -68,9 +70,9 @@ path.
   captured with a stable `soft | hard | no_retry` class (Phase 65), which
   drives dunning notice guidance and a recovery report; chargeback history
   and product-engagement signals are still not captured, so the churn rule
-  reads billing state and usage, not feature adoption. The Phase 65 policy is
-  advisory and recovery is measured observationally; it does not retry
-  charges automatically.
+  reads billing state and usage, not feature adoption. The Phase 65 class
+  policy remains advisory for reminder copy; Sprint 3 adds active retries for
+  saved methods, while recovery reporting remains observational.
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
   server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
@@ -130,14 +132,15 @@ path.
   variables the receiver is a deliberate no-op. No webhook/PagerDuty
   receiver ships, the `Watchdog` is not wired to a real dead-man's-switch,
   and the per-process caveat stands.
-- **The dunning ladder is reminder-based, not gateway-retry-based.**
-  Failed gateway charges are not re-attempted automatically (no stored
-  payment methods to charge); the ladder notifies the customer
-  (`DUNNING_SCHEDULE_DAYS=0,3,7,10`) and expires the subscription on the
-  final step. Phase 65 records the gateway decline reason and class, makes
-  the reminder/final copy class-aware, and reports recovery per class, but
-  the cadence is unchanged and nothing is retried. Real automated card
-  retries need gateway-side subscription features or a card vault.
+- **Dunning retries only saved methods; it is still not an adaptive engine.**
+  Sprint 3 makes the ladder active for customers with a default saved method:
+  each step retries before emailing, retries soft declines
+  (`insufficient_funds`), stops on hard / do-not-retry declines (`stolen_card`,
+  `do_not_honor`, ...) including a historical decline on the same invoice, and
+  settles immediately on success. Without a saved method the ladder remains
+  reminder-only (`DUNNING_SCHEDULE_DAYS=0,3,7,10`) and expires the
+  subscription on the final step. There is no ML retry timing, no adaptive
+  cadence, and no gateway-side subscription feature delegation.
 - **The billing worker is a single APScheduler process** with no leader
   election. The cycle itself is now guarded by
   `pg_try_advisory_xact_lock` (Phase 56): a second worker or an
@@ -242,10 +245,11 @@ path.
   issuance and may be rewritten only by GDPR erasure under a transaction-local
   opt-in; line items reject `UPDATE`/`DELETE` outright. The renderer is still
   limited to Latin-1 Helvetica text as described above.
-- **A late `unapplied` gateway capture is recorded, not refunded.**
-  Phase 56 prevents ledger double-crediting, but reversing the excess is
-  still a manual gateway/operator action; there is no automated
-  gateway-side refund API call.
+- **A late `unapplied` gateway capture is recorded, not auto-refunded.**
+  Phase 56 prevents ledger double-crediting. Sprint 3 adds real
+  `refund_payment` calls for staff-recorded refunds on gateway-captured
+  payments, but reversing an excess late capture automatically is still a
+  manual gateway/operator action.
 - **Entitlement enforcement is opt-in by plan (Phase 75).** Plan features
   resolve from live subscription state, and webhook-endpoint creation now
   enforces a declared `webhooks` limit, including zero and unlimited. A plan
@@ -296,15 +300,16 @@ path.
   no engagement data. The score never changes a plan, sends an offer or applies
   a discount; it is advice to a human. Erasure deletes snapshots (profiling
   data, no retention duty) while the subject export includes them.
-- **Retry policy is advisory and recovery is observational (Phase 65).**
-  Decline codes and a soft/hard/no_retry class are stored, and reminder/final
-  notices carry class-specific guidance, but the platform never retries a
-  charge: it stores no card credentials. The recovery report is event-level;
-  two declines on one invoice can both be followed by a single success, and
-  the dunning split has no control group, so it is a signal, never lift. The
-  code-to-class table is hand-set and versioned, unknown reasons default to
-  `hard`, and there is no chargeback or fraud linkage and no learned
-  retry-timing model (DECISIONS-071, DECISIONS-074).
+- **Retry policy is rule-based and recovery is observational (Phase 65,
+  Sprint 3).** Decline codes and a soft/hard/no_retry class are stored,
+  reminder/final notices carry class-specific guidance, and Sprint 3 retries
+  charges through a saved gateway token (never a raw card credential) for soft
+  declines while stopping on hard / do-not-retry codes. The recovery report is
+  event-level; two declines on one invoice can both be followed by a single
+  success, and the dunning split has no control group, so it is a signal,
+  never lift. The code-to-class table is hand-set and versioned, unknown
+  reasons default to `hard`, and there is no chargeback or fraud linkage and
+  no learned retry-timing model (DECISIONS-071, DECISIONS-074).
 - **Plan-change history exists; the forecast is still mechanical (Phase 66).**
   Every committed plan change is stored in an append-only
   `subscription_plan_changes` table with a monthly-normalised delta, and the
