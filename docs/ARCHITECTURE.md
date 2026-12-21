@@ -3,8 +3,8 @@
 Brightloop Billing is a subscription management and recurring-billing
 platform: a FastAPI/PostgreSQL backend, a React (Vite) SPA, a scheduler
 worker for billing cycles, and a demo stack wired together with Docker
-Compose. This document describes the system as it is built (Stage B
-Phase 17); every non-obvious choice has an entry in `docs/DECISIONS.md`.
+Compose. This document describes the system as it is built through Phase 79
+(Sprint 3); every non-obvious choice has an entry in `docs/DECISIONS.md`.
 
 ## The one rule money follows
 
@@ -28,6 +28,7 @@ Middleware stack (outermost last)
    │     ├── Idempotency-Key claim/replay/record (DECISIONS-060)
    │     ├── business clock bound from app.state.clock (DECISIONS-061)
    │     └── transaction-local audit context: app.actor/correlation (DECISIONS-067)
+   ├── CsrfMiddleware             Origin/Referer check on unsafe cookie-authenticated requests (Sprint 3)
    └── CORSMiddleware
    │
    ▼
@@ -83,7 +84,11 @@ Rules the layers enforce:
   reports `skipped_locked` instead of double-billing. The dunning ladder
   takes its own advisory lock and claims invoices/subscriptions with
   `FOR UPDATE SKIP LOCKED` (DECISIONS-066), so a manual run and the worker
-  cannot race into the per-step unique constraint.
+  cannot race into the per-step unique constraint. At issuance, a recurring
+  invoice for a customer with a default saved method auto-charges it with
+  idempotency key `inv_charge:{invoice_id}:{attempt}`; the active ladder
+  retries soft declines and stops on hard / do-not-retry declines before
+  each reminder (Sprint 3).
 - **Invoices**: `open → paid` or `open → void`; line items snapshot the
   price at issue time; `amount_paid_minor` advances with payments. Void
   takes the invoice row lock before checking, so it cannot race a payment.
@@ -98,11 +103,32 @@ Rules the layers enforce:
   overpayment is rejected, gateway overpayment credits only the remaining
   balance, a late capture on a settled invoice is recorded as
   `unapplied` (never double-credited), and a paid invoice reactivates a
-  `past_due` subscription.
-- **Refunds** (DECISIONS-028): staff-recorded credit notes against paid
-  invoices, FIFO-allocated across succeeded payments (one immutable
-  `Refund` row per allocation, sequential `CN-` numbers). Full refund
-  reopens the invoice; partial keeps it paid; over-refund is refused.
+  `past_due` subscription. Sprint 3 adds token-only `payment_methods`
+  (gateway token + display metadata; PAN-like tokens rejected), saved-method
+  charging and gateway-side `refund_payment` calls keyed by credit-note
+  number.
+- **Refunds and credit notes** (DECISIONS-028, DECISIONS-088): staff-recorded
+  credit notes against paid invoices, FIFO-allocated across succeeded
+  payments (one immutable `Refund` row per allocation, sequential `CN-`
+  numbers) with proportional tax reversal, an immutable `billing_snapshot`
+  and `credit_note_lines`, deterministic `CN-000001.pdf` rendering and
+  database triggers rejecting updates/deletes. Full refund reopens the
+  invoice; partial keeps it paid; over-refund is refused. Gateway-captured
+  payments are refunded through `refund_payment` with idempotency key
+  `refund:{credit_note_number}`; a gateway failure rolls the whole request
+  back.
+- **Revenue recognition** (`services/revenue_recognition.py`, Sprint 3):
+  paying a prepaid multi-month or annual invoice creates a straight-line
+  calendar-month `RevenueScheduleEntry` schedule allocated with cumulative
+  integer arithmetic so the rows sum exactly to the invoice total; a full
+  refund deletes the schedule with the reopened invoice. The
+  `/admin/analytics/revenue-recognition` report and CSV expose Cash
+  Collected, Recognized Revenue and Deferred Balance.
+- **Executive analytics and retention** (Sprint 3): MRR movement waterfall
+  (New / Expansion / Contraction / Churned / Net New), ARR, NRR, logo and
+  revenue churn, a signup-month cohort retention matrix, and a self-serve
+  cancellation flow recording `CancellationFeedback` before applying a
+  configurable pause or retention discount (or scheduling cancellation).
 - **Reconciliation** (DECISIONS-029): bank statements are imported CSVs
   with deterministic row matching; matched rows become audited manual
   payments, everything else is flagged - the system never guesses.
@@ -112,9 +138,11 @@ Rules the layers enforce:
 
 ## Gateways and webhooks
 
-`app/services/gateways.py` defines the `PaymentGateway` protocol:
+`app/services/gateways.py` defines the `PaymentGateway` protocol, including
+`create_intent`, `charge_saved_method` and `refund_payment` with idempotency
+keys (Sprint 3):
 - `mock` - deterministic dev/test gateway (signed `X-Signature`
-  webhooks).
+  webhooks) with scripted soft/hard/no-retry decline tokens.
 - `chaos` - sandbox gateway for failure/duplicate/out-of-order/stale
   sequences (`app/scripts/chaos_gateway.py`); same signed contract.
 - `razorpay` - real Payment Links adapter; per-request Basic auth;
@@ -212,29 +240,36 @@ instead of being torn down mid-transaction (DECISIONS-068).
 
 ## Testing posture
 
-- Backend: 363 pytest tests against the real app + real Postgres
+- Backend: **730 pytest tests** against the real app + real Postgres
   (`brightloop_test`), including webhook signature/replay, idempotency,
   scheduled cancellation, late/duplicate Payment Link captures, PDF
-  determinism, ledger invariants, RBAC paths and the trigger-enforced
-  audit log (actor/correlation, before/after snapshots, append-only).
-  Coverage gate 92% (measured 93.52% at the Phase 57 close; not
-  re-measured after Phases 59-60).
-- Frontend: 14 vitest unit tests for API client and formatting;
-  production build must be clean (tsc).
-- E2E: Playwright on dedicated ports (DECISIONS-025) covering register →
-  login, catalog, quotes, checkout + webhook payment, pause/resume,
-  manual payment, refunds, and bank-statement import through the real UI.
-  Since Phase 57 the same suite is a CI job against a migrated, seeded
-  `brightloop_e2e` Postgres service (DECISIONS-065).
+  determinism, ledger invariants, RBAC paths, trigger-enforced audit logs,
+  credit-note immutability, revenue-recognition allocation, MRR movement,
+  cohorts, saved-method gateway adapters and the keyset/scale scripts.
+  Coverage gate 92% (measured **94.73%** at the Phase 79 close; 10,260
+  statements, 541 missed).
+- Frontend: **64 vitest tests** across 10 files; production build must be
+  clean (`tsc -b` + `vite build`).
+- E2E: **20 Playwright tests** on dedicated ports (DECISIONS-025) covering
+  register → login, catalog, quotes, checkout + webhook payment, pause/resume,
+  manual payment, refunds, bank-statement import, GDPR, rate limiting and
+  lockout through the real UI. CI runs the same suite against a migrated,
+  seeded `brightloop_e2e` Postgres service (DECISIONS-065).
+- Scale proof: `app/scripts/seed_scale.py` deterministically seeds 10,000
+  subscriptions / 20,000 invoices into a disposable database and
+  `benchmark_scale.py` enforces p95 < 2,000 ms for the dashboard, invoice
+  list and AR aging service paths (measured p95 14.06 / 7.17 / 7.08 ms).
 - Gates run per phase: `pytest`, `ruff`, `mypy`, `vitest`, `vite build`,
   `playwright`, plus the Phase 60 infra syntax job (compose, nginx,
   promtool, amtool, backup scripts). CI runs secrets-check, backend
-  (ruff/mypy/pytest with coverage gate), frontend (vitest/build), infra
-  and e2e; Dependabot keeps dependencies current.
+  (3.12 and 3.13: ruff/mypy/pytest with coverage gate), frontend
+  (vitest/build), ml, infra and e2e; Dependabot keeps dependencies current.
 
 ## Deliberate non-goals
 
-See `docs/SCOPE_AND_LIMITATIONS.md` (end of Stage B): no multi-tenant
-orgs, no dunning emails beyond dunning state transitions, no gateway-side
-refund calls, no proration beyond documented behavior. The honest
-boundary of the build is stated, not implied.
+See `docs/SCOPE_AND_LIMITATIONS.md` (updated through Phase 79) for the full
+honest boundary: no multi-tenant orgs, no live payment-gateway account or
+certification, no hosted card-entry widget (methods attach by gateway token),
+no SSO/2FA, no FX conversion, no PITR/failover, no ML churn/retry model, and
+straight-line revenue recognition only (partial refunds do not re-amortize
+the schedule).
