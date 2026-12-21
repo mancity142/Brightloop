@@ -4481,7 +4481,10 @@ and Sprint 2 invariants are unchanged.
 - **Static checks**: `ruff check app tests alembic` clean; `mypy app` clean
   (151 source files); `git diff --check` clean.
 - **Frontend**: **64 vitest tests passed** across 10 files; `tsc --noEmit`
-  clean; `npm run build` succeeds.
+  clean; `npm run build` succeeds; **20 Playwright E2E tests passed** against a
+  freshly migrated and seeded `brightloop_e2e` database (Playwright's backend
+  now receives `CORS_ORIGINS=http://localhost:5174` so the Sprint 3 CSRF origin
+  check accepts the dedicated E2E origin).
 - **Migrations**: `alembic upgrade head` on `brightloop_test` reaches
   `0041_audit_users_webhooks` (head); `0038`–`0041` round-trip cleanly through
   `downgrade 0037_variant_inventory` and re-upgrade.

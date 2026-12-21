@@ -49,6 +49,10 @@ export default defineConfig({
         // Registration is per-IP, and rerunning the suite locally would
         // otherwise exhaust the default bucket across runs.
         REGISTER_RATE_LIMIT: "50",
+        // The browser sends `Origin: http://localhost:5174` on cookie-
+        // authenticated unsafe requests; the CSRF origin check (Sprint 3)
+        // only accepts configured origins, so allow this dedicated origin.
+        CORS_ORIGINS: "http://localhost:5174",
       },
     },
   ],

@@ -76,7 +76,8 @@ export function AdminInvoices() {
 
   async function recordPayment(invoice: Invoice) {
     setError(null);
-    const amount = Number(amountDraft[invoice.id] ?? "");
+    const amountText = amountDraft[invoice.id] ?? "";
+    const amount = Number(amountText);
     if (!Number.isInteger(amount) || amount <= 0) {
       setError("Enter the payment amount as a positive integer in minor units.");
       return;
@@ -93,7 +94,13 @@ export function AdminInvoices() {
         method,
         paymentDate,
       );
-      setAmountDraft((draft) => ({ ...draft, [invoice.id]: "" }));
+      // Only clear the fields this request submitted: a draft the user typed
+      // while the request was in flight must not be wiped by the late reply.
+      setAmountDraft((draft) =>
+        draft[invoice.id] === amountText
+          ? { ...draft, [invoice.id]: "" }
+          : draft,
+      );
       setNoteDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       setMethodDraft((draft) => ({ ...draft, [invoice.id]: "bank_transfer" }));
       setDateDraft((draft) => ({ ...draft, [invoice.id]: "" }));
@@ -115,7 +122,8 @@ export function AdminInvoices() {
 
   async function recordRefund(invoice: Invoice) {
     setError(null);
-    const amount = Number(refundDraft[invoice.id] ?? "");
+    const amountText = refundDraft[invoice.id] ?? "";
+    const amount = Number(amountText);
     if (!Number.isInteger(amount) || amount <= 0) {
       setError("Enter the refund amount as a positive integer in minor units.");
       return;
@@ -126,7 +134,13 @@ export function AdminInvoices() {
         amount,
         reasonDraft[invoice.id] || null,
       );
-      setRefundDraft((draft) => ({ ...draft, [invoice.id]: "" }));
+      // Only clear the fields this request submitted: the list reload can
+      // resolve while the user is already typing the next refund.
+      setRefundDraft((draft) =>
+        draft[invoice.id] === amountText
+          ? { ...draft, [invoice.id]: "" }
+          : draft,
+      );
       setReasonDraft((draft) => ({ ...draft, [invoice.id]: "" }));
       await reload();
     } catch (err) {

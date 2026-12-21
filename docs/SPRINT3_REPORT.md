@@ -116,4 +116,6 @@ All three queries pass the `< 2000 ms` p95 SLA by a wide margin.
   **94.73%** (10,260 statements, 541 missed) against the 92% gate.
 - `vitest run`: 64 passed across 10 test files.
 - `tsc --noEmit`: clean; `npm run build` succeeds.
+- `npm run e2e` (Playwright against freshly migrated/seeded `brightloop_e2e`):
+  **20 passed**.
 - Scale benchmark: PASS (table above).
