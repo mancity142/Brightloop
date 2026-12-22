@@ -4627,6 +4627,10 @@ and novelty analysis.
   `docs/OPERATIONS.md`.
 - **PSP harness**: without keys prints `[SKIP]` for both gateways, exit 2
   (this is the expected user-gated state, not a certification).
+- **Remote CI (PR #44, commit `1b1e147`)**: all 7 GitHub Actions checks
+  passed - `secrets-check`, `backend (3.12)`, `backend (3.13)`, `frontend`,
+  `ml`, `infra`, `e2e` (the backend jobs ran the new `alembic upgrade head`
+  + `alembic check` step before pytest).
 
 **Honest gaps after Sprint 4**: live PSP sandbox certification and live keys
 (user-gated); real-browser Stripe Elements check against real Stripe.js

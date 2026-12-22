@@ -182,8 +182,8 @@ measurement, not a remote or multi-replica capacity proof.
 ## 2. Verification (measured)
 
 All numbers below were measured locally on 2026-12-22 (or the dated drill
-above). Remote GitHub Actions has not observed this branch yet; it is expected
-to run the same gates after push.
+above). The pushed branch was also checked by GitHub Actions on PR #44
+(commit `1b1e147`): all 7 remote checks passed.
 
 | Gate | Command | Measured result |
 | --- | --- | --- |
@@ -199,6 +199,7 @@ to run the same gates after push.
 | Alertmanager live drill | One `prom/alertmanager:latest` + local backend on `brightloop_scale`, 2026-12-21 | Firing row stored (alert starts 19:03:09 UTC, 202 accepted 19:03:44 UTC after the 30 s `group_wait`) and resolved row stored (received 19:08:44 UTC, `ends_at` 19:08:14 UTC, same fingerprint `4dff88312d576586`); both readable via `GET /api/v1/admin/alerts` |
 | PSP sandbox harness | `python infra/psp/verify_sandbox.py --gateway all` without provider keys | `[SKIP]` for Stripe and Razorpay, exit 2 - expected user-gated state, **not** a certification |
 | Secrets / whitespace | `python scripts/check_secrets.py`, `git diff --check` | Clean over tracked files after staging; no whitespace errors |
+| Remote CI (PR #44, commit `1b1e147`) | GitHub Actions `.github/workflows/ci.yml` | **7/7 checks success**: `secrets-check`, `backend (3.12)`, `backend (3.13)`, `frontend`, `ml`, `infra`, `e2e` (includes the new `alembic upgrade head` + `alembic check` step) |
 
 **Honest notes on these runs**
 
@@ -281,8 +282,7 @@ SLA.
 - **In-repo package completeness**: ~99% (only optional/admin-UI niceties
   and open product features remain outside the Sprint 4 definition).
 - **Portfolio readiness**: ~97-98% (runnable, documented, tested, honest
-  boundary; CI must run on the pushed branch before the green badge is
-  claimed).
+  boundary; the pushed branch passed all 7 remote CI checks on PR #44).
 - **Production go-live readiness**: ~85% checklist-wise; the remaining steps
   are almost entirely user-gated (real provider keys + sandbox certification,
   production deployment/TLS/secrets, real telemetry, remote load/DR proof)
