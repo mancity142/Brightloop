@@ -1,6 +1,7 @@
 """Registers every ORM model module so Alembic autogenerate sees all tables."""
 
 import app.core.stock_ledger  # noqa: F401  (installs the stock-ledger trigger)
+from app.models.alert_event import AlertEvent  # noqa: F401
 from app.models.audit import AuditLog  # noqa: F401
 from app.models.cancellation import (  # noqa: F401
     CancellationFeedback,
@@ -26,6 +27,10 @@ from app.models.churn_evaluation import (  # noqa: F401
     ChurnPromotionDecision,
     ChurnPromotionReview,
 )
+from app.models.churn_model import (  # noqa: F401
+    ChurnModelArtifact,
+    ChurnPredictionLog,
+)
 from app.models.consents import Consent, ConsentType  # noqa: F401
 from app.models.copilot_actions import (  # noqa: F401
     CopilotActionKind,
@@ -45,6 +50,7 @@ from app.models.invoices import (  # noqa: F401
     InvoiceLineItem,
     InvoiceStatus,
 )
+from app.models.login_lockout import LoginLockout  # noqa: F401
 from app.models.outbox import OutboxEmail, OutboxStatus  # noqa: F401
 from app.models.payments import (  # noqa: F401
     CreditNoteLine,
@@ -67,7 +73,10 @@ from app.models.quotes import (  # noqa: F401
     QuoteTemplate,
     QuoteTemplateLineItem,
 )
-from app.models.recognition import RevenueScheduleEntry  # noqa: F401
+from app.models.recognition import (  # noqa: F401
+    RevenueScheduleAdjustment,
+    RevenueScheduleEntry,
+)
 from app.models.reconciliation import (  # noqa: F401
     BankStatement,
     BankStatementRow,

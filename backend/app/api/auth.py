@@ -9,6 +9,8 @@ Rate limits (see DECISIONS-007):
 
 from __future__ import annotations
 
+import math
+
 import jwt
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
@@ -30,6 +32,7 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.services.auth_service import AuthService
+from app.services.login_lockout import LoginLockoutService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -87,16 +90,17 @@ def login(
     settings = get_settings()
     limiter = get_rate_limiter()
     email_key = payload.email.strip().lower()
-    lockout_key = f"login_lockout:{email_key}"
-    if limiter.is_locked(
-        lockout_key,
-        settings.login_lockout_attempts,
-        settings.login_lockout_seconds,
-    ):
+    # Account lockout is database-backed (Sprint 4): shared across workers,
+    # survives restarts, and is recorded in its own transaction so the 401
+    # response's rollback cannot erase it.
+    lockout = LoginLockoutService()
+    state = lockout.state(email_key)
+    if state.locked:
+        retry_after = state.retry_after_seconds or settings.login_lockout_seconds
         raise RateLimitError(
             "This account is temporarily locked after repeated failed "
-            "sign-ins. Try again in 15 minutes.",
-            details={"retry_after_seconds": settings.login_lockout_seconds},
+            f"sign-ins. Try again in {math.ceil(retry_after / 60)} minutes.",
+            details={"retry_after_seconds": retry_after},
         )
     limiter.check(
         f"login:{_client_ip(request)}:{email_key}",
@@ -108,11 +112,9 @@ def login(
             email=payload.email, password=payload.password
         )
     except AuthenticationError:
-        limiter.record_failure(
-            lockout_key, window_seconds=settings.login_lockout_seconds
-        )
+        lockout.record_failure(email_key)
         raise
-    limiter.clear(lockout_key)
+    lockout.clear(email_key)
     token = create_access_token(user.id, user.role.value)
     response.set_cookie(
         key=settings.cookie_name,

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
     admin,
+    alerts,
     analytics,
     audit,
     auth,
@@ -103,6 +104,10 @@ def create_app() -> FastAPI:
     app.include_router(intelligence.router, prefix="/api/v1")
     app.include_router(churn.router, prefix="/api/v1")
     app.include_router(recovery.router, prefix="/api/v1")
+    app.include_router(alerts.admin_router, prefix="/api/v1")
+    # Alertmanager webhook receiver: bearer-token auth (ALERT_WEBHOOK_TOKEN),
+    # no session cookie. Registered like the gateway webhooks, outside auth.
+    app.include_router(alerts.router, prefix="/api/v1")
     app.include_router(catalog.router, prefix="/api/v1")
     app.include_router(entitlements.router, prefix="/api/v1")
     app.include_router(taxes.router, prefix="/api/v1")

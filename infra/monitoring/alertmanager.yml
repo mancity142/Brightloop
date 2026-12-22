@@ -5,6 +5,12 @@
 # receiver below (webhook/Slack/PagerDuty/email). Delivery destinations are
 # environment-specific by nature; routing is deliberately not faked.
 #
+# The monitoring containers do not use this file directly when a receiver is
+# configured: alertmanager-entrypoint.sh renders alertmanager-webhook.tmpl.yml
+# (ALERT_WEBHOOK_URL + ALERT_WEBHOOK_TOKEN -> backend alert log, Sprint 4) or
+# alertmanager-email.tmpl.yml (ALERT_EMAIL_TO + ALERT_SMTP_SMARTHOST), and
+# falls back to this no-op file only when neither pair is complete.
+#
 # Example receivers (uncomment and edit):
 #
 # receivers:

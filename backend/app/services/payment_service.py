@@ -791,6 +791,12 @@ class PaymentService:
             remaining -= take
             already_refunded += take
             self._session.flush()
+            # Partial refund: reduce the contract value and re-amortize the
+            # remaining schedule prospectively in the same transaction. A
+            # full refund deletes the schedule below instead.
+            RevenueRecognitionService(self._session).adjust_for_refund(
+                invoice, refund, at=now
+            )
 
         self._session.flush()
         # Reopen only when no succeeded payment remains (Phase 76). Using

@@ -1,4 +1,4 @@
-"""Explainable churn risk scoring (Phase 64).
+﻿"""Explainable churn risk scoring (Phase 64).
 
 This is a *rule*, not a model. Every point comes from a committed row, every
 score carries the factors that produced it, and the same inputs always produce
@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -42,11 +42,17 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.models.churn import ChurnRiskSnapshot, ChurnTier
+from app.models.churn_model import ChurnModelArtifact, ChurnPredictionLog
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.subscriptions import Subscription, SubscriptionStatus
 from app.models.usage import UsageEvent
 from app.models.user import User, UserRole
+from app.services.churn_model import (
+    active_artifact,
+    feature_vector,
+    predict_probability,
+)
 
 LIVE_STATUSES = (
     SubscriptionStatus.trialing,
@@ -117,6 +123,12 @@ class ChurnRisk:
     tier: ChurnTier
     factors: tuple[ChurnSignal, ...]
     action: str
+    # Advisory model output, present only while a promoted artifact is active.
+    model: dict[str, object] | None = None
+    # Hidden serving input for prediction logging; never serialized.
+    model_features: tuple[float, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -126,6 +138,7 @@ class ChurnRisk:
             "tier": self.tier.value,
             "factors": [factor.as_dict() for factor in self.factors],
             "action": self.action,
+            "model": self.model,
         }
 
 
@@ -134,6 +147,7 @@ class SnapshotResult:
     as_of: datetime
     written: int
     skipped: bool
+    predictions_logged: int = 0
 
 
 @dataclass(frozen=True)
@@ -205,6 +219,9 @@ class ChurnService:
             )
             for customer in base
         ]
+        artifact = active_artifact(self._session)
+        if artifact is not None:
+            risks = [self._with_model(risk, artifact) for risk in risks]
         # Highest risk first, then a stable tie-break so API output and tests do
         # not depend on database row order.
         risks.sort(
@@ -288,6 +305,21 @@ class ChurnService:
             tier=tier_for(score),
             factors=tuple(factors),
             action=action,
+        )
+
+    @staticmethod
+    def _with_model(risk: ChurnRisk, artifact: ChurnModelArtifact) -> ChurnRisk:
+        """Attach the active model's advisory probability to a rule score."""
+        features = feature_vector(
+            risk.score, [factor.as_dict() for factor in risk.factors]
+        )
+        return replace(
+            risk,
+            model={
+                "version": artifact.version,
+                "probability": predict_probability(artifact.artifact, features),
+            },
+            model_features=features,
         )
 
     def _usage_drop_factor(
@@ -499,7 +531,61 @@ class ChurnService:
                 ).scalars()
             )
         )
-        return SnapshotResult(as_of=self._now, written=written, skipped=False)
+        predictions_logged = self._log_predictions(risks, today)
+        return SnapshotResult(
+            as_of=self._now,
+            written=written,
+            skipped=False,
+            predictions_logged=predictions_logged,
+        )
+
+    def _log_predictions(self, risks: list[ChurnRisk], today: date) -> int:
+        """Persist today's model predictions beside the rule snapshots.
+
+        Logged by the same daily job that writes snapshots, never on a GET:
+        reads stay side-effect free. The unique constraint makes a retry a
+        no-op. Returns 0 when no artifact is active.
+        """
+        artifact = active_artifact(self._session)
+        if artifact is None:
+            return 0
+        rows: list[dict[str, object]] = []
+        for risk in risks:
+            if (
+                risk.model is None
+                or risk.model.get("version") != artifact.version
+                or risk.model_features is None
+            ):
+                continue
+            probability = risk.model.get("probability")
+            if not isinstance(probability, (int, float)):
+                continue
+            rows.append(
+                {
+                    "customer_id": risk.customer_id,
+                    "model_id": artifact.id,
+                    "model_version": artifact.version,
+                    "snapshot_date": today,
+                    "rule_score": risk.score,
+                    "probability": float(probability),
+                    "features": list(risk.model_features),
+                }
+            )
+        if not rows:
+            return 0
+        logged = len(
+            list(
+                self._session.execute(
+                    pg_insert(ChurnPredictionLog)
+                    .values(rows)
+                    .on_conflict_do_nothing(
+                        constraint="uq_churn_prediction_customer_day_model"
+                    )
+                    .returning(ChurnPredictionLog.id)
+                ).scalars()
+            )
+        )
+        return logged
 
     def _has_snapshot(self, day: date) -> bool:
         return (

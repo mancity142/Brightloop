@@ -28,6 +28,9 @@ from app.schemas.churn import (
     ChurnEvaluationOut,
     ChurnEvaluationRunDetailOut,
     ChurnEvaluationRunOut,
+    ChurnModelArtifactOut,
+    ChurnModelDeactivationOut,
+    ChurnModelStatusOut,
     ChurnPromotionReviewIn,
     ChurnRiskReportOut,
     ChurnSnapshotOut,
@@ -35,6 +38,7 @@ from app.schemas.churn import (
 )
 from app.services.churn_evaluation import ChurnEvaluationService
 from app.services.churn_evaluation_runs import ChurnEvaluationRunService
+from app.services.churn_model import ChurnModelService
 from app.services.churn_service import ChurnService
 
 router = APIRouter(prefix="/admin", tags=["churn"])
@@ -195,6 +199,60 @@ def amend_churn_evaluation_review(
     return service.describe_run(service.get_run(run_id))
 
 
+@router.post(
+    "/churn-risk/evaluation/runs/{run_id}/activate",
+    response_model=ChurnModelArtifactOut,
+)
+def activate_churn_model(
+    run_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_ADMIN)],
+) -> dict[str, object]:
+    """Serve a promoted run's model as the active, versioned artifact.
+
+    Activation is gated on the run's evidence *and* an effective ``promote``
+    review. Any previously active artifact is deactivated in the same
+    transaction. The rule score remains primary; the model probability is
+    shown beside it and predictions start logging with the next snapshot.
+    """
+    service = ChurnModelService(session)
+    artifact = service.activate(run_id, actor=actor)
+    return service.describe(artifact)
+
+
+@router.get("/churn-risk/model", response_model=ChurnModelStatusOut)
+def churn_model_status(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(_STAFF)],
+    window_days: int = Query(default=30, ge=1, le=365),
+) -> dict[str, object]:
+    """Active model card plus live drift/calibration monitoring."""
+    return ChurnModelService(session).status(window_days=window_days)
+
+
+@router.get("/churn-risk/models", response_model=list[ChurnModelArtifactOut])
+def list_churn_models(
+    session: Annotated[Session, Depends(get_db)],
+    _actor: Annotated[object, Depends(_STAFF)],
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict[str, object]]:
+    """Every artifact version newest first, active or not."""
+    return ChurnModelService(session).list_artifacts(limit=limit)
+
+
+@router.post("/churn-risk/model/deactivate", response_model=ChurnModelDeactivationOut)
+def deactivate_churn_model(
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_ADMIN)],
+) -> dict[str, object]:
+    """Return scoring to the deterministic rule alone; history is kept."""
+    artifact = ChurnModelService(session).deactivate(actor=actor)
+    return {
+        "deactivated": artifact is not None,
+        "version": artifact.version if artifact is not None else None,
+    }
+
+
 @router.get(
     "/customers/{customer_id}/churn-risk", response_model=CustomerChurnRiskOut
 )
@@ -245,4 +303,5 @@ def write_churn_snapshot(
         "as_of": result.as_of,
         "written": result.written,
         "skipped": result.skipped,
+        "predictions_logged": result.predictions_logged,
     }

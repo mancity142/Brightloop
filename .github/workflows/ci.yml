@@ -65,6 +65,13 @@ jobs:
         run: uv run ruff check app tests alembic
       - name: Type-check (mypy)
         run: uv run mypy app
+      # Migrations are part of the contract: a fresh database must reach head
+      # and match the ORM metadata (Sprint 4 added 0042-0046 and fixed drift).
+      # Runs before pytest because the test fixtures drop/recreate the schema.
+      - name: Migrations and drift check (alembic)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
       # Coverage gate (Stage E Phase 35): threshold lives in
       # [tool.coverage.report] fail_under (92; measured 94). Local plain
       # pytest runs stay fast - coverage is enforced here only.
@@ -108,6 +115,13 @@ jobs:
         run: uv run python -c "import numpy, sklearn; print(numpy.__version__, sklearn.__version__)"
       - name: ML service tests
         run: uv run pytest -q -k "ml_deps or anomaly or forecast"
+      # Sprint 4: evaluated churn model lifecycle and the dunning holdout
+      # recovery measurement are deterministic pure-Python code, but they are
+      # the ML/measurement surface and belong in this job too.
+      - name: Sprint 4 model and holdout tests
+        run: |
+          uv run pytest -q tests/test_sprint4_churn_model.py
+          uv run pytest -q tests/test_sprint4_dunning_holdout.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -176,10 +190,18 @@ jobs:
           docker run --rm --entrypoint amtool \
             -v "/tmp/am-email.yml:/tmp/am.yml:ro" \
             prom/alertmanager:latest check-config /tmp/am.yml
+          sed -e 's|__ALERT_WEBHOOK_URL__|http://backend:8000/api/v1/alerts/webhook|g' \
+              -e 's|__ALERT_WEBHOOK_TOKEN__|ci-placeholder-webhook-token|g' \
+              infra/monitoring/alertmanager-webhook.tmpl.yml > /tmp/am-webhook.yml
+          docker run --rm --entrypoint amtool \
+            -v "/tmp/am-webhook.yml:/tmp/am.yml:ro" \
+            prom/alertmanager:latest check-config /tmp/am.yml
       - name: Validate backup scripts and drill
         run: |
           for f in infra/backup/*.sh; do sh -n "$f"; done
+          sh -n infra/monitoring/alertmanager-entrypoint.sh
           python -m py_compile infra/backup/drill_ephemeral.py
+          python -m py_compile infra/psp/verify_sandbox.py
       # The backend image is the deployment artifact. Building it here catches
       # interpreter/base-image mismatches (e.g. a pyproject Python pin that
       # disagrees with the Dockerfile) before they reach a release.

@@ -3,8 +3,8 @@
 Brightloop Billing is a subscription management and recurring-billing
 platform: a FastAPI/PostgreSQL backend, a React (Vite) SPA, a scheduler
 worker for billing cycles, and a demo stack wired together with Docker
-Compose. This document describes the system as it is built through Phase 79
-(Sprint 3); every non-obvious choice has an entry in `docs/DECISIONS.md`.
+Compose. This document describes the system as it is built through Sprint 4
+(Phase 80); every non-obvious choice has an entry in `docs/DECISIONS.md`.
 
 ## The one rule money follows
 
@@ -28,7 +28,7 @@ Middleware stack (outermost last)
    │     ├── Idempotency-Key claim/replay/record (DECISIONS-060)
    │     ├── business clock bound from app.state.clock (DECISIONS-061)
    │     └── transaction-local audit context: app.actor/correlation (DECISIONS-067)
-   ├── CsrfMiddleware             Origin/Referer check on unsafe cookie-authenticated requests (Sprint 3)
+   ├── CsrfMiddleware             Origin/Referer check on unsafe cookie-authenticated requests (Sprint 3; rejects missing origin headers since Sprint 4)
    └── CORSMiddleware
    │
    ▼
@@ -88,7 +88,12 @@ Rules the layers enforce:
   invoice for a customer with a default saved method auto-charges it with
   idempotency key `inv_charge:{invoice_id}:{attempt}`; the active ladder
   retries soft declines and stops on hard / do-not-retry declines before
-  each reminder (Sprint 3).
+  each reminder (Sprint 3). Sprint 4 makes the ladder holdout-aware: a
+  deterministic `DUNNING_HOLDOUT_PERCENT` (default 10) of invoices is
+  assigned to a control arm persisted on the invoice at the first ladder
+  encounter, and control-arm invoices receive no retry, reminder, final
+  notice or expiry; the recovery report reports treated-minus-control lift
+  with a two-sided Fisher exact p-value (DECISIONS-090).
 - **Invoices**: `open → paid` or `open → void`; line items snapshot the
   price at issue time; `amount_paid_minor` advances with payments. Void
   takes the invoice row lock before checking, so it cannot race a payment.
@@ -117,24 +122,45 @@ Rules the layers enforce:
   payments are refunded through `refund_payment` with idempotency key
   `refund:{credit_note_number}`; a gateway failure rolls the whole request
   back.
-- **Revenue recognition** (`services/revenue_recognition.py`, Sprint 3):
-  paying a prepaid multi-month or annual invoice creates a straight-line
-  calendar-month `RevenueScheduleEntry` schedule allocated with cumulative
-  integer arithmetic so the rows sum exactly to the invoice total; a full
-  refund deletes the schedule with the reopened invoice. The
-  `/admin/analytics/revenue-recognition` report and CSV expose Cash
-  Collected, Recognized Revenue and Deferred Balance.
+- **Revenue recognition** (`services/revenue_recognition.py`, Sprint 3 and
+  Sprint 4): paying a prepaid multi-month or annual invoice creates a
+  straight-line calendar-month `RevenueScheduleEntry` schedule allocated
+  with cumulative integer arithmetic so the rows sum exactly to the invoice
+  total; a full refund deletes the schedule with the reopened invoice. Since
+  Sprint 4 a partial refund prospectively re-amortizes the remaining
+  deferred balance across the remaining periods by appending immutable
+  `RevenueScheduleAdjustment` rows (cumulative integer allocation, counter
+  `bl_revenue_schedule_adjustments_total`); the original rows are never
+  edited (DECISIONS-090). The `/admin/analytics/revenue-recognition` report
+  and CSV expose Cash Collected, Recognized Revenue and Deferred Balance.
 - **Executive analytics and retention** (Sprint 3): MRR movement waterfall
   (New / Expansion / Contraction / Churned / Net New), ARR, NRR, logo and
   revenue churn, a signup-month cohort retention matrix, and a self-serve
   cancellation flow recording `CancellationFeedback` before applying a
   configurable pause or retention discount (or scheduling cancellation).
-- **Reconciliation** (DECISIONS-029): bank statements are imported CSVs
-  with deterministic row matching; matched rows become audited manual
-  payments, everything else is flagged - the system never guesses.
+- **Reconciliation** (DECISIONS-029, DECISIONS-091): bank statements are
+  content-detected as CSV, ISO 20022 CAMT.053 XML or OFX/QFX; deterministic
+  row matching turns booked credits into audited manual payments and flags
+  everything else - debits and pending entries are skipped, not guessed.
+  Precision beyond the currency's minor-unit exponent is rejected rather
+  than rounded. The system never guesses a match.
+- **ML churn model lifecycle** (Sprint 4, DECISIONS-089): the Sprint 2
+  deterministic logistic model is now a reviewable artifact. A production
+  run must be sufficient (`promotion_recommended`) and carry an effective
+  `promote` review (latest amendment wins); only then can an admin activate
+  it into `churn_model_artifacts` as an immutable versioned pure-Python
+  artifact. The served score stays rule-primary with the model probability
+  reported as advisory `model_details`; prediction rows are written only by
+  the daily snapshot job. Drift/PSI/calibration monitoring reads committed
+  rows; `GET /admin/churn-risk/model` and `/models`, activate/deactivate
+  routes and `python -m app.scripts.churn_model` expose the lifecycle, and
+  the CLI cannot bypass the review gate.
 - **Identities**: `users` with roles (`admin/staff/customer` - server-side
   RBAC in `app/api/deps.py`), argon2 password hashes, httpOnly session
-  cookies, `password_reset_tokens` (SHA-256 of the emailed token).
+  cookies, `password_reset_tokens` (SHA-256 of the emailed token). Login
+  lockout is DB-backed since Sprint 4 (`login_lockouts`, keyed by normalized
+  email, 5 attempts / 15 minutes by default, shared across workers,
+  audit-triggered; DECISIONS-092).
 
 ## Gateways and webhooks
 
@@ -153,10 +179,25 @@ keys (Sprint 3):
   `(ref, amount, status)` contract before the core touches them.
 - `stripe` - real Payment Links adapter with `Stripe-Signature`
   verification (`t=<ts>,v1=<hex>`, 300 s tolerance), same contract as
-  Razorpay; no live keys exercised yet (DECISIONS-033).
+  Razorpay; no live keys exercised yet (DECISIONS-033). Since Sprint 4 a
+  configured `STRIPE_PUBLISHABLE_KEY` (must start with `pk_` or startup
+  fails) plus `STRIPE_SECRET_KEY` makes `GET /api/v1/payment-methods/config`
+  enable the customer portal's Stripe Elements card form: Stripe.js v3 is
+  loaded lazily, the Card Element is mounted by Stripe, and only the
+  resulting `pm_...` token plus brand/last4/expiry is posted to the API.
+  Unconfigured deployments keep the token-paste form (DECISIONS-093; see
+  `docs/PSP_CERTIFICATION.md` for the sandbox harness and runbook).
 
 Webhook routes (`/webhooks/{gateway}`) carry **no session auth**: the
 signature is the authenticator, verified over the raw body bytes.
+
+Alert delivery (`POST /api/v1/alerts/webhook`, DECISIONS-094): Alertmanager
+posts its v4 notifications with `Authorization: Bearer <ALERT_WEBHOOK_TOKEN>`
+(constant-time compare; unset token returns 503, missing/wrong 401). Notified
+alerts are stored in `alert_events` with dedup on `(fingerprint, status,
+starts_at)`; a firing and a resolved notification are separate rows sharing
+the fingerprint. Staff read them newest-first at `GET /api/v1/admin/alerts`.
+The receiver stores notifications; it does not page anyone.
 
 ## Frontend
 
@@ -220,12 +261,16 @@ instead of being torn down mid-transaction (DECISIONS-068).
   CLI `python -m app.scripts.check_invariants` runs the same checks and
   exits non-zero on any violation.
 - Monitoring profile: Prometheus scrapes the API, an Alertmanager
-  delivers email FIRING/RESOLVED when `ALERT_EMAIL_TO` +
-  `ALERT_SMTP_SMARTHOST` are set (otherwise a deliberate no-op receiver;
-  DECISIONS-063), and Grafana serves provisioned dashboards. Paging
-  covers ledger violations (immediate), outbox lag >5 min, webhook
-  dead-letter growth, backup staleness >26 h / missing, plus a continuous
-  `Watchdog` routed to a no-op heartbeat receiver (DECISIONS-068).
+  delivers notifications when configured - webhook receiver first
+  (`ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN`), else email
+  (`ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST`), else a deliberate no-op
+  receiver; half-configured pairs fall through (DECISIONS-063,
+  DECISIONS-094). `Watchdog` is routed to a separate no-op receiver in all
+  configs. Grafana serves provisioned dashboards. Paging covers ledger
+  violations (immediate), outbox lag >5 min, webhook dead-letter growth,
+  backup staleness >26 h / missing (DECISIONS-068), plus Sprint 4's
+  `bl_alert_webhooks_total{result=ingested|partial|duplicate|rejected}`
+  counter. The webhook receiver stores notifications and does not page.
 - Backups: interval `pg_dump --lock-wait-timeout=10s` with sha256
   manifests, a row-count manifest, retention, a checksum-verified
   filesystem copy, and an optional client-side encrypted S3-compatible
@@ -240,36 +285,50 @@ instead of being torn down mid-transaction (DECISIONS-068).
 
 ## Testing posture
 
-- Backend: **730 pytest tests** against the real app + real Postgres
+- Backend: **780 pytest tests** against the real app + real Postgres
   (`brightloop_test`), including webhook signature/replay, idempotency,
   scheduled cancellation, late/duplicate Payment Link captures, PDF
   determinism, ledger invariants, RBAC paths, trigger-enforced audit logs,
-  credit-note immutability, revenue-recognition allocation, MRR movement,
-  cohorts, saved-method gateway adapters and the keyset/scale scripts.
-  Coverage gate 92% (measured **94.73%** at the Phase 79 close; 10,260
-  statements, 541 missed).
-- Frontend: **64 vitest tests** across 10 files; production build must be
+  credit-note immutability, revenue-recognition allocation (including
+  partial-refund re-amortization), MRR movement, cohorts, saved-method
+  gateway adapters, the review-gated churn-model lifecycle, dunning holdout
+  lift, CAMT.053/OFX statement parsing, alert webhook ingestion, strict CSRF
+  and DB-backed lockout, and the keyset/scale scripts.
+  Coverage gate 92% (measured **94.74%** at the Sprint 4 close; 11,449
+  statements, 602 missed).
+- Frontend: **73 vitest tests** across 12 files (32 suites), including the
+  Stripe Elements config/attach flow; production build must be
   clean (`tsc -b` + `vite build`).
 - E2E: **20 Playwright tests** on dedicated ports (DECISIONS-025) covering
   register → login, catalog, quotes, checkout + webhook payment, pause/resume,
   manual payment, refunds, bank-statement import, GDPR, rate limiting and
-  lockout through the real UI. CI runs the same suite against a migrated,
-  seeded `brightloop_e2e` Postgres service (DECISIONS-065).
+  lockout through the real UI; direct API calls send an explicit `Origin`.
+  CI runs the same suite against a migrated, seeded `brightloop_e2e` Postgres
+  service (DECISIONS-065). Locally, port 1025 must reach the Brightloop
+  Mailpit because invoice emails drain synchronously after commit.
 - Scale proof: `app/scripts/seed_scale.py` deterministically seeds 10,000
   subscriptions / 20,000 invoices into a disposable database and
   `benchmark_scale.py` enforces p95 < 2,000 ms for the dashboard, invoice
   list and AR aging service paths (measured p95 14.06 / 7.17 / 7.08 ms).
-- Gates run per phase: `pytest`, `ruff`, `mypy`, `vitest`, `vite build`,
-  `playwright`, plus the Phase 60 infra syntax job (compose, nginx,
-  promtool, amtool, backup scripts). CI runs secrets-check, backend
-  (3.12 and 3.13: ruff/mypy/pytest with coverage gate), frontend
+  Sprint 4 adds a local HTTP load test (`infra/loadtest/loadtest.py`):
+  1,830 requests in 30.8 s, 59.5 req/s, p50 296 / p95 614 / p99 719 ms, all
+  HTTP 200, against one local uvicorn - still not a remote/multi-replica
+  capacity proof.
+- Gates run per phase: `pytest`, `ruff`, `mypy`, `alembic upgrade head` +
+  `alembic check`, `vitest`, `vite build`, `playwright`, plus the Phase 60
+  infra syntax job (compose, nginx, promtool, amtool, backup scripts, PSP
+  harness compilation). CI runs secrets-check, backend
+  (3.12 and 3.13: ruff/mypy/alembic/pytest with coverage gate), frontend
   (vitest/build), ml, infra and e2e; Dependabot keeps dependencies current.
 
 ## Deliberate non-goals
 
-See `docs/SCOPE_AND_LIMITATIONS.md` (updated through Phase 79) for the full
+See `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4) for the full
 honest boundary: no multi-tenant orgs, no live payment-gateway account or
-certification, no hosted card-entry widget (methods attach by gateway token),
-no SSO/2FA, no FX conversion, no PITR/failover, no ML churn/retry model, and
-straight-line revenue recognition only (partial refunds do not re-amortize
-the schedule).
+certification (the Elements form and PSP harness are implemented; provider
+keys are user-gated), no SSO/2FA/SCIM, no FX conversion, no PITR/failover,
+no ML retry-timing or fraud model (the churn model is evaluated, review-gated,
+versioned and served as an advisory secondary signal; the rule score remains
+primary), straight-line revenue recognition only (partial refunds now
+re-amortize the remaining schedule prospectively), linear usage pricing only,
+and no admin-panel UI for the churn-model lifecycle (API/CLI only).

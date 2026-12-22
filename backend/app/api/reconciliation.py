@@ -32,7 +32,8 @@ def import_statement(
     session: Annotated[Session, Depends(get_db)],
     actor: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.staff))],
 ) -> StatementDetailOut:
-    """Import a bank-statement CSV; matched rows become manual payments."""
+    """Import a bank statement (CSV, camt.053 XML or OFX); matched rows
+    become manual payments."""
     service = ReconciliationService(session)
     statement, rows = service.import_statement(
         actor=actor, filename=payload.filename, content=payload.content

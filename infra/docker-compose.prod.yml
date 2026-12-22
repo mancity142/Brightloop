@@ -95,6 +95,9 @@ services:
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      # Alertmanager -> backend alert log (Sprint 4). Empty disables the
+      # receiver (503); set the same value on the alertmanager service.
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
       LOG_LEVEL: INFO
       # Read-only rootfs: give libraries a writable home/tmp and stop Python
       # from trying to write __pycache__ under /app.
@@ -312,10 +315,13 @@ services:
         ipv4_address: 172.28.0.51
 
   # Alertmanager routes fired alerts to real destinations. With
-  # ALERT_EMAIL_TO + ALERT_SMTP_SMARTHOST set it renders the email
-  # template (staging points at Mailpit; a real deployment points at its
-  # provider); otherwise it keeps the shipped no-op receiver, so missing
-  # delivery stays visible instead of silently failing.
+  # ALERT_WEBHOOK_URL + ALERT_WEBHOOK_TOKEN set it renders the webhook
+  # template (Sprint 4: POSTs to the backend alert log, replayable at
+  # GET /api/v1/admin/alerts). Else with ALERT_EMAIL_TO +
+  # ALERT_SMTP_SMARTHOST set it renders the email template (staging points at
+  # Mailpit; a real deployment points at its provider); otherwise it keeps
+  # the shipped no-op receiver, so missing delivery stays visible instead of
+  # silently failing. Webhook wins when both pairs are set.
   alertmanager:
     image: prom/alertmanager:latest
     profiles: ["monitoring"]
@@ -325,9 +331,12 @@ services:
       ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
       ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-alerts@brightloop.invalid}
       ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./monitoring/alertmanager-email.tmpl.yml:/etc/alertmanager/alertmanager-email.tmpl.yml:ro
+      - ./monitoring/alertmanager-webhook.tmpl.yml:/etc/alertmanager/alertmanager-webhook.tmpl.yml:ro
       - ./monitoring/alertmanager-entrypoint.sh:/etc/alertmanager/alertmanager-entrypoint.sh:ro
       - alertmanagerdata:/alertmanager
     ports:

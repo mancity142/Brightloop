@@ -4502,3 +4502,139 @@ and Sprint 2 invariants are unchanged.
   now freezes `app.services.forecast_backtest.utcnow` to the test's fixed
   `NOW` so its train/test split no longer drifts with the wall clock.
 
+## Phase 80 - Sprint 4: ML lifecycle, hardening and PSP readiness (2026-12-22)
+
+Raises Data/ML from 6.5 to 9/10 by turning the churn evaluation into a
+review-gated, versioned, monitored model lifecycle, makes dunning recovery
+causal with a persisted holdout, and closes the Section 7 caveats that were
+engineering work. Migrations `0042_churn_model_lifecycle`,
+`0043_revenue_adjustments`, `0044_dunning_holdout_arm`, `0045_login_lockouts`
+and `0046_alert_events` are additive and reversible. See
+`docs/SPRINT4_REPORT.md` for the full report, scorecard, Tier 1/2/3 realism
+and novelty analysis.
+
+**What changed**
+
+- **Churn model lifecycle (0042).** `churn_model_artifacts` stores immutable
+  versioned pure-Python logistic artifacts (scaler, weights, bias, metrics,
+  score-bin reference; partial unique index allows one active); activation is
+  admin-only and requires a sufficient run with `promotion_recommended` plus
+  an effective `promote` review (latest amendment wins); `run.served` becomes
+  true. `churn_prediction_logs` stores daily predictions written only by the
+  snapshot job (`ON CONFLICT DO NOTHING`), never on GET. The rule score stays
+  primary and the model probability is advisory `model_details`. Drift
+  monitoring reads committed rows: PSI (warn 0.10, drift 0.25), feature-mean
+  shift (1.0 SD), calibration Brier after 20 matured outcomes. Routes:
+  `POST /admin/churn-risk/evaluation/runs/{id}/activate`,
+  `GET /admin/churn-risk/model`, `GET /admin/churn-risk/models`,
+  `POST /admin/churn-risk/model/deactivate`; CLI
+  `python -m app.scripts.churn_model train|status|activate|deactivate` uses
+  the same review gate (`train` never activates). No admin-panel UI ships for
+  this lifecycle (API/CLI only).
+- **Partial-refund revenue re-amortization (0043).** Each refund allocation
+  calls `RevenueRecognitionService.adjust_for_refund`: the contract total
+  drops by the refund, elapsed months keep recognized revenue, future months
+  are re-amortized by calendar duration with cumulative integer allocation,
+  and an over-refund reduces recognized revenue from the most recent elapsed
+  month backwards. One immutable `revenue_schedule_adjustments` row per
+  refund (idempotent by refund id), audit-triggered, counter
+  `bl_revenue_schedule_adjustments_total`.
+- **Dunning holdout and causal lift (0044).** `DUNNING_HOLDOUT_PERCENT`
+  (default 10, 0 disables, tests force 0) assigns invoices to a no-dunning
+  control arm by `sha256("dunning-holdout:{invoice_id}")[:4] % 100 < percent`
+  and persists the arm on the invoice at first ladder encounter (immutability
+  trigger allow-list widened for that column). Control invoices get no retry,
+  reminder, final notice, usage invoice or suspension. The recovery report
+  compares arms and reports treated-minus-control lift with a two-sided
+  Fisher exact p-value (normal approximation above 5,000 invoices), with
+  explicit non-causal labelling for pre-holdout invoices.
+- **Strict CSRF and DB-backed lockout (0045).** Cookie-authenticated unsafe
+  requests with neither `Origin` nor `Referer` are rejected `403
+  csrf_origin_rejected`; tests send `Origin: http://testserver` and the
+  Playwright backend sets `CORS_ORIGINS=http://localhost:5174`. Login lockout
+  moved from the rate-limiter store into `login_lockouts` (normalized email,
+  5 failures / 15 min default, lock/clear audit-triggered, separate short
+  commit so a failed response cannot roll it back).
+- **Reconciliation formats.** `app/services/statement_parsers.py` detects
+  CAMT.053 XML and OFX/QFX by content and converts amounts exactly with the
+  ISO 4217 exponent; only booked credits become rows, debits/pending are
+  skipped, excess precision and DTD/ENTITY are rejected; upload UI accepts
+  `.csv/.xml/.ofx/.qfx`.
+- **Stripe Elements + PSP readiness.** `STRIPE_PUBLISHABLE_KEY` (must start
+  `pk_` or startup fails) plus `STRIPE_SECRET_KEY` enable
+  `GET /api/v1/payment-methods/config` and the portal's Stripe Card Element
+  (Stripe.js v3 loaded lazily; only `pm_...` + brand/last4/expiry posted);
+  token paste remains the fallback when disabled or when Stripe.js fails.
+  `infra/psp/verify_sandbox.py` is a read-only credential harness with
+  SKIP/PASS/FAIL exit codes 2/0/1, live-key refusal without `--allow-live`,
+  env-file precedence and no secret output. `docs/PSP_CERTIFICATION.md` is the
+  runbook with a 12-item checklist. **No live sandbox run happened** (no
+  provider keys; harness prints SKIP and exits 2).
+- **Alert webhook receiver (0046).** `POST /api/v1/alerts/webhook` accepts
+  Alertmanager v4 notifications with bearer `ALERT_WEBHOOK_TOKEN`
+  (constant-time; unset -> 503 `alert_webhook_disabled`, wrong -> 401), stores
+  alerts in `alert_events` deduped on `(fingerprint, status, starts_at)` with
+  firing/resolved as separate rows, derived fingerprints when missing and Go
+  zero `endsAt` as NULL, and counts
+  `bl_alert_webhooks_total{result=ingested|partial|duplicate|rejected}`.
+  Staff read newest-first via `GET /api/v1/admin/alerts` (filters, pagination).
+  Alertmanager precedence is webhook (`ALERT_WEBHOOK_URL` +
+  `ALERT_WEBHOOK_TOKEN`) > email > no-op; half-configured pairs fall through;
+  `Watchdog` has its own no-op receiver. `amtool check-config` accepts the
+  rendered template. A live local drill (one Alertmanager container + local
+  backend on the scale DB, 2026-12-21) stored the `firing` row (202 at
+  19:03:44 UTC after the 30 s group_wait) and a later `resolved` row
+  (received 19:08:44 UTC, `ends_at` 19:08:14 UTC, same fingerprint), both
+  readable through the admin API. This was not the full compose monitoring
+  profile with Prometheus rules, and there is no paging.
+- **Drift and CI.** Fixed existing Alembic metadata drift; migrations
+  0042-0046 round-trip on a fresh database. CI now runs `alembic upgrade head
+  && alembic check` before pytest, runs the Sprint 4 churn-model and holdout
+  tests in the `ml` job, and validates the rendered webhook Alertmanager
+  template, entrypoint syntax and harness compilation in `infra`.
+- **Local load test measured.** `infra/loadtest/loadtest.py` against one
+  local uvicorn + seeded `brightloop_scale` (10,000 subscriptions / 20,000
+  invoices), 20 concurrent workers for 30 s: 1,830 requests in 30.8 s
+  (59.5 req/s), p50 296 ms / p95 614 ms / p99 719 ms / max 823 ms, all HTTP
+  200, 0 errors. Single-node local end-to-end check, not a remote capacity
+  proof.
+
+**Verification (measured)**
+
+- **Backend tests**: 780 passed with `pytest -q --cov=app
+  --cov-report=term` (exit 0); coverage **94.74%** (11,449 statements, 602
+  missed) against the 92% gate.
+- **Static checks**: `ruff check app tests alembic` clean; `mypy app` clean
+  (163 source files); `git diff --check` clean;
+  `python scripts/check_secrets.py` clean over tracked files.
+- **Frontend**: 73 vitest tests passed (32 suites, 12 test files);
+  `tsc --noEmit` clean; `npm run build` succeeds. New
+  `src/lib/stripe.test.ts` (4) and `CustomerPaymentMethodsStripe.test.tsx` (4);
+  `src/lib/upload.test.ts` extended.
+- **E2E**: 20 Playwright tests passed (20/20, 1.1 min) against a freshly
+  migrated and seeded `brightloop_e2e` database, with a dedicated local
+  Mailpit (host port 1026): direct API calls in E2E now send the explicit
+  `Origin: http://localhost:5174` header that strict CSRF requires, and the
+  earlier full-run flake came from an unrelated slow Mailpit squatting on the
+  default SMTP port 1025 (the post-commit invoice email took 17.6 s against
+  the 10 s expect timeout).
+- **Migrations**: fresh database `alembic upgrade head` reaches
+  `0046_alert_events`; `alembic check` is clean; downgrade to
+  `0041_audit_users_webhooks`, re-upgrade to head and a second `alembic check`
+  are all clean, and 0042-0046 were also downgraded and re-upgraded during
+  their build verification.
+- **Live alert drill**: measured 2026-12-21, see above and
+  `docs/OPERATIONS.md`.
+- **PSP harness**: without keys prints `[SKIP]` for both gateways, exit 2
+  (this is the expected user-gated state, not a certification).
+
+**Honest gaps after Sprint 4**: live PSP sandbox certification and live keys
+(user-gated); real-browser Stripe Elements check against real Stripe.js
+(user-gated); model lifecycle has no admin UI, auto-retrain, one-click
+rollback or production telemetry/retention-lift evidence; dunning holdout is
+per-invoice, starts empty, withholds control invoices from suspension by
+design; reconciliation has no MT940 or bank API; alert receiver stores
+notifications but does not page, and the live drill did not run the full
+monitoring profile; `alert_events` and `login_lockouts` have no retention job;
+usage pricing stays linear, English-only, no FX; no multi-tenancy, SSO, 2FA or
+SCIM; no remote/multi-replica load test or PITR/failover.

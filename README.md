@@ -9,15 +9,19 @@ customer portal.
 > Status: **Stage E complete (phases 32-36)**, plus application/ledger depth (Phase 56),
 > delivery/backups/E2E-in-CI (Phase 57), Sprint 1 correctness hardening (Phase 76),
 > Sprint 2 core specification completion and margin reporting (Phase 77),
-> variant inventory/seat reservations (Phase 78), and Sprint 3 market-leader
-> upgrades (Phase 79). See `docs/PROGRESS.md`, `docs/SPRINT3_REPORT.md` and
+> variant inventory/seat reservations (Phase 78), Sprint 3 market-leader
+> upgrades (Phase 79), and Sprint 4 ML lifecycle, financial/security hardening
+> and PSP readiness (Phase 80). See `docs/PROGRESS.md`,
+> `docs/SPRINT3_REPORT.md`, `docs/SPRINT4_REPORT.md` and
 > `docs/STAGE_E_REPORT.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Data model: `docs/ER_DIAGRAM.md`
 - Decisions log: `docs/DECISIONS.md`
 - Operations runbook: `docs/OPERATIONS.md`
-- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Phase 79)
+- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4)
+- PSP certification runbook & harness: `docs/PSP_CERTIFICATION.md`,
+  `infra/psp/verify_sandbox.py`
 
 ## Quick start (dev)
 
@@ -58,11 +62,31 @@ uv run train_churn.py
 `experiments/ml/` is a Phase 9 research spike kept deliberately outside the
 API, worker, UI, CI and Dependabot. On the synthetic seed the baseline scored
 ROC AUC 0.55 and churn-class precision 0.188, so nothing here may influence
-invoices, pricing, dunning or access. ML churn scoring and dunning
-optimisation are **Phase 2 roadmap items**, gated on live production
-telemetry and an out-of-sample lift over the rule-based baseline.
+invoices, pricing, dunning or access. The production churn model path is the
+separate, review-gated Sprint 4 lifecycle in the backend: an admin can
+activate only an immutable artifact built from a sufficient evaluation run
+with an effective `promote` review, and even then the rule score stays
+primary while the model probability is advisory (`model_details`). No live
+provider keys or production telemetry have exercised it yet.
 
 See `experiments/ml/README.md` for scope and honesty notes.
+
+### Sprint 4 operations
+
+- **Churn model lifecycle (API/CLI):**
+  `python -m app.scripts.churn_model train --persist`, `status`,
+  `activate <run-id> --reviewer-email ...`, `deactivate --reviewer-email ...`
+  (the CLI enforces the same admin + `promote` review gate as the API).
+- **PSP sandbox harness (read-only):**
+  `python infra/psp/verify_sandbox.py --gateway all --env-file infra/.env`
+  (exit 0 all PASS, 1 any FAIL, 2 no FAIL but SKIP; without provider keys it
+  prints SKIP; see `docs/PSP_CERTIFICATION.md`).
+- **Local HTTP load test:**
+  `python infra/loadtest/loadtest.py --base-url http://127.0.0.1:8011 --email ... --password ...`
+  (single-node measurement tool, not a capacity SLA).
+- **Alert webhook receiver:** `POST /api/v1/alerts/webhook` with
+  `Authorization: Bearer $ALERT_WEBHOOK_TOKEN`; stored alerts are readable by
+  staff at `GET /api/v1/admin/alerts` (see `docs/OPERATIONS.md`).
 
 ## One-command demo (Phase 11)
 

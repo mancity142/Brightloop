@@ -1,4 +1,4 @@
-"""Evaluate a churn model against the Phase 64 rule on a time split (Phase 69).
+﻿"""Evaluate a churn model against the Phase 64 rule on a time split (Phase 69).
 
 The Phase 64 score is a hand-set rule. It is not allowed to be replaced by a
 model until the model beats it on *held-out, later* data (DECISIONS-071). This
@@ -46,8 +46,16 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.models.churn import ChurnRiskSnapshot
-from app.models.subscriptions import Subscription, SubscriptionStatus
+from app.models.subscriptions import Subscription
+from app.services.churn_labels import live_at as _live_at
+from app.services.churn_labels import service_end as _service_end
 from app.services.churn_service import tier_for
+from app.services.model_metrics import (
+    bin_index,
+    brier_score,
+    quantile_edges,
+    roc_auc,
+)
 
 HORIZON_DAYS = 30
 MIN_TRAIN_SNAPSHOTS = 20
@@ -215,35 +223,6 @@ def _feature_points(factors: object) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return points
-
-
-def _service_end(subscription: Subscription) -> datetime | None:
-    """When a subscription stops providing service, if it has stopped."""
-    ends: list[datetime] = []
-    if subscription.canceled_at is not None:
-        ends.append(subscription.canceled_at)
-    if subscription.cancel_at_period_end and subscription.current_period_end is not None:
-        ends.append(subscription.current_period_end)
-    if subscription.status == SubscriptionStatus.expired:
-        if subscription.current_period_end is not None:
-            ends.append(subscription.current_period_end)
-        else:
-            ends.append(subscription.updated_at)
-    if not ends and subscription.status in (
-        SubscriptionStatus.canceled,
-        SubscriptionStatus.expired,
-    ):
-        # Defensive: a canceled/expired row with no end timestamp must not look
-        # live forever.
-        ends.append(subscription.current_period_end or subscription.updated_at)
-    return min(ends) if ends else None
-
-
-def _live_at(subscription: Subscription, moment: datetime) -> bool:
-    if subscription.created_at > moment:
-        return False
-    end = _service_end(subscription)
-    return end is None or end > moment
 
 
 def _live_during_day(subscription: Subscription, day: date) -> bool:
@@ -575,6 +554,61 @@ def _drift(split: _Split) -> dict[str, Any]:
     }
 
 
+def _score_bin_reference(scores: list[float], edges: list[float]) -> list[float]:
+    if not scores:
+        return [0.0] * (len(edges) + 1)
+    counts = [0] * (len(edges) + 1)
+    for score in scores:
+        counts[bin_index(score, edges)] += 1
+    total = len(scores)
+    return [round(count / total, 6) for count in counts]
+
+
+def _model_details(model: _Model, split: _Split) -> dict[str, Any]:
+    """Everything needed to serve and monitor this exact fitted model.
+
+    ``coefficients`` are the standardized weights a human reads; ``weights``,
+    ``means`` and ``stds`` are what the linear predictor actually uses. The
+    score-bin reference distribution lets the monitoring job compute PSI
+    without access to the original training rows.
+    """
+    train_labels = [sample.churned for sample in split.train]
+    train_probabilities = [
+        _predict(model, sample.features) for sample in split.train
+    ]
+    test_labels = [sample.churned for sample in split.test]
+    test_probabilities = [sample.probability for sample in split.test]
+    train_scores = [float(sample.score) for sample in split.train]
+    edges = quantile_edges(train_scores)
+    return {
+        "coefficients": model.coefficients,
+        "intercept": round(model.bias, 6),
+        "train_churn_rate": model.train_churn_rate,
+        "features": list(FEATURE_NAMES),
+        "means": [round(value, 6) for value in model.means],
+        "stds": [round(value, 6) for value in model.stds],
+        "weights": [round(value, 6) for value in model.weights],
+        "bias": round(model.bias, 6),
+        "training_metrics": {
+            "roc_auc": roc_auc(train_labels, train_probabilities),
+            "brier_score": brier_score(train_labels, train_probabilities),
+            "average_predicted_probability": (
+                round(sum(train_probabilities) / len(train_probabilities), 6)
+                if train_probabilities
+                else None
+            ),
+            "train_churn_rate": model.train_churn_rate,
+            "test_churn_rate": (
+                round(sum(test_labels) / len(test_labels), 6) if test_labels else None
+            ),
+            "holdout_roc_auc": roc_auc(test_labels, test_probabilities),
+            "holdout_brier_score": brier_score(test_labels, test_probabilities),
+        },
+        "score_bin_edges": [round(edge, 6) for edge in edges],
+        "score_bin_reference": _score_bin_reference(train_scores, edges),
+    }
+
+
 class ChurnEvaluationService:
     def __init__(self, session: Session, *, now: datetime | None = None) -> None:
         self._session = session
@@ -766,12 +800,7 @@ class ChurnEvaluationService:
             "model_details": (
                 None
                 if model is None
-                else {
-                    "coefficients": model.coefficients,
-                    "intercept": round(model.bias, 6),
-                    "train_churn_rate": model.train_churn_rate,
-                    "features": list(FEATURE_NAMES),
-                }
+                else _model_details(model, split)
             ),
             "precision_at_k_improvement": improvement,
             "promotion_recommended": promotion,
@@ -781,10 +810,12 @@ class ChurnEvaluationService:
             "note": (
                 "Trains on earlier snapshot days and scores on later ones, only "
                 "where the outcome window has elapsed. The model is fitted "
-                "in-process for this report and is never persisted or served. "
-                "Promotion also requires real production telemetry and a "
-                "monitoring plan; a synthetic seed can make either side win by "
-                "noise."
+                "in-process for this report. It is served only after an admin "
+                "promotes the run and activates it as a versioned artifact "
+                "(Sprint 4); the rule score remains the primary output and the "
+                "model probability is advisory beside it. A synthetic seed can "
+                "make either side win by noise, so production promotion also "
+                "needs real telemetry and drift monitoring."
             ),
         }
 

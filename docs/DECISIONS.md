@@ -4112,3 +4112,345 @@ partial refunds reduce invoice balances and issue credit notes but do not
 prospectively re-amortize the revenue recognition schedule (only a full refund
 deletes it); the benchmark is a local single-node service-layer measurement,
 not a network load test.
+
+---
+
+## DECISIONS-089 - Serve a review-gated, versioned churn model as advisory only, with prediction logging confined to the daily job (Sprint 4)
+
+**Context**: Phases 69-72 built the time-split churn evaluation, immutable
+runs, admin reviews and amendments, and drift-aware alerts, but the model was
+never persisted or served (`served` was always false). The rule score remains
+the product's primary signal and the evaluation only permits `promote` on a
+sufficient run that beat the rule out of sample.
+
+**Decision**:
+1. **Two tables (migration `0042_churn_model_lifecycle`).**
+   `churn_model_artifacts` stores immutable versioned model payloads
+   (`version` unique, `run_id` unique, `algorithm`, `features`, `artifact`,
+   `metrics`, `active`, creator/activator, timestamps) with a partial unique
+   index permitting at most one `active = true` row; the table joins
+   `AUDITED_TABLES` through the standard row-change trigger.
+   `churn_prediction_logs` stores one row per `(customer, snapshot_date,
+   model)` (unique constraint `uq_churn_prediction_customer_day_model`) with
+   `rule_score`, `probability` and the feature vector.
+2. **Activation is admin-only and cannot bypass the review gate.**
+   `ChurnModelService.activate(run_id, actor=admin)` requires the run to be
+   sufficient and `promotion_recommended`, requires the *effective* review
+   decision to be `promote` (the latest amendment wins, matching the review
+   UI), refuses a second artifact for the same run, and requires the run's
+   `model_details` to carry an expected-length scaler (`means`, `stds`),
+   `weights` and `bias`. Version format is
+   `churn-logreg-{UTC as_of date}-{run id first 8}`. Activating deactivates
+   the previous active artifact in the same transaction, sets `run.served =
+   true`, and increments `bl_churn_model_activations_total`. The artifact is
+   plain JSON scalars with pure-Python inference - no pickle/joblib.
+3. **Rule stays primary; the model is advisory.** When an artifact is
+   active, scoring attaches `model: {version, probability}` (and the feature
+   vector used) to the rule score; it never changes the rule score, tier,
+   suggested action, invoices, dunning or access. Deactivation returns
+   scoring to rule-only and keeps the artifact in history.
+4. **Predictions are logged only by the daily snapshot job.** The snapshot
+   path writes prediction rows with `ON CONFLICT DO NOTHING` on the
+   customer/day/model unique constraint; GET endpoints remain side-effect
+   free, so reads cannot inflate the drift sample.
+5. **Monitoring reads committed rows.** The drift report compares logged
+   probabilities/features against the artifact's training reference:
+   PSI >= 0.10 warns and >= 0.25 is drift; a feature mean shift >= 1.0
+   standard deviation is drift; minimum 10 predictions to report drift and 20
+   matured outcomes to report calibration (Brier).
+6. **CLI uses the same gate.** `python -m app.scripts.churn_model train
+   [--persist] | status | activate <run-id> --reviewer-email ... |
+   deactivate --reviewer-email ...`; `train` never activates, and the
+   reviewer must be an admin user. New API routes: `POST
+   /admin/churn-risk/evaluation/runs/{id}/activate`, `GET
+   /admin/churn-risk/model`, `GET /admin/churn-risk/models`, `POST
+   /admin/churn-risk/model/deactivate`.
+
+**Alternatives**: (a) auto-activate on `promote` - rejected: statistical
+review and deployment approval are separate decisions; (b) replace the rule
+score with the model - rejected: no production telemetry or retention-lift
+evidence, and a regression would silently change tiers; (c) pickle/joblib
+artifact - rejected: unsafe deserialization and library-version fragility;
+(d) log predictions on each read - rejected: writes on GET and biased drift
+samples; (e) mutable artifact rows - rejected: the audit trail must show
+exactly which weights were served.
+
+**Honest gaps**: no admin-panel UI for the lifecycle (API/CLI only); no
+scheduled automatic retraining loop; no one-click rollback to a previous
+artifact (deactivate, then re-activate an older run's artifact - one artifact
+per run); no production telemetry and no evidence that acting on the model
+improves retention; the model uses the same rule/usage features available to
+the evaluation, not raw invoice/payment or engagement features.
+
+---
+
+## DECISIONS-090 - Make dunning recovery causal with a persisted holdout arm, and re-amortize revenue schedules after partial refunds (Sprint 4)
+
+**Context**: the Phase 65 recovery report was observational (no control
+group), so it could show a signal but never lift. Sprint 3 partial refunds
+reduced invoice balances and issued credit notes but left the straight-line
+revenue recognition schedule untouched (only a full refund deleted it), which
+overstated deferred revenue after a partial refund.
+
+**Decision**:
+1. **Randomized dunning holdout (migration `0044_dunning_holdout_arm`).**
+   `DUNNING_HOLDOUT_PERCENT` (default 10, allowed 0-50, 0 disables; tests run
+   with 0) assigns an invoice to the no-dunning control arm when
+   `int(sha256("dunning-holdout:{invoice_id}")[:4] big-endian) % 100 <
+   percent`. The arm is persisted on `invoices.dunning_holdout` the first
+   time the ladder sees the invoice, so later percentage changes never
+   re-shuffle history; the invoice immutability trigger's allow-list is
+   widened for that column only in the same migration. Control invoices
+   receive no retry, reminder, final notice or suspension. The split is per
+   invoice, not per customer.
+2. **Causal recovery report.** The recovery report gains a `holdout` block
+   with treated and control arms, recovery rates, absolute lift
+   (treated - control), relative lift, and a two-sided Fisher exact p-value
+   (pooled normal approximation above 5,000 invoices). Invoices the ladder has
+   never seen use the hash-derived arm and are labelled as such; historical
+   pre-holdout invoices have no persisted arm, so the report states that the
+   split is not causal there. The comparison measures the ladder's effect on
+   cash recovery, not retention: control invoices are not suspended.
+3. **Partial-refund re-amortization (migration
+   `0043_revenue_adjustments`).** Every refund allocation calls
+   `RevenueRecognitionService.adjust_for_refund` inside the refund
+   transaction. One immutable `revenue_schedule_adjustments` row per refund
+   records amount, total/recognized/deferred before and after, and any
+   contra-revenue reduction; the refund id makes it idempotent; the table has
+   the audit trigger and the counter `bl_revenue_schedule_adjustments_total`.
+   The new contract total is `max(old_total - refund_amount, 0)`; elapsed
+   months keep their recognized amounts; future months are re-amortized by
+   calendar duration with cumulative integer allocation so the schedule sums
+   exactly to the new total; if the refund exceeds the unrecognized balance
+   the future months go to zero and the excess reduces recognized revenue
+   from the most recent elapsed month backwards. CHECK constraints keep every
+   figure non-negative. Full refunds still delete the schedule when the
+   invoice reopens.
+
+**Alternatives**: (a) per-customer holdout - rejected: two invoices of one
+customer could land in different arms and power is lower; (b) compute the
+holdout arm on the fly - rejected: changing the percentage would rewrite
+history; (c) rebuild the recognition schedule from scratch after a refund -
+rejected: rewrites recognized history and destroys the audit trail;
+(d) leave partial refunds as a known overstatement - rejected: reported
+deferred revenue would be wrong; (e) hold control invoices indefinitely
+without telling the operator - rejected: the default is explicit and
+configurable and the report prints the percentage in force.
+
+**Honest gaps**: the holdout withholds collection from real invoices by
+design and therefore has a real cash cost; it starts empty on deployments
+with existing overdue invoices; per-invoice assignment can split one
+customer's invoices across arms; control invoices are not suspended, so the
+measurement is cash recovery, not retention; the forecast backtest of the
+dunning input still reads the observational recovery rate, not the holdout
+lift.
+
+---
+
+## DECISIONS-091 - Parse CAMT.053 and OFX statements by content with exact minor-unit conversion (Sprint 4)
+
+**Context**: reconciliation imported only the documented CSV contract
+(`date, description, amount_minor, currency`), so real bank exports in ISO
+20022 camt.053 XML or OFX could not be uploaded.
+
+**Decision**: `app/services/statement_parsers.py` translates CAMT.053 and OFX
+into the same row tuple the CSV parser produces (`line_number, occurred_on,
+description, amount_minor, currency`) before matching, duplicate detection
+and payment recording run unchanged in `ReconciliationService`. Format is
+detected from content, not filename: OFX when the head starts `OFXHEADER:`,
+matches `<?OFX`, starts `<OFX ` or contains `<OFX`; otherwise leading `<` is
+camt.053 XML; everything else uses the CSV parser. Rules for XML/OFX: only
+booked credits become rows (debits and pending entries are skipped, not
+turned into negative or fake rows); amounts are parsed as `Decimal` and
+converted exactly with the currency's ISO 4217 exponent (default 2; explicit
+0-decimal and 3-decimal sets such as JPY and KWD); more decimal places than
+the exponent allows is a validation error, never rounded; a statement with
+no eligible credits is a validation error; XML DTD/entity declarations are
+rejected before parsing and only the standard library parser is used, with
+elements matched by local name across camt.053 versions; OFX uses a tolerant
+token tokenizer for both SGML (unclosed leaves) and XML 2.x, with `CURDEF`
+for currency, `TRNAMT` sign for credit/debit, `DTPOSTED` (falling back to
+`DTUSER`) for the date, and `NAME`/`MEMO` for the description. CAMT
+description combines `Ustrd` remittance text and `AddtlNtryInf`, falling back
+to end-to-end/transaction ids. `line_number` for XML/OFX is the 1-based
+ordinal of the eligible row. `ValidationError` remains HTTP 400. The admin
+upload UI accepts `.csv`, `.xml`, `.ofx` and `.qfx`.
+
+**Alternatives**: (a) MT940 - not built, still out of scope; (b) round
+sub-minor-unit precision - rejected: reconciliation must never invent or drop
+a minor unit; (c) separate endpoints per format - rejected: the upload
+contract stays one endpoint; (d) allow DTDs - rejected: entity-expansion
+risk for no benefit; (e) trust filenames - rejected: bank exports are
+frequently renamed.
+
+**Honest gaps**: no MT940, no bank API integration, no automatic FX (each
+statement line must carry a currency the platform knows); only booked
+credits are imported by design; description concatenation is heuristic and
+ambiguous rows still require manual review, as with CSV.
+
+---
+
+## DECISIONS-092 - Reject cookie-authenticated state changes with no origin evidence and move login lockout into PostgreSQL (Sprint 4)
+
+**Context**: Sprint 3 CSRF middleware rejected a cross-site `Origin` /
+`Referer` on unsafe cookie-authenticated requests but allowed requests that
+carried neither header. Account lockout used the rate-limiter store, which is
+per-process without Redis and lost on restart.
+
+**Decision**:
+1. **Strict CSRF.** In `CsrfMiddleware`, a cookie-authenticated unsafe request
+   with neither `Origin` nor `Referer` is now rejected `403
+   csrf_origin_rejected` (logged with `reason=missing_origin`), as is a
+   mismatched origin (`reason=origin_mismatch`). Allowed origins remain the
+   configured `CORS_ORIGINS` plus the request's own scheme/host. Safe methods
+   and requests without a session cookie (bearer-token / webhook routes) are
+   unaffected. The test fixture sends `Origin: http://testserver` and the
+   Playwright stack sets `CORS_ORIGINS=http://localhost:5174`.
+2. **DB-backed lockout (migration `0045_login_lockouts`).** One
+   `login_lockouts` row per normalized email stores `failed_attempts`,
+   `window_started_at`, `locked_until` and `last_failed_at`. Five failures in
+   the window (`LOGIN_LOCKOUT_ATTEMPTS`) set `locked_until = now +
+   LOGIN_LOCKOUT_SECONDS` (900 s default); a successful login deletes the
+   row; lock and clear changes are captured by the standard audit trigger.
+   The lockout update commits in its own short session before the failed
+   login response, so a request rollback cannot lose the counter. Exceeding
+   the lock returns `429` with `Retry-After`.
+
+**Alternatives**: (a) CSRF tokens - rejected as in Sprint 3, but the
+missing-origin allowance was too weak and is removed; (b) keep the
+rate-limiter store - rejected: lockout must survive restarts and be shared
+across workers without requiring Redis; (c) per-IP-only lockout - rejected:
+does not protect a targeted account across IPs (the rate limiter still
+throttles per IP + email); (d) in-memory lockout - rejected: lost on restart.
+
+**Honest gaps**: per-email lockout can be abused to deny a known account for
+the lockout window (mitigated only by the per-IP rate limiter and the
+operator-tunable window); non-browser API clients that use cookies must now
+send `Origin`; lockout state is not automatically purged (rows are removed on
+successful login, and stale rows are inert once the window has passed); no
+TOTP/SSO/SCIM.
+
+---
+
+## DECISIONS-093 - Gate the Stripe Elements attach flow on both keys, fail closed on a non-publishable key, and ship a read-only PSP harness (Sprint 4)
+
+**Context**: Sprint 3 saved payment methods were attached only by pasting a
+gateway-produced token; the public report flagged the missing hosted card
+widget and the absence of live PSP sandbox certification.
+
+**Decision**:
+1. **Config and fail-closed guard.** New non-secret setting
+   `STRIPE_PUBLISHABLE_KEY`. `get_settings()` raises `RuntimeError` at
+   startup if the value is non-empty and does not start with `pk_`, so a
+   secret key (`sk_...`) or placeholder cannot be shipped to browsers.
+2. **`GET /api/v1/payment-methods/config`** (signed-in users only) returns
+   `{stripe_elements_enabled, stripe_publishable_key, token_attach_enabled:
+   true}`. Elements is enabled - and the publishable key exposed - only when
+   both `STRIPE_PUBLISHABLE_KEY` and `STRIPE_SECRET_KEY` are configured;
+   otherwise the key is `null` and the portal keeps token paste. The secret
+   key never appears in the response.
+3. **Portal Elements form.** `frontend/src/lib/stripe.ts` lazily injects
+   `https://js.stripe.com/v3` once (shared in-flight promise, script removed
+   on error, already-present `window.Stripe` reused) only when the config
+   enables Elements. `CustomerPaymentMethods.tsx` mounts Stripe's Card
+   Element into a host `<div>`, calls
+   `stripe.createPaymentMethod({type: "card", card})`, and posts only
+   `{gateway: "stripe", gateway_method_id: pm_..., brand, last4, exp_month,
+   exp_year, make_default}` to `POST /api/v1/payment-methods`. The app never
+   renders card-number or CVV inputs itself; the token-paste form stays
+   available, including as a fallback when Stripe.js fails to initialize.
+4. **Read-only sandbox harness.** `infra/psp/verify_sandbox.py` reads the six
+   gateway env vars (process env overrides `--env-file`), checks key-prefix
+   mode agreement, refuses live keys unless `--allow-live`, and performs one
+   read-only GET per configured gateway (Stripe `GET /v1/balance`, requiring
+   `object: "balance"` and `livemode` matching the key mode; Razorpay `GET
+   /v1/payments?count=1`, requiring `entity: "collection"`). It never prints
+   secrets and never creates charges, orders, links, refunds or webhooks.
+   Exit codes: 0 all PASS, 1 any FAIL, 2 nothing failed but something SKIPped
+   (keys absent). `docs/PSP_CERTIFICATION.md` is the runbook with a
+   12-item evidence checklist and an explicit out-of-scope list.
+5. **CI** runs `py_compile` on the harness and validates the alertmanager
+   webhook template alongside the existing infra checks.
+
+**Alternatives**: (a) build the publishable key into the frontend bundle -
+rejected: cannot be toggled by deployment configuration; (b) always load
+Stripe.js - rejected: a third-party request in deployments that use token
+paste or another gateway; (c) accept a secret key in the publishable slot -
+rejected: fails closed at startup; (d) have the harness create test charges
+to "certify" - rejected: not read-only and not safe by default.
+
+**Honest gaps**: live sandbox certification has not run - without provider
+keys the harness prints `SKIP` and exits 2, and that is not a pass; Stripe
+Elements is Stripe-only (Razorpay still attaches by token paste); the
+Elements form is unit/component tested with a mocked Stripe.js, not exercised
+in a real browser against real Stripe.js; PCI-DSS scope, KYC and provider
+onboarding remain the operator's responsibility.
+
+---
+
+## DECISIONS-094 - Receive Alertmanager notifications through an authenticated, deduplicated webhook stored in PostgreSQL (Sprint 4)
+
+**Context**: Phase 57 made alert delivery real via email when
+`ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` were set, and Phase 60 added a
+no-op `Watchdog` receiver, but there was no webhook receiver and stored
+notifications were not queryable.
+
+**Decision**:
+1. **Receiver `POST /api/v1/alerts/webhook`** (migration
+   `0046_alert_events`). No session cookie and no CSRF origin requirement: it
+   authenticates with `Authorization: Bearer <ALERT_WEBHOOK_TOKEN>` using a
+   constant-time compare. If the token is unset the endpoint answers `503
+   service_unavailable` (`reason: alert_webhook_disabled`) rather than
+   accepting unauthenticated alerts; a missing or wrong token answers `401`.
+2. **Storage and dedup.** The Alertmanager v4 payload's alerts are stored in
+   `alert_events` (receiver, `status` firing/resolved, alertname, severity,
+   fingerprint, `starts_at`, `ends_at`, `group_key`, `labels`,
+   `annotations`, `generator_url`, identity `seq`, `received_at`). A unique
+   constraint on `(fingerprint, status, starts_at)` with `ON CONFLICT DO
+   NOTHING` makes repeated notifications of the same alert idempotent while a
+   firing and a later resolved notification are separate rows sharing the
+   fingerprint. Missing fingerprints are derived as the first 16 hex chars of
+   sha256 over sorted labels; Go's zero `endsAt` (year <= 1) is stored as
+   `NULL`. The endpoint answers `202` with `{received, ingested,
+   duplicates}` and increments
+   `bl_alert_webhooks_total{result=ingested|partial|duplicate|rejected}`.
+   `alert_events` is deliberately not in `AUDITED_TABLES` (operational
+   notifications, not money/state).
+3. **Read side.** `GET /api/v1/admin/alerts` (staff/admin) returns
+   newest-first rows ordered by `(received_at desc, seq desc)` with
+   `status`/`alertname` filters and `limit`/`offset` pagination, plus
+   `total`.
+4. **Alertmanager routing.** `infra/monitoring/alertmanager-webhook.tmpl.yml`
+   and `alertmanager-entrypoint.sh` render a template selecting the webhook
+   receiver when `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN` are set, email
+   when `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` are set, otherwise the
+   existing no-op receiver; half-configured pairs fall through. `Watchdog` is
+   routed to its own no-op receiver in every config. Compose dev/prod passes
+   the new variables.
+5. **Validation measured.** `amtool check-config` reports SUCCESS on the
+   rendered webhook template; the offline test suite covers
+   auth/disabled/401, firing + dedup, resolved rows, derived fingerprints,
+   partial batches, malformed payloads and admin filters. A live drill on
+   2026-12-21 ran `prom/alertmanager:latest` with the rendered template
+   against a local backend: a synthetic firing alert posted 19:03:09 UTC was
+   delivered after the 30 s `group_wait`, accepted `202` at 19:03:44, and
+   stored as a `firing` row; the resolved notification arrived on the 5 min
+   `group_interval` (received 19:08:44, `ends_at` 19:08:14, same fingerprint)
+   and was stored as a `resolved` row; both were readable via
+   `GET /api/v1/admin/alerts`. This was one Alertmanager container plus a
+   local backend, not the full compose monitoring profile with Prometheus
+   alert rules.
+
+**Alternatives**: (a) email-only - kept as fallback, but mailboxes are not
+queryable; (b) HMAC signature - rejected: Alertmanager's webhook config has
+no native signing, so a shared bearer token over TLS or a private network is
+the provided mechanism; (c) keep notifications in Prometheus only -
+rejected: no history of who fired/resolved when; (d) audit `alert_events` -
+rejected: alerts are operational telemetry, not financial/state changes.
+
+**Honest gaps**: the receiver stores notifications and does not page; there
+is no PagerDuty/Slack fan-out; the live drill did not run the full monitoring
+compose profile with Prometheus rules; the webhook template sets
+`require_tls: false` for the local/staging target and a production
+deployment should terminate TLS in front of the backend (or keep the channel
+private); `alert_events` has no retention/pruning job yet.
