@@ -12,6 +12,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -109,6 +110,11 @@ class Invoice(Base):
     sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Dunning holdout arm (Sprint 4), assigned once on the first ladder
+    # encounter and kept stable afterwards: ``True`` means the invoice is in
+    # the no-dunning control arm, ``False`` the treated arm, ``NULL`` not yet
+    # seen by the ladder (the recovery report then derives it from the hash).
+    dunning_holdout: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     # Immutable financial document snapshot, written at issuance (Phase 56).
     # PDF rendering reads only this object: later catalog/customer edits can

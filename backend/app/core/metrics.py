@@ -119,6 +119,8 @@ _counter_docs: dict[str, str] = {
     "bl_webhooks_total": "Gateway webhook outcomes by gateway and result "
     "(applied | failed | replay | rejected).",
     "bl_email_send_total": "Outbound email attempts by result (sent | failed).",
+    "bl_alert_webhooks_total": "Alertmanager webhook deliveries by result "
+    "(ingested | partial | duplicate | rejected).",
 }
 
 _domain_counters: dict[tuple[str, tuple[tuple[str, str], ...]], int] = defaultdict(int)

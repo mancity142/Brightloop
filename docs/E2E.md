@@ -11,9 +11,14 @@ The suite runs on **dedicated ports** - frontend `5174`, backend `8010`
 limits). You can run E2E while `npm run dev` or the demo stack is up.
 
 The Playwright config also gives the dedicated backend
-`CORS_ORIGINS=http://localhost:5174`, so Sprint 3's CSRF origin check accepts
+`CORS_ORIGINS=http://localhost:5174`, so the CSRF origin check accepts
 cookie-authenticated unsafe requests from the E2E frontend origin (and only
 that origin; the default dev allow-list stays on `http://localhost:5173`).
+Since Sprint 4 a cookie-authenticated unsafe request with neither `Origin`
+nor `Referer` is rejected, so direct API calls made through Playwright's
+`request` fixture (which is not a browser fetch) send
+`Origin: http://localhost:5174` explicitly via `API_ORIGIN_HEADERS` in
+`e2e/helpers.ts`.
 
 ## Prerequisites
 
@@ -23,6 +28,12 @@ that origin; the default dev allow-list stays on `http://localhost:5173`).
   `uv run python -m app.scripts.seed` from `backend/`.
 - Playwright browsers installed once: `npx playwright install chromium`
   (from `frontend/`).
+- Nothing else on host port `1025`: the E2E backend's `SMTP_HOST`/`SMTP_PORT`
+  must reach the mail container above. Invoice emails are drained
+  synchronously after commit, so an unrelated slow SMTP server squatting on
+  `1025` (observed with another project's Mailpit) can stretch a UI action
+  past the 10 s Playwright expect timeout. Start the mail container or point
+  `SMTP_PORT` at a free Mailpit port.
 
 ## Running
 

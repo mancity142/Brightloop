@@ -19,6 +19,9 @@ os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "test-stripe-wh-secret")
 # enabled in every real environment (Phase 52).
 os.environ.setdefault("WEBHOOK_ALLOW_PRIVATE_HOSTS", "true")
 os.environ.setdefault("WEBHOOK_SECRET_ENCRYPTION_KEY", "test-webhook-encryption-key")
+# Dunning holdout defaults to 0 in tests so ladder assertions stay exact;
+# holdout-specific tests override the setting explicitly.
+os.environ.setdefault("DUNNING_HOLDOUT_PERCENT", "0")
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -92,6 +95,9 @@ def client(app: FastAPI) -> TestClient:
         conn.execute(text("CREATE SCHEMA public"))
     Base.metadata.create_all(engine)
     with TestClient(app) as test_client:
+        # Strict CSRF (Sprint 4): cookie-authenticated unsafe requests need an
+        # Origin/Referer. Tests act like a same-origin browser on the test host.
+        test_client.headers["Origin"] = "http://testserver"
         yield test_client
     with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE"))

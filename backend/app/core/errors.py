@@ -84,6 +84,12 @@ class GatewayError(AppError):
     status_code = status.HTTP_502_BAD_GATEWAY
 
 
+class ServiceUnavailableError(AppError):
+    """A capability is deliberately disabled because it is not configured."""
+    code = "service_unavailable"
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+
 def _error_body(code: str, message: str, details: dict | None) -> dict:
     return {
         "error": {

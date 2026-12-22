@@ -255,9 +255,12 @@ billing tables.
 - **Secrets are files on the host** (`infra/.env`), not a secrets manager.
   That includes `BACKUP_ENCRYPTION_PASSPHRASE`; losing it loses the remote
   backups.
-- **Alert email is the only delivery rail.** No webhook/PagerDuty receiver
-  ships, and the shipped SMTP template is plain (no STARTTLS/auth) for
-  Mailpit - adapt it for a real provider.
+- **Alert delivery is webhook-log, email, or no-op - none of them pages.**
+  With `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN` Alertmanager posts to the
+  backend receiver (`alert_events`, readable at `GET /api/v1/admin/alerts`);
+  with `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` it emails (the shipped SMTP
+  template is plain - no STARTTLS/auth - for Mailpit, so adapt it for a real
+  provider). No PagerDuty/Slack receiver or live dead-man's-switch ships.
 - **Off-site rail was proven against an ephemeral S3 mock**, not a live
   provider bucket; supply real credentials and run `drill_s3.sh` on the
   target account before relying on it.

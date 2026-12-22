@@ -1,8 +1,11 @@
-"""Saved payment method routes (Sprint 3).
+"""Saved payment method routes (Sprint 3; Elements config Sprint 4).
 
 Customers manage their own tokenized methods; staff can list or attach for a
 customer. No raw card data is accepted anywhere: the request carries the
-opaque token the gateway's client-side flow produced.
+opaque token the gateway's client-side flow produced. ``GET /config`` tells
+the portal whether to render the Stripe Elements card form (publishable key +
+secret key configured) or the token-paste fallback; the publishable key is
+the only thing it returns and it is non-secret by design.
 """
 
 from __future__ import annotations
@@ -14,13 +17,31 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.payments import PaymentMethod
 from app.models.user import User
-from app.schemas.payment_methods import PaymentMethodAttach, PaymentMethodOut
+from app.schemas.payment_methods import (
+    PaymentMethodAttach,
+    PaymentMethodConfigOut,
+    PaymentMethodOut,
+)
 from app.services.payment_methods import PaymentMethodService
 
 router = APIRouter(prefix="/payment-methods", tags=["payment-methods"])
+
+
+@router.get("/config", response_model=PaymentMethodConfigOut)
+def payment_method_config(
+    _actor: Annotated[User, Depends(get_current_user)],
+) -> PaymentMethodConfigOut:
+    """Which attach flow the portal should use (signed-in users only)."""
+    settings = get_settings()
+    enabled = bool(settings.stripe_publishable_key and settings.stripe_secret_key)
+    return PaymentMethodConfigOut(
+        stripe_elements_enabled=enabled,
+        stripe_publishable_key=settings.stripe_publishable_key if enabled else None,
+    )
 
 
 @router.get("", response_model=list[PaymentMethodOut])

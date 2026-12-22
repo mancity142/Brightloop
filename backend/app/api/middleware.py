@@ -175,10 +175,13 @@ class CsrfMiddleware(BaseHTTPMiddleware):
     only when their ``Origin``/``Referer`` matches an allowed frontend origin
     or the request's own host.
 
-    Requests without either header are allowed: a non-browser client (CLI,
-    server-to-server integration) has no ambient cookie to abuse, and tests
-    deliberately omit the header. Bearer-token requests are not affected
-    because they carry no session cookie.
+    Sprint 4 hardening: a cookie-authenticated unsafe request with **neither**
+    ``Origin`` nor ``Referer`` is rejected. Modern browsers always send
+    ``Origin`` on cross-origin unsafe requests and same-origin ``POST`` in
+    current engines; allowing a missing header let a non-browser client (or a
+    stripped-header proxy path) skip the check entirely. Bearer-token
+    requests are unaffected because they carry no session cookie. Server-side
+    and test clients simply send ``Origin``.
     """
 
     _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -197,13 +200,18 @@ class CsrfMiddleware(BaseHTTPMiddleware):
             parts = urlsplit(referer)
             candidate = f"{parts.scheme}://{parts.netloc}"
         else:
-            return await call_next(request)
+            # No origin evidence at all on a cookie-authenticated state
+            # change: reject instead of assuming a harmless non-browser client.
+            candidate = None
         allowed = {value.rstrip("/") for value in settings.cors_origins}
         same_origin = f"{request.url.scheme}://{request.url.netloc}"
-        if candidate not in allowed and candidate != same_origin:
+        if candidate is None or (
+            candidate not in allowed and candidate != same_origin
+        ):
             logger.warning(
                 "csrf_origin_rejected",
                 origin=candidate,
+                reason="missing_origin" if candidate is None else "origin_mismatch",
                 path=request.url.path,
             )
             return JSONResponse(

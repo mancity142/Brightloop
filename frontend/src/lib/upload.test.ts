@@ -9,9 +9,21 @@ describe("validateStatementFile", () => {
     ).toBeNull();
   });
 
-  it("rejects a non-CSV file", () => {
+  it("accepts camt.053 XML and OFX bank statements", () => {
+    expect(
+      validateStatementFile({ name: "november.xml", size: 12_345 }),
+    ).toBeNull();
+    expect(
+      validateStatementFile({ name: "november.ofx", size: 12_345 }),
+    ).toBeNull();
+    expect(
+      validateStatementFile({ name: "export.QFX", size: 12_345 }),
+    ).toBeNull();
+  });
+
+  it("rejects an unsupported file type", () => {
     expect(validateStatementFile({ name: "statement.pdf", size: 10 })).toBe(
-      "Choose a .csv bank statement.",
+      "Choose a .csv, .xml or .ofx bank statement.",
     );
   });
 

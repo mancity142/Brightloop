@@ -80,6 +80,10 @@ Domain counters ride along in the same exposition (all per-process):
 - `bl_webhooks_total{gateway,result}` - `applied` / `failed` / `replay` /
   `rejected` (bad signature, malformed body, unknown reference).
 - `bl_email_send_total{result}` - `sent` / `failed`.
+- `bl_alert_webhooks_total{result}` - Alertmanager webhook deliveries:
+  `ingested` (all alerts new), `partial` (some new, some repeats),
+  `duplicate` (every alert already recorded) or `rejected` (missing/wrong
+  bearer token).
 - DB-derived gauges, computed at scrape time (the billing worker is a
   separate process with no HTTP listener, so billing-state signals come
   from the database, not worker memory): `bl_db_invoices_open`,
@@ -161,28 +165,74 @@ values.**
 
 Routing: the monitoring profile ships an Alertmanager whose receiver is
 selected from environment at container start
-(`infra/monitoring/alertmanager-entrypoint.sh`). With both
-`ALERT_EMAIL_TO` and `ALERT_SMTP_SMARTHOST` set it renders
-`infra/monitoring/alertmanager-email.tmpl.yml` and delivers email
-(FIRING and RESOLVED, subject `[Brightloop] <STATUS> <alertname>`).
-Without them it copies the shipped `infra/monitoring/alertmanager.yml`,
-whose receiver is a deliberate no-op - alerts fire in
-Prometheus/Grafana but are delivered nowhere. A half-configured
-deployment (one variable only) also keeps the no-op receiver, so missing
-delivery stays visible instead of silently dropping mail. Both configs
-route the continuous `Watchdog` heartbeat to a separate `watchdog`
-receiver with no integrations, so it never floods the mailbox; point
-that receiver at a dead-man's-switch (healthchecks.io, PagerDuty
-heartbeat, ...) when one exists.
+(`infra/monitoring/alertmanager-entrypoint.sh`). The precedence is:
+
+1. **Brightloop alert log (webhook, Sprint 4)** - when both
+   `ALERT_WEBHOOK_URL` and `ALERT_WEBHOOK_TOKEN` are set, it renders
+   `infra/monitoring/alertmanager-webhook.tmpl.yml` and POSTs FIRING and
+   RESOLVED notifications to `ALERT_WEBHOOK_URL` with
+   `Authorization: Bearer <token>`. Point it at
+   `http://backend:8000/api/v1/alerts/webhook` on the compose network and set
+   the same `ALERT_WEBHOOK_TOKEN` on the backend service. The backend records
+   each alert occurrence in `alert_events` (deduplicated on fingerprint +
+   status + start time, so Alertmanager repeats are skipped) and staff/admin
+   can read the log newest-first at `GET /api/v1/admin/alerts`
+   (`status`, `alertname`, `limit`, `offset`). The endpoint answers `202`
+   with `{received, ingested, duplicates}`; with no backend token configured
+   it answers `503` (disabled), and a missing or wrong token is `401`.
+2. **Email** - else when both `ALERT_EMAIL_TO` and `ALERT_SMTP_SMARTHOST` are
+   set, it renders `infra/monitoring/alertmanager-email.tmpl.yml` and
+   delivers email (FIRING and RESOLVED, subject
+   `[Brightloop] <STATUS> <alertname>`).
+3. **No-op** - otherwise it copies the shipped
+   `infra/monitoring/alertmanager.yml`, whose receiver is a deliberate no-op:
+   alerts fire in Prometheus/Grafana but are delivered nowhere.
+
+A half-configured pair (one variable of a pair set) also keeps falling
+through to the next option / no-op, so missing delivery stays visible instead
+of silently dropping mail. All configs route the continuous `Watchdog`
+heartbeat to a separate `watchdog` receiver with no integrations, so it never
+floods the mailbox or the alert log; point that receiver at a dead-man's-switch
+(healthchecks.io, PagerDuty heartbeat, ...) when one exists.
 
 ```bash
-# infra/.env
+# infra/.env - option A: backend alert log (webhook)
+ALERT_WEBHOOK_TOKEN=<long random string; same value on backend and Alertmanager>
+ALERT_WEBHOOK_URL=http://backend:8000/api/v1/alerts/webhook
+
+# infra/.env - option B: email
 ALERT_EMAIL_TO=ops@example.com
 ALERT_EMAIL_FROM=alerts@example.com
 ALERT_SMTP_SMARTHOST=smtp.example.com:587
 
 docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus alertmanager grafana
 ```
+
+The webhook receiver stores notifications; it does not page anyone. Paging
+still needs a receiver that calls a human (email, Slack, PagerDuty).
+
+Validation and measured status:
+
+- `amtool check-config` on the rendered webhook template reports
+  `SUCCESS` (route, 2 receivers, 0 templates).
+- The endpoint is covered by `tests/test_sprint4_alert_webhook.py`
+  (auth/disabled/401, firing + repeat dedup, resolved as a new row, derived
+  fingerprints, batch partial ingest, malformed payloads, admin filters and
+  pagination).
+- Live delivery was measured on 2026-12-21 with `prom/alertmanager:latest`
+  running the rendered webhook template and POSTing to a local backend
+  (scale database) at `http://host.docker.internal:8011/api/v1/alerts/webhook`:
+  a test alert (`BrightloopSprint4WebhookDrill`, severity `warning`, posted
+  19:03:09 UTC) was delivered after the configured 30 s `group_wait`; the
+  backend answered `202` at 19:03:44 UTC and stored one `alert_events` row
+  (receiver `brightloop-webhook`, status `firing`, `ends_at` NULL, fingerprint
+  `4dff88312d576586`), readable through `GET /api/v1/admin/alerts` as staff.
+  The resolved notification followed on Alertmanager's 5 min `group_interval`
+  (received 19:08:44 UTC, `ends_at` 19:08:14 UTC, same fingerprint) and was
+  stored as a second row with status `resolved`.
+  This was one Alertmanager container plus a local backend, not the full
+  compose monitoring profile with Prometheus alert rules, and there is no
+  paging.
 
 The shipped template sets `require_tls: false` because the staging target
 is Mailpit's plain SMTP. For a real provider, render with STARTTLS and
@@ -619,10 +669,12 @@ state - not a fake "integrated with Vault".
   filesystem copy-out (Phase 29) and an encrypted S3-compatible rail
   (Phase 57). The S3 rail was proven against an ephemeral S3 mock, not a
   live provider bucket.
-- Alert rules exist (Phase 26) and delivery is real when
-  `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` are set (Phase 57). Without
-  them the receiver is a deliberate no-op, and no webhook/PagerDuty
-  receiver ships.
+- Alert rules exist (Phase 26). Delivery is real when email
+  (`ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST`, Phase 57) or the backend
+  alert-log webhook (`ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN`, Sprint 4)
+  is configured. The webhook records notifications for
+  `GET /api/v1/admin/alerts`; it does not page anyone. Without either pair
+  the receiver is a deliberate no-op, and no PagerDuty/Slack receiver ships.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.
 
@@ -672,3 +724,53 @@ Resolve duplicates through the normal accounting process (void/credit the
 erroneous document; never delete financial history) before re-running
 `alembic upgrade head`. Usage and proration invoices are excluded by the
 partial predicate and may legitimately share the period.
+
+## Sprint 4 operating notes
+
+- **Dunning holdout.** `DUNNING_HOLDOUT_PERCENT` defaults to 10 (allowed
+  0-50; `0` disables and makes every invoice treated). The first time the
+  ladder sees an overdue invoice it stores the arm in `invoices.dunning_holdout`;
+  changing the percentage afterwards affects only invoices the ladder has not
+  seen yet. Control invoices receive no retry, reminder, final notice, usage
+  invoice or suspension - that is the cost of measuring lift, so keep the
+  percentage deliberate. The recovery report's `holdout` block shows arms,
+  lift and two-sided Fisher p-value; a non-significant result means "not
+  measured yet", not "no effect". Invoices that predate the holdout are
+  labelled non-causal.
+- **Partial-refund revenue recognition.** A partial refund appends one
+  immutable `revenue_schedule_adjustments` row and reassigns future months;
+  no manual schedule edit is needed or supported. Inspect adjustments by
+  `invoice_id` / `refund_id`; a full refund still deletes the schedule when
+  the invoice reopens.
+- **Strict CSRF for API clients.** Cookie-authenticated unsafe requests must
+  send `Origin` (or `Referer`) matching an allowed origin or the request's
+  own origin. Non-browser integration tests or scripts reusing a session
+  cookie must send `Origin`; bearer-token and webhook routes carry no session
+  cookie and are unaffected. This is why the Playwright helpers send an
+  explicit Origin.
+- **Stripe Elements enablement.** Set `STRIPE_PUBLISHABLE_KEY` (`pk_test_...`
+  or `pk_live_...`) and `STRIPE_SECRET_KEY`. A non-`pk_` publishable value
+  stops the app at startup by design. When both are set,
+  `GET /api/v1/payment-methods/config` enables the Card Element in the
+  customer portal; unset/partial configuration keeps the token-paste form and
+  loads no Stripe.js. Verify real test-mode keys with
+  `python infra/psp/verify_sandbox.py --gateway all --env-file infra/.env`
+  and follow `docs/PSP_CERTIFICATION.md`.
+- **Reconciliation formats.** Uploads accept CSV, CAMT.053 XML and OFX/QFX;
+  format is detected from content. Only booked credits become candidate
+  payments; debits, pending entries and sub-minor-unit precision are rejected
+  or skipped. Ambiguous matches stay flagged for manual review as before.
+- **Churn model lifecycle.** Train/persist with
+  `python -m app.scripts.churn_model train --persist`, review in the admin
+  API, then `activate <run-id> --reviewer-email <admin>`; deactivate with
+  `python -m app.scripts.churn_model deactivate --reviewer-email <admin>`.
+  Activation never happens automatically and the CLI cannot bypass the
+  review gate. The rule score remains primary; the served model probability
+  is advisory. There is no admin-panel UI for this lifecycle yet.
+- **Alert log.** `POST /api/v1/alerts/webhook` requires
+  `Authorization: Bearer $ALERT_WEBHOOK_TOKEN`; with the token unset it
+  returns 503. Stored alerts are readable at `GET /api/v1/admin/alerts` by
+  staff/admin. See the Alerting section above for the measured live drill.
+- **Local load test.** `infra/loadtest/loadtest.py` exercises reads through
+  a running base URL with a signed-in session; record it as a local
+  single-node measurement, not a capacity SLA.

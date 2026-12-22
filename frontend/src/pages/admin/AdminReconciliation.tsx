@@ -68,14 +68,17 @@ export function AdminReconciliation() {
     <Section title="Bank reconciliation">
       <ErrorNote message={error} />
       <p className="muted">
-        Upload a bank statement CSV with the columns
+        Upload a bank statement: CSV with the columns
         <code> date, description, amount_minor, currency </code>
-        (ISO dates, integer minor units). Matched rows are recorded as manual
-        payments; everything else is flagged for review - nothing is guessed.
+        (ISO dates, integer minor units), ISO 20022 <code>camt.053</code> XML,
+        or OFX (1.x SGML or 2.x XML). The format is detected from the content;
+        only booked credit entries are imported (debits and pending entries are
+        skipped). Matched rows are recorded as manual payments; everything else
+        is flagged for review - nothing is guessed.
       </p>
       <input
         type="file"
-        accept=".csv,text/csv"
+        accept=".csv,.xml,.ofx,.qfx,text/csv,application/xml,text/xml"
         disabled={busy}
         onChange={onFileChosen}
       />

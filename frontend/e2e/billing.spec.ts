@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 import {
   ADMIN_EMAIL,
   API,
+  API_ORIGIN_HEADERS,
   apiLogin,
   completeMockPayment,
   createCustomer,
@@ -50,18 +51,22 @@ test.beforeAll(async ({ request }: { request: APIRequestContext }) => {
   // A pricier plan for the self-service upgrade test.
   const upgradeProduct = (await (
     await request.post(`${API}/products`, {
+      headers: API_ORIGIN_HEADERS,
       data: { name: `E2E Upgrade Suite ${tag}` },
     })
   ).json()) as { id: string };
   const upgradePlan = (await (
     await request.post(`${API}/products/${upgradeProduct.id}/plans`, {
+      headers: API_ORIGIN_HEADERS,
       data: { name: `E2E Scale ${tag}`, interval_unit: "month", interval_count: 1 },
     })
   ).json()) as { id: string };
   await request.patch(`${API}/plans/${upgradePlan.id}`, {
+    headers: API_ORIGIN_HEADERS,
     data: { status: "active" },
   });
   await request.post(`${API}/plans/${upgradePlan.id}/prices`, {
+    headers: API_ORIGIN_HEADERS,
     data: { currency: "INR", unit_amount_minor: 149_900 },
   });
   upgradePlanId = upgradePlan.id;

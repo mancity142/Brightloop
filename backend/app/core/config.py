@@ -53,9 +53,11 @@ class Settings(BaseSettings):
     forgot_rate_window_seconds: int = 3600
     reset_rate_limit: int = 10
     reset_rate_window_seconds: int = 3600
-    # Account lockout (Sprint 3): five wrong passwords lock the account for
-    # 15 minutes regardless of source IP, so rotating IPs does not bypass the
-    # per-IP rate limit. A successful login clears the counter.
+    # Account lockout (Sprint 3, database-backed in Sprint 4): five wrong
+    # passwords within 15 minutes lock the email for 15 minutes regardless of
+    # source IP, so rotating IPs does not bypass the per-IP rate limit. The
+    # state lives in ``login_lockouts`` (shared across workers, survives a
+    # restart); a successful login clears the counter.
     login_lockout_attempts: int = 5
     login_lockout_seconds: int = 900
 
@@ -69,6 +71,11 @@ class Settings(BaseSettings):
     # Dunning ladder (Stage D Phase 27): day offsets past the due date.
     # Position kinds: last-1 = final notice, last = suspend; rest reminders.
     dunning_schedule_days: str = "0,3,7,10"
+    # Dunning holdout (Sprint 4): deterministic share (by invoice id hash) of
+    # invoices that receive NO reminder, retry or suspension so the recovery
+    # report can compare a randomized control arm against the treated arm.
+    # 0 disables the holdout; tests run with 0 so ladder assertions stay exact.
+    dunning_holdout_percent: int = Field(default=10, ge=0, le=50)
     # Self-serve cancellation save offer (Sprint 3). The action is configurable
     # per deployment; the discount percent is in whole percent (20 = 20%).
     retention_save_action: Literal["pause_one_month", "retention_discount"] = (
@@ -108,6 +115,12 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
+    # Stripe publishable key (pk_test_... / pk_live_...), non-secret by design.
+    # Only the browser sees it: GET /api/v1/payment-methods/config exposes it
+    # to a signed-in user when both it and STRIPE_SECRET_KEY are configured,
+    # which switches the customer portal to the Stripe Elements card form.
+    # Empty keeps the token-paste attach form (Sprint 4).
+    stripe_publishable_key: str = ""
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
 
@@ -144,6 +157,14 @@ class Settings(BaseSettings):
     # here; /metrics republishes them. Missing directory/file = no series.
     backup_status_dir: str = "/var/lib/brightloop/backup-status"
 
+    # -- Alerting (Sprint 4) -------------------------------------------------
+    # Shared secret Alertmanager presents as ``Authorization: Bearer <token>``
+    # to POST /api/v1/alerts/webhook. Empty disables the receiver (503) so an
+    # unconfigured deployment cannot ingest unauthenticated alert rows. The
+    # receiver only records Alertmanager notifications for the admin alert
+    # log; it never pages anyone itself.
+    alert_webhook_token: str = ""
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_origins(cls, v: object) -> object:
@@ -155,6 +176,15 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
+    if settings.stripe_publishable_key and not settings.stripe_publishable_key.startswith(
+        "pk_"
+    ):
+        # Publishable keys are deliberately client-visible; a secret key or
+        # placeholder pasted here must fail at startup rather than ship to
+        # browsers.
+        raise RuntimeError(
+            "STRIPE_PUBLISHABLE_KEY must be a Stripe publishable key (pk_...)."
+        )
     if settings.app_env == "production":
         if settings.jwt_secret in (
             "",

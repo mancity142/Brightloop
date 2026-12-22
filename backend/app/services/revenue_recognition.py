@@ -12,6 +12,12 @@ own amount is the difference from the previous month's cumulative figure. The
 final month therefore always receives the rounding remainder, so the schedule
 sums to the invoice total exactly - no minor unit is invented or lost
 (DECISIONS-003).
+
+Sprint 4 adds refund re-amortization: a partial refund reduces the contract
+total and re-amortizes the not-yet-started months prospectively, while months
+that already started keep their recognized amount unless the refund exceeds
+the remaining deferred balance. Every adjustment writes a
+``revenue_schedule_adjustments`` row with the before/after figures.
 """
 
 from __future__ import annotations
@@ -22,8 +28,10 @@ from datetime import datetime
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.metrics import increment_counter
 from app.models.invoices import Invoice
-from app.models.recognition import RevenueScheduleEntry
+from app.models.payments import Refund
+from app.models.recognition import RevenueScheduleAdjustment, RevenueScheduleEntry
 
 
 def _next_month_start(value: datetime) -> datetime:
@@ -85,6 +93,34 @@ def build_schedule(
     return rows
 
 
+def _allocate(total: int, weights: list[int]) -> list[int]:
+    """Integer cumulative allocation of ``total`` across positive weights.
+
+    The final bucket receives the rounding remainder so the parts sum exactly
+    to ``total``; zero total or no weights yields zeros.
+    """
+    if not weights:
+        return []
+    if total <= 0:
+        return [0] * len(weights)
+    if sum(weights) <= 0:
+        weights = [1] * len(weights)
+    weight_total = sum(weights)
+    result: list[int] = []
+    previous = 0
+    running_weight = 0
+    for index, weight in enumerate(weights):
+        running_weight += weight
+        cumulative = (
+            total
+            if index == len(weights) - 1
+            else total * running_weight // weight_total
+        )
+        result.append(cumulative - previous)
+        previous = cumulative
+    return result
+
+
 class RevenueRecognitionService:
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -127,6 +163,109 @@ class RevenueRecognitionService:
         self._session.add_all(entries)
         self._session.flush()
         return entries
+
+    def adjust_for_refund(
+        self, invoice: Invoice, refund: Refund, *, at: datetime
+    ) -> RevenueScheduleAdjustment | None:
+        """Prospectively re-amortize the schedule for a partial refund.
+
+        Rules (ASC 606 / IFRS 15 contract-modification style, integer-only):
+
+        - The contract total becomes ``old_total - refund.amount_minor``
+          (floored at zero).
+        - Months that have already started (``period_start <= at``) keep their
+          recognized amounts; future months are re-amortized in proportion to
+          their calendar durations so the remaining unrecognized balance sums
+          exactly to the new total.
+        - If the refund is larger than the unrecognized balance, future months
+          go to zero and the excess reduces recognized months from the most
+          recent backwards (a contra-revenue adjustment). A CHECK keeps every
+          figure non-negative and the sums exact.
+        - One immutable adjustment row records the before/after figures for
+          the audit trail; the refund id makes it idempotent per allocation.
+        """
+        existing = self._session.scalar(
+            select(RevenueScheduleAdjustment).where(
+                RevenueScheduleAdjustment.refund_id == refund.id
+            )
+        )
+        if existing is not None:
+            return existing
+        entries = list(
+            self._session.scalars(
+                select(RevenueScheduleEntry)
+                .where(RevenueScheduleEntry.invoice_id == invoice.id)
+                .order_by(RevenueScheduleEntry.position, RevenueScheduleEntry.id)
+            ).all()
+        )
+        if not entries:
+            return None
+        old_total = max(entry.total_contract_minor for entry in entries)
+        new_total = max(old_total - refund.amount_minor, 0)
+        elapsed = [entry for entry in entries if entry.period_start <= at]
+        future = [entry for entry in entries if entry.period_start > at]
+        elapsed_recognized_before = sum(entry.recognized_minor for entry in elapsed)
+        deferred_before = max(old_total - elapsed_recognized_before, 0)
+        recognized_reduction = max(elapsed_recognized_before - new_total, 0)
+
+        if recognized_reduction == 0:
+            future_pool = new_total - elapsed_recognized_before
+            weights = [
+                max(int((entry.period_end - entry.period_start).total_seconds()), 0)
+                for entry in future
+            ]
+            future_recognized = _allocate(future_pool, weights)
+            cumulative = 0
+            for entry in elapsed:
+                cumulative += entry.recognized_minor
+                entry.deferred_minor = max(new_total - cumulative, 0)
+                entry.total_contract_minor = new_total
+            for entry, recognized in zip(future, future_recognized, strict=True):
+                entry.recognized_minor = recognized
+                cumulative += recognized
+                entry.deferred_minor = max(new_total - cumulative, 0)
+                entry.total_contract_minor = new_total
+        else:
+            remaining_excess = recognized_reduction
+            for entry in reversed(elapsed):
+                cut = min(entry.recognized_minor, remaining_excess)
+                entry.recognized_minor -= cut
+                remaining_excess -= cut
+                if remaining_excess == 0:
+                    break
+            cumulative = 0
+            for entry in elapsed:
+                cumulative += entry.recognized_minor
+                entry.deferred_minor = max(new_total - cumulative, 0)
+                entry.total_contract_minor = new_total
+            for entry in future:
+                entry.recognized_minor = 0
+                entry.deferred_minor = 0
+                entry.total_contract_minor = new_total
+
+        recognized_after = sum(entry.recognized_minor for entry in elapsed)
+        deferred_after = max(new_total - recognized_after, 0)
+        adjustment = RevenueScheduleAdjustment(
+            invoice_id=invoice.id,
+            refund_id=refund.id,
+            currency=invoice.currency,
+            amount_minor=refund.amount_minor,
+            total_before_minor=old_total,
+            total_after_minor=new_total,
+            recognized_before_minor=elapsed_recognized_before,
+            recognized_after_minor=recognized_after,
+            deferred_before_minor=deferred_before,
+            deferred_after_minor=deferred_after,
+            recognized_reduction_minor=recognized_reduction,
+            adjusted_at=at,
+        )
+        self._session.add(adjustment)
+        self._session.flush()
+        increment_counter(
+            "bl_revenue_schedule_adjustments_total",
+            doc="Revenue schedules re-amortized by a partial refund.",
+        )
+        return adjustment
 
     def reverse_schedule(self, invoice_id: uuid.UUID) -> int:
         """Remove the schedule when a full refund reopens the invoice.

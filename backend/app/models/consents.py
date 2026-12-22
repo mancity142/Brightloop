@@ -44,9 +44,10 @@ class Consent(Base):
     # ordering. Random-UUID ``id`` is not insertion-ordered, so two events
     # with an equal created_at (sub-millisecond apart - observed on CI,
     # CI #16) order nondeterministically. The seq is airtight.
-    seq: Mapped[int] = mapped_column(
-        BigInteger, Identity(), nullable=False, unique=True
-    )
+    # The migration creates this as an IDENTITY column, which already generates
+    # unique values; no separate UNIQUE constraint exists in the database
+    # (Sprint 4: ``alembic check`` now runs in CI and caught the drift).
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id"), nullable=False
     )

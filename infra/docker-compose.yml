@@ -58,6 +58,9 @@ services:
       # Demo value only; matches prometheus.yml credentials (DECISIONS-035).
       # A real deployment must change it (see docs/OPERATIONS.md).
       METRICS_SCRAPE_TOKEN: metrics-scrape-demo-token-change-me
+      # Alertmanager -> backend alert log (Sprint 4). Empty disables the
+      # receiver (503); set the same value on the alertmanager service.
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
     ports:
       - "8000:8000"
     volumes:
@@ -168,7 +171,9 @@ services:
 
   # Alertmanager routes fired alerts to real destinations. The shipped
   # config (infra/monitoring/alertmanager.yml) routes to a no-op receiver
-  # on purpose - fill in your webhook/email there and restart the service.
+  # on purpose. Set ALERT_WEBHOOK_URL + ALERT_WEBHOOK_TOKEN to deliver to the
+  # backend alert log (Sprint 4), or ALERT_EMAIL_TO + ALERT_SMTP_SMARTHOST for
+  # email; webhook wins when both pairs are set.
   alertmanager:
     image: prom/alertmanager:latest
     profiles: ["monitoring"]
@@ -177,9 +182,12 @@ services:
       ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
       ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-alerts@brightloop.invalid}
       ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./monitoring/alertmanager-email.tmpl.yml:/etc/alertmanager/alertmanager-email.tmpl.yml:ro
+      - ./monitoring/alertmanager-webhook.tmpl.yml:/etc/alertmanager/alertmanager-webhook.tmpl.yml:ro
       - ./monitoring/alertmanager-entrypoint.sh:/etc/alertmanager/alertmanager-entrypoint.sh:ro
     ports:
       - "9093:9093"

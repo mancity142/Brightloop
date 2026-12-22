@@ -807,6 +807,12 @@ export interface SavedPaymentMethod {
   created_at: string;
 }
 
+export interface PaymentMethodConfig {
+  stripe_elements_enabled: boolean;
+  stripe_publishable_key: string | null;
+  token_attach_enabled: boolean;
+}
+
 export interface PaymentMethodAttach {
   customer_id?: string | null;
   gateway: "mock" | "chaos" | "razorpay" | "stripe";

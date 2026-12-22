@@ -27,6 +27,19 @@ class PaymentMethodOut(BaseModel):
     created_at: datetime
 
 
+class PaymentMethodConfigOut(BaseModel):
+    """Non-secret browser configuration for the customer portal.
+
+    ``stripe_publishable_key`` is returned only when the Stripe Elements
+    attach flow is actually usable (publishable and secret key both set);
+    otherwise the portal falls back to pasting a gateway-produced token.
+    """
+
+    stripe_elements_enabled: bool
+    stripe_publishable_key: str | None
+    token_attach_enabled: bool = True
+
+
 class PaymentMethodAttach(BaseModel):
     """Attach a tokenized method the gateway's client flow already produced.
 

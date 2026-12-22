@@ -1,4 +1,4 @@
-"""Schemas for churn risk (Phase 64).
+﻿"""Schemas for churn risk (Phase 64).
 
 A score is only useful if a human can see why it exists, so the factor list is
 part of the contract, not a debug field. ``tier`` stays a string here rather
@@ -22,6 +22,13 @@ class ChurnFactorOut(BaseModel):
     detail: str
 
 
+class ChurnModelScoreOut(BaseModel):
+    """Advisory probability from the active, human-promoted model artifact."""
+
+    version: str
+    probability: float
+
+
 class ChurnRiskOut(BaseModel):
     customer_id: uuid.UUID
     customer_email: str
@@ -29,6 +36,8 @@ class ChurnRiskOut(BaseModel):
     tier: str
     factors: list[ChurnFactorOut]
     action: str
+    # Null while no model artifact is active; the rule score is always present.
+    model: ChurnModelScoreOut | None = None
 
 
 class ChurnRiskReportOut(BaseModel):
@@ -42,6 +51,7 @@ class ChurnSnapshotOut(BaseModel):
     as_of: datetime
     written: int
     skipped: bool
+    predictions_logged: int = 0
 
 
 class ChurnHistoryItemOut(BaseModel):
@@ -67,11 +77,30 @@ class ChurnRankingOut(BaseModel):
     churned_in_top_k: int | None
 
 
+class ChurnTrainingMetricsOut(BaseModel):
+    roc_auc: float | None = None
+    brier_score: float | None = None
+    average_predicted_probability: float | None = None
+    train_churn_rate: float | None = None
+    test_churn_rate: float | None = None
+    holdout_roc_auc: float | None = None
+    holdout_brier_score: float | None = None
+
+
 class ChurnModelDetailsOut(BaseModel):
     coefficients: dict[str, float]
     intercept: float
     train_churn_rate: float
     features: list[str]
+    # Sprint 4: the exact scaler/weights and reference distribution needed to
+    # serve and monitor the model. Null on runs persisted before Sprint 4.
+    means: list[float] | None = None
+    stds: list[float] | None = None
+    weights: list[float] | None = None
+    bias: float | None = None
+    training_metrics: ChurnTrainingMetricsOut | None = None
+    score_bin_edges: list[float] | None = None
+    score_bin_reference: list[float] | None = None
 
 
 class ChurnCoverageOut(BaseModel):
@@ -182,3 +211,79 @@ class ChurnEvaluationRunDetailOut(ChurnEvaluationRunOut):
 class ChurnPromotionReviewIn(BaseModel):
     decision: Literal["promote", "hold", "reject"]
     note: str | None = Field(default=None, max_length=1000)
+
+
+class ChurnModelArtifactOut(BaseModel):
+    id: uuid.UUID
+    version: str
+    run_id: uuid.UUID
+    algorithm: str
+    features: list[str]
+    coefficients: dict[str, float]
+    means: list[float]
+    stds: list[float]
+    weights: list[float]
+    bias: float | None
+    train_churn_rate: float | None
+    train_window_start: str | None
+    train_window_end: str | None
+    test_window_start: str | None
+    test_window_end: str | None
+    horizon_days: int | None
+    score_bin_edges: list[float]
+    score_bin_reference: list[float]
+    metrics: dict
+    active: bool
+    created_at: datetime
+    activated_at: datetime | None
+    deactivated_at: datetime | None
+
+
+class ChurnFeatureDriftOut(BaseModel):
+    feature: str
+    reference_mean: float
+    reference_std: float
+    current_mean: float | None
+    delta_std: float | None
+    shifted: bool
+
+
+class ChurnCalibrationOut(BaseModel):
+    horizon_days: int | None
+    matured_predictions: int
+    min_matured: int
+    actual_churn_rate: float | None
+    mean_predicted_probability: float | None
+    calibration_gap: float | None
+    brier_score: float | None
+
+
+class ChurnModelDriftOut(BaseModel):
+    as_of: datetime
+    model_version: str
+    window_days: int
+    window_start: str
+    window_end: str
+    predictions: int
+    min_predictions: int
+    psi: float | None
+    psi_level: str
+    predicted_probability_mean: float | None
+    train_churn_rate: float | None
+    feature_drift: list[ChurnFeatureDriftOut]
+    calibration: ChurnCalibrationOut
+    drift_detected: bool
+    status: str
+    method: str
+    note: str
+
+
+class ChurnModelStatusOut(BaseModel):
+    active: bool
+    model: ChurnModelArtifactOut | None
+    drift: ChurnModelDriftOut | None
+
+
+class ChurnModelDeactivationOut(BaseModel):
+    deactivated: bool
+    version: str | None

@@ -32,6 +32,27 @@ class DunningObservedOut(BaseModel):
     no_attempt: RecoveryStatsOut
 
 
+class HoldoutArmOut(BaseModel):
+    invoices: int
+    recovered: int
+    recovery_rate: float
+    median_days_to_recovery: float | None
+
+
+class HoldoutComparisonOut(BaseModel):
+    available: bool
+    holdout_percent: int
+    assignment: str
+    treated: HoldoutArmOut
+    control: HoldoutArmOut
+    absolute_lift: float | None
+    relative_lift: float | None
+    p_value: float | None
+    significant: bool
+    method: str
+    note: str
+
+
 class DeclinePolicyOut(BaseModel):
     decline_class: str
     label: str
@@ -50,5 +71,6 @@ class DeclineRecoveryOut(BaseModel):
     by_class: list[ClassRecoveryOut]
     by_code: list[CodeRecoveryOut]
     dunning_observed: DunningObservedOut
+    holdout: HoldoutComparisonOut
     policies: list[DeclinePolicyOut]
     note: str

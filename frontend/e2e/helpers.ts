@@ -8,6 +8,16 @@ export const API = "http://localhost:8010/api/v1";
 export const WEBHOOK_URL = "http://localhost:8010/webhooks/mock";
 export const PASSWORD = "Str0ng!Pass";
 
+/** Origin the E2E backend allows for cookie-authenticated API calls. */
+export const E2E_ORIGIN = "http://localhost:5174";
+
+/**
+ * Direct API calls from Playwright's request context are not browser fetches,
+ * so they must name an Origin themselves: Sprint 4 rejects cookie-
+ * authenticated unsafe requests with neither Origin nor Referer.
+ */
+export const API_ORIGIN_HEADERS = { Origin: E2E_ORIGIN };
+
 // Webhook secret used by the dev/test backend (see backend .env.example).
 const DEV_WEBHOOK_SECRET = "dev-only-webhook-secret-0123456789abcdef";
 
@@ -28,6 +38,7 @@ export async function apiLogin(
   password: string = PASSWORD,
 ): Promise<void> {
   const resp = await request.post(`${API}/auth/login`, {
+    headers: API_ORIGIN_HEADERS,
     data: { email, password },
   });
   expect(resp.status(), `login failed for ${email}: ${await resp.text()}`).toBe(200);
@@ -38,6 +49,7 @@ export async function registerCustomer(
   email: string,
 ): Promise<void> {
   const resp = await request.post(`${API}/auth/register`, {
+    headers: API_ORIGIN_HEADERS,
     data: { email, password: PASSWORD, full_name: "E2E Customer" },
   });
   expect(
@@ -52,6 +64,7 @@ export async function createCustomer(
   email: string,
 ): Promise<string> {
   const resp = await request.post(`${API}/admin/users`, {
+    headers: API_ORIGIN_HEADERS,
     data: { email, password: PASSWORD, full_name: "E2E Customer", role: "customer" },
   });
   const user = (await resp.json()) as { id?: string };
@@ -72,19 +85,25 @@ export async function ensureCatalog(
   tag: string,
 ): Promise<CatalogRef> {
   const product = (await (
-    await request.post(`${API}/products`, { data: { name: `E2E Suite ${tag}` } })
+    await request.post(`${API}/products`, {
+      headers: API_ORIGIN_HEADERS,
+      data: { name: `E2E Suite ${tag}` },
+    })
   ).json()) as { id: string };
   const plan = (await (
     await request.post(`${API}/products/${product.id}/plans`, {
+      headers: API_ORIGIN_HEADERS,
       data: { name: `E2E Pro ${tag}`, interval_unit: "month", interval_count: 1 },
     })
   ).json()) as { id: string };
   const activate = await request.patch(`${API}/plans/${plan.id}`, {
+    headers: API_ORIGIN_HEADERS,
     data: { status: "active" },
   });
   expect(activate.status(), await activate.text()).toBe(200);
   const price = (await (
     await request.post(`${API}/plans/${plan.id}/prices`, {
+      headers: API_ORIGIN_HEADERS,
       data: { currency: "INR", unit_amount_minor: 99_900 },
     })
   ).json()) as { id: string };
@@ -106,6 +125,7 @@ export async function createSubscription(
   catalog: CatalogRef,
 ): Promise<SubscriptionRef> {
   const resp = await request.post(`${API}/subscriptions`, {
+    headers: API_ORIGIN_HEADERS,
     data: {
       customer_id,
       plan_id: catalog.plan_id,
@@ -149,6 +169,7 @@ export async function createQuote(
   catalog: CatalogRef,
 ): Promise<QuoteRef> {
   const resp = await request.post(`${API}/quotes`, {
+    headers: API_ORIGIN_HEADERS,
     data: {
       customer_id,
       plan_id: catalog.plan_id,
@@ -193,6 +214,7 @@ export async function completeMockPayment(
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const resp = await request.post(WEBHOOK_URL, {
     headers: {
+      ...API_ORIGIN_HEADERS,
       "X-Signature": sign(body, timestamp),
       "X-Webhook-Timestamp": timestamp,
       "Content-Type": "application/json",

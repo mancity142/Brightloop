@@ -41,6 +41,13 @@ AUDITED_TABLES: tuple[str, ...] = (
     # Phase 72: the churn gate's measurements and decisions are auditable too.
     "churn_evaluation_runs",
     "churn_promotion_reviews",
+    # Sprint 4: model activation is a state change; prediction logs are
+    # high-volume telemetry and deliberately not audited row-by-row.
+    "churn_model_artifacts",
+    # Sprint 4: refund-driven revenue schedule adjustments.
+    "revenue_schedule_adjustments",
+    # Sprint 4: login lockouts are state worth an audit row.
+    "login_lockouts",
     # Sprint 3: privilege and integration-secret changes.
     "users",
     "webhook_endpoints",

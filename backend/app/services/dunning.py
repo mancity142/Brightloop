@@ -19,12 +19,20 @@ Rules:
   (``email_queued=true``); the outbox owns delivery and retries. This
   replaced the old "send now, record the failure" behaviour, which lost
   the message on an SMTP outage.
+- Randomized holdout (Sprint 4): ``DUNNING_HOLDOUT_PERCENT`` (default 10,
+  ``0`` disables, tests run with 0) assigns a deterministic share of overdue
+  invoices to a no-dunning control arm - no retry, reminder, final notice or
+  suspension. The arm (``invoices.dunning_holdout``) is persisted the first
+  time the ladder sees the invoice, so changing the percentage later never
+  re-shuffles history. The recovery report compares both arms to measure
+  causal lift; the arm only exists for measurement, never for billing.
 
 See DECISIONS-039 (ladder) and DECISIONS-054 (outbox).
 """
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime
 from itertools import pairwise
@@ -58,6 +66,23 @@ logger = structlog.get_logger(__name__)
 DUNNING_LOCK_KEY = "brightloop:dunning_ladder"
 
 STEP_KIND_BY_OFFSET_FROM_END = {-1: DunningKind.suspend, -2: DunningKind.final_notice}
+
+
+def holdout_bucket(invoice_id: uuid.UUID) -> int:
+    """Deterministic 0-99 bucket for the dunning holdout.
+
+    Hashing the invoice id (not the customer) gives a stable, reproducible
+    split that needs no assignment table: the ladder and the recovery report
+    compute the same arm for the same invoice. It is pseudo-random with
+    respect to customer behaviour, which is what makes the control arm usable.
+    """
+    digest = hashlib.sha256(f"dunning-holdout:{invoice_id}".encode()).digest()
+    return int.from_bytes(digest[:4], "big") % 100
+
+
+def is_holdout(invoice_id: uuid.UUID, percent: int) -> bool:
+    """Whether an invoice is in the no-dunning control arm."""
+    return percent > 0 and holdout_bucket(invoice_id) < percent
 
 
 def parse_schedule(raw: str) -> list[int]:
@@ -177,12 +202,14 @@ def run_dunning_ladder(
 ) -> dict[str, object]:
     """Advance the ladder for every overdue open invoice; returns stats."""
     now = now or utcnow()
-    schedule = parse_schedule(get_settings().dunning_schedule_days)
+    settings = get_settings()
+    schedule = parse_schedule(settings.dunning_schedule_days)
+    holdout_percent = settings.dunning_holdout_percent
     stats: dict[str, int] = {"reminders_sent": 0, "final_notices": 0,
                              "suspensions": 0, "emails_queued": 0,
                              "usage_invoices": 0, "usage_charges": 0,
                              "auto_charged": 0, "auto_declined": 0,
-                             "skipped_locked": 0}
+                             "skipped_locked": 0, "holdout_skipped": 0}
 
     # One dunning run at a time (Phase 58). A second concurrent run returns
     # immediately instead of racing the first into the per-step unique
@@ -262,6 +289,19 @@ def run_dunning_ladder(
             SubscriptionStatus.active,
             SubscriptionStatus.past_due,
         ):
+            continue
+        # Randomized control arm (Sprint 4): holdout invoices get no retry,
+        # no reminder, no final notice and no suspension. They stay open and
+        # the customer can still pay through the normal flow. The recovery
+        # report compares this arm with treated invoices to measure lift.
+        # The arm is persisted on first encounter so changing the holdout
+        # percentage later never re-shuffles historical assignment.
+        holdout = invoice.dunning_holdout
+        if holdout is None:
+            holdout = is_holdout(invoice.id, holdout_percent)
+            invoice.dunning_holdout = holdout
+        if holdout:
+            stats["holdout_skipped"] += 1
             continue
 
         for index, offset_days in enumerate(schedule):

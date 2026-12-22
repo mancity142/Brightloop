@@ -1,0 +1,36 @@
+# Alertmanager routing template: Brightloop webhook receiver (Sprint 4).
+#
+# Rendered by alertmanager-entrypoint.sh only when ALERT_WEBHOOK_URL and
+# ALERT_WEBHOOK_TOKEN are both set. Notifications are POSTed to the backend's
+# /api/v1/alerts/webhook, which records them in `alert_events` for the admin
+# alert log (GET /api/v1/admin/alerts). FIRING and RESOLVED both arrive.
+#
+# The token is substituted into the rendered copy in /tmp at container start;
+# the mounted template and this file never contain a real secret.
+route:
+  receiver: brightloop-webhook
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Heartbeat is kept off the webhook: it fires forever by design and would
+    # fill the alert log with noise. Wire `watchdog` to a dead-man's-switch
+    # when one exists.
+    - matchers:
+        - alertname="Watchdog"
+      receiver: watchdog
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+
+receivers:
+  - name: brightloop-webhook
+    webhook_configs:
+      - url: "__ALERT_WEBHOOK_URL__"
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: "__ALERT_WEBHOOK_TOKEN__"
+  - name: watchdog

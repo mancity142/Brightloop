@@ -31,6 +31,7 @@ import type {
   Payment,
   PaymentMethod,
   PaymentMethodAttach,
+  PaymentMethodConfig,
   Plan,
   PlanChangePreview,
   PlanChangeRequest,
@@ -339,6 +340,9 @@ export const paymentsApi = {
 /** Saved, tokenized payment methods (Sprint 3). The gateway token is only
  * sent when attaching; the API never returns it. */
 export const paymentMethodsApi = {
+  /** Whether the portal renders Stripe Elements (publishable key + secret
+   * key configured server-side) or the token-paste fallback. */
+  config: () => api.get<PaymentMethodConfig>("/payment-methods/config"),
   list: (options: { customerId?: string; includeRemoved?: boolean } = {}) =>
     api.getWithQuery<SavedPaymentMethod[]>("/payment-methods", {
       ...(options.customerId ? { customer_id: options.customerId } : {}),

@@ -19,15 +19,20 @@ checkout, Razorpay and Stripe Payment Link adapters,
 HMAC-authenticated webhooks), saved tokenized payment methods with auto-debit
 and active dunning retries, staff-recorded refunds as credit notes with FIFO
 allocation, proportional tax reversal, gateway refund calls and deterministic
-credit-note PDFs, straight-line revenue recognition, CSV bank-statement
+credit-note PDFs, straight-line revenue recognition with prospective
+partial-refund re-amortization, CSV/CAMT.053/OFX bank-statement
 reconciliation with deterministic matching, MRR-movement/cohort and
-revenue/receivables analytics, a self-serve cancellation retention flow, an
-admin portal and a customer portal (React), a one-command Docker demo stack,
-Prometheus metrics with a read-only ledger invariant check,
-immutable invoice snapshots rendered to deterministic PDFs, an API-wide
-`Idempotency-Key` contract, and an ops runbook. Money is integer minor
-units with ISO 4217 codes everywhere; there are no floats in the money
-path.
+revenue/receivables analytics, a self-serve cancellation retention flow, a
+dunning holdout arm with treated-vs-control recovery lift, a review-gated
+versioned churn model served as an advisory secondary signal, a Stripe
+Elements card-attach flow in the customer portal (feature-flagged by
+configured keys, token-paste fallback), an admin portal and a customer
+portal (React), a one-command Docker demo stack, Prometheus metrics with a
+read-only ledger invariant check, alert notifications stored by an
+authenticated Alertmanager webhook receiver, immutable invoice snapshots
+rendered to deterministic PDFs, an API-wide `Idempotency-Key` contract, and
+an ops runbook. Money is integer minor units with ISO 4217 codes
+everywhere; there are no floats in the money path.
 
 ## Explicit non-goals (never claimed, not built)
 
@@ -39,12 +44,19 @@ path.
   account has never been charged. The mock gateway is the checkout used in
   demos and tests. No raw card data, CVV or bank credentials ever reach this
   application: only gateway tokens (`pm_...`, `tok_...`) and display metadata
-  (brand, last4, expiry) are stored, and attaching a method takes a token
-  produced by the gateway's client flow rather than hosting a card widget.
-- **No bank-statement format translation.** Reconciliation imports a
-  documented CSV contract only. MT940, CAMT.053, and OFX are out of
-  scope; there is no bank API integration.
-- **Intelligence is deterministic; no trained model is served.** Phase 62
+  (brand, last4, expiry) are stored. Sprint 4 adds the Stripe Elements card
+  form (card data stays inside Stripe's hosted iframe; only `pm_...` reaches
+  the API) and a read-only PSP verification harness
+  (`infra/psp/verify_sandbox.py`), but live sandbox runs remain user-gated
+  by provider test keys (see `docs/PSP_CERTIFICATION.md`); without keys the
+  harness prints SKIP and exits 2. Razorpay still attaches by token paste.
+- **No MT940 and no bank API integration.** Reconciliation detects CSV,
+  ISO 20022 CAMT.053 XML and OFX/QFX statements by content, converts
+  amounts exactly to integer minor units using the ISO 4217 exponent, and
+  rejects sub-minor-unit precision rather than rounding. MT940, other ISO
+  20022 message types and direct bank APIs remain out of scope.
+- **Intelligence is deterministic; a churn model is served only as a
+  review-gated advisory signal.** Phase 62
   ships read-only intelligence: statistical anomaly flags (invoice spikes,
   duplicate charges, refund velocity and refund ratio), a mechanical
   30/60/90-day MRR forecast, Prometheus gauges for both, and a tool-calling
@@ -60,22 +72,36 @@ path.
   mechanical. Phase 67 adds human-confirmed copilot actions (pause/resume)
   with a recorded proposer, decider and result. Phase 68 prices metered
   usage with per-metric unit prices and a free allowance, billed in arrears
-  at period close. What is *not* present: a trained churn model, dynamic or
-  optimised pricing (tiers, volume discounts, commitments), ML retry timing,
-  and payment-fraud scoring.
+  at period close. Sprint 4 (DECISIONS-089) adds the model lifecycle: a
+  sufficient evaluation run with an effective `promote` review can be
+  activated by an admin as an immutable, versioned, pure-Python logistic
+  artifact; the served score keeps the rule as primary and reports the
+  model probability as advisory `model_details`; prediction rows are
+  written only by the daily snapshot job; drift/PSI/calibration monitoring
+  reads committed rows; the CLI cannot bypass the review gate. What is
+  *not* present: dynamic or optimised pricing (tiers, volume discounts,
+  commitments), ML retry timing, and payment-fraud scoring. There is no
+  production telemetry nor evidence that acting on the model improves
+  retention, and the churn-model lifecycle has API/CLI management only (no
+  admin-panel UI).
   `experiments/ml/` still holds only the Phase 9 churn spike (logistic
   regression on the synthetic seed: ROC AUC 0.5526, churn precision 0.188 -
   indistinguishable from chance) and is not wired into the API, worker or
   UI. Usage events now exist (Phase 63) and gateway decline reasons are
   captured with a stable `soft | hard | no_retry` class (Phase 65), which
-  drives dunning notice guidance and a recovery report; chargeback history
-  and product-engagement signals are still not captured, so the churn rule
-  reads billing state and usage, not feature adoption. The Phase 65 class
-  policy remains advisory for reminder copy; Sprint 3 adds active retries for
-  saved methods, while recovery reporting remains observational.
+  drives dunning notice guidance, active retries for saved methods and a
+  recovery report; chargeback history and product-engagement signals are
+  still not captured, so the churn rule reads billing state and usage, not
+  feature adoption. Sprint 4's randomized dunning holdout (default 10% of
+  invoices, arm persisted at first ladder encounter) replaces the
+  observational-only caveat for future recoveries: the report now computes
+  treated-minus-control lift with a two-sided Fisher exact p-value whenever
+  both arms have data (it falls back honestly when the holdout is disabled
+  or empty).
 - **No multi-tenant hardening, SSO, or 2FA.** One deployment serves one
   organization; roles are `admin | staff | customer` enforced
-  server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM.
+  server-side. There is no SAML/OIDC, no TOTP/WebAuthn, no SCIM. These
+  remain user-gated roadmap items, not partial implementations.
 - **GDPR/consent tooling is closed at the code level (Stage E Phases
   32-36).** Data export (`GET /api/v1/me/export`) and erasure
   (`POST /api/v1/me/erasure` + admin variants) ship, plus reset-token
@@ -129,18 +155,33 @@ path.
   immediate paging on ledger violations, outbox lag >5 min, webhook
   dead-letter growth, backup staleness >26 h / missing, and a continuous
   `Watchdog` heartbeat routed to a no-op receiver. Without the email
-  variables the receiver is a deliberate no-op. No webhook/PagerDuty
-  receiver ships, the `Watchdog` is not wired to a real dead-man's-switch,
-  and the per-process caveat stands.
-- **Dunning retries only saved methods; it is still not an adaptive engine.**
+  variables and without Sprint 4's webhook receiver the receiver is a
+  deliberate no-op. Sprint 4 adds an authenticated Alertmanager webhook
+  receiver (`POST /api/v1/alerts/webhook` -> `alert_events`, staff-readable
+  at `GET /api/v1/admin/alerts`, deduped, token-authenticated); receiver
+  precedence is webhook > email > no-op, and `Watchdog` stays on its own
+  no-op receiver. A live Alertmanager-to-local-backend drill stored firing
+  and resolved rows (2026-12-21), but there is still no PagerDuty paging
+  integration, `Watchdog` is not wired to a real dead-man's-switch, and the
+  per-process metrics caveat stands.
+- **Dunning retries only saved methods; it is still not an adaptive engine,
+  but future recoveries are measurable.**
   Sprint 3 makes the ladder active for customers with a default saved method:
   each step retries before emailing, retries soft declines
   (`insufficient_funds`), stops on hard / do-not-retry declines (`stolen_card`,
   `do_not_honor`, ...) including a historical decline on the same invoice, and
   settles immediately on success. Without a saved method the ladder remains
   reminder-only (`DUNNING_SCHEDULE_DAYS=0,3,7,10`) and expires the
-  subscription on the final step. There is no ML retry timing, no adaptive
-  cadence, and no gateway-side subscription feature delegation.
+  subscription on the final step. Sprint 4 adds a randomized control arm:
+  `DUNNING_HOLDOUT_PERCENT` (default 10, 0 disables) holds invoices out of
+  the entire ladder (no retry, reminder, final notice or expiry), and the
+  arm is persisted on the invoice at first ladder encounter so later
+  configuration changes do not reshuffle history. The recovery report
+  compares treated vs. control recovery and reports lift with a two-sided
+  Fisher exact p-value when both arms have data; the holdout is per-invoice
+  (not per-customer), starts empty on an existing deployment, and there is
+  still no ML retry timing, no adaptive cadence, and no gateway-side
+  subscription feature delegation.
 - **The billing worker is a single APScheduler process** with no leader
   election. The cycle itself is now guarded by
   `pg_try_advisory_xact_lock` (Phase 56): a second worker or an
@@ -201,8 +242,11 @@ path.
 - **Observability gaps.** No tracing (no OpenTelemetry SDK wiring
   beyond the vendored API package), no log aggregation, no uptime
   monitoring. Structured JSON logs with request IDs are the whole
-  story. Alert delivery is real only when `ALERT_EMAIL_TO` +
-  `ALERT_SMTP_SMARTHOST` are set; the shipped receiver is a no-op. The
+  story. Alert delivery is real when `ALERT_EMAIL_TO` +
+  `ALERT_SMTP_SMARTHOST` are set, or when Sprint 4's webhook receiver is
+  configured (`ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN`); otherwise the
+  shipped receiver is a no-op. The stored notifications have no paging
+  fan-out. The
   Phase 60 `Watchdog` heartbeat is routed to a no-op receiver, so it is
   visible in Prometheus/Alertmanager but does not yet detect a dead
   alert pipeline on its own - a real dead-man's-switch is deployment
@@ -273,8 +317,9 @@ path.
   The estimate endpoint starts at the cursor (so already-billed usage is not
   counted twice), returns a pre-tax, pre-discount subtotal and lists unpriced
   metrics explicitly.
-- **Churn risk is a rule; a model is evaluated, scheduled and reviewed but not
-  served (Phases 64, 69, 70 and 71).** The live score is 0-100 from scheduled
+- **Churn risk keeps the rule as primary; a review-gated model is served as
+  an advisory secondary signal (Phases 64, 69-72, Sprint 4).** The live
+  score is 0-100 from scheduled
   cancellation, past-due age, failed payments and a usage drop; the weights are
   hand-set (55/3/5/30), not fitted. Phase 69 adds a read-only evaluation: it
   labels snapshots by the customer's subscription lifetime, splits train/test by
@@ -292,24 +337,36 @@ path.
   test, Welch's t-test and a Holm multiple-comparison adjustment, adds the run
   and review tables to the database-enforced audit trail, and lets an admin
   append a correction to a review without editing the original decision.
-  The model is never persisted or served, and `served` is always false. What
-  does not exist: production telemetry, a scheduled retraining loop, a
-  persisted model artifact, a rollback story for a served model, raw
-  invoice/payment features, or evidence that acting on the model improves
-  retention. Plan change history (Phase 66) is still not an input, and there is
-  no engagement data. The score never changes a plan, sends an offer or applies
-  a discount; it is advice to a human. Erasure deletes snapshots (profiling
-  data, no retention duty) while the subject export includes them.
-- **Retry policy is rule-based and recovery is observational (Phase 65,
-  Sprint 3).** Decline codes and a soft/hard/no_retry class are stored,
+  Sprint 4 can activate a sufficient, `promote`-reviewed run (latest amendment
+  wins) as an immutable, versioned, pure-Python artifact. When active, the rule
+  score stays primary, the model probability is exposed only as advisory
+  `model_details`, prediction rows are written only by the daily snapshot job,
+  and drift/PSI/calibration monitoring reads committed rows. An admin can
+  deactivate to restore rule-only scoring; the CLI cannot bypass the review
+  gate. What does not exist: production telemetry, a scheduled automatic
+  retraining loop, a rollback-to-previous-artifact command (deactivate then
+  re-activate is the path), an admin-panel UI for the model lifecycle
+  (API/CLI only), raw invoice/payment features, or evidence that acting on the
+  model improves retention. Plan change history (Phase 66) is still not an
+  input, and there is no engagement data. The score never changes a plan,
+  sends an offer or applies a discount; it is advice to a human. Erasure
+  deletes snapshots (profiling data, no retention duty) while the subject
+  export includes them.
+- **Retry policy is rule-based; recovery lift is measurable via the Sprint 4
+  holdout (Phase 65, Sprint 3 and 4).** Decline codes and a
+  soft/hard/no_retry class are stored,
   reminder/final notices carry class-specific guidance, and Sprint 3 retries
   charges through a saved gateway token (never a raw card credential) for soft
-  declines while stopping on hard / do-not-retry codes. The recovery report is
-  event-level; two declines on one invoice can both be followed by a single
-  success, and the dunning split has no control group, so it is a signal,
-  never lift. The code-to-class table is hand-set and versioned, unknown
+  declines while stopping on hard / do-not-retry codes. The recovery report
+  computes treated-minus-control lift with a two-sided Fisher exact p-value
+  from the persisted randomized holdout arm; historical invoices assigned
+  before the holdout existed have no control arm, so the report falls back to
+  its observational mode there. Holdout is per-invoice, not per-customer, and
+  withholding dunning from control invoices has a real revenue cost by design.
+  The code-to-class table is hand-set and versioned, unknown
   reasons default to `hard`, and there is no chargeback or fraud linkage and
-  no learned retry-timing model (DECISIONS-071, DECISIONS-074).
+  no learned retry-timing model (DECISIONS-071, DECISIONS-074,
+  DECISIONS-090).
 - **Plan-change history exists; the forecast is still mechanical (Phase 66).**
   Every committed plan change is stored in an append-only
   `subscription_plan_changes` table with a monthly-normalised delta, and the
@@ -340,6 +397,21 @@ path.
 - **Concurrency evidence is local.** Row/advisory locks, late Payment
   Link behaviour and the stale-capture path are covered by integration
   tests and local probes, not by a multi-replica or sustained load test.
+  Sprint 4 adds a local HTTP load test (`infra/loadtest/loadtest.py`):
+  20 concurrent workers for 30 s against one local uvicorn process backed by
+  the seeded scale database measured 1,830 requests at 59.5 req/s, p50 296
+  ms / p95 614 ms / p99 719 ms, all HTTP 200. That is a single-node local
+  end-to-end layer check, not a remote or multi-replica capacity proof.
+- **CSRF and account lockout were tightened in Sprint 4.** Unsafe
+  cookie-authenticated requests with neither `Origin` nor `Referer` are now
+  rejected 403 `csrf_origin_rejected` (previously allowed); tests and the E2E
+  stack send an explicit `Origin`. Login lockout now lives in the
+  shared PostgreSQL table `login_lockouts` (keyed by normalized email, 5
+  failed attempts within the window locks for 15 minutes by default,
+  successful login clears it, changes are captured by the audit trigger), so
+  it works across workers and survives restarts; it still fails open on a
+  database outage like the rest of auth. Lockout is per-email, so it is not
+  a per-IP throttle (the separate rate limiter handles that).
 - **The audit log is append-only forever.** No retention/archival job
   ships yet; `audit_logs` grows with every money/state change. The table
   is database-enforced immutable (UPDATE/DELETE/TRUNCATE rejected), and
@@ -686,3 +758,44 @@ path.
   is backed by the rate-limiter store (in-process by default, Redis when
   configured); keyset cursors are optional alongside kept `limit`/`offset`;
   and the earlier model/churn/audit-retention/observability gaps remain.
+
+### Phase 80 update - Sprint 4 gates (measured, 2026-12-22)
+
+Supersedes the Sprint 3 limitations above where noted; the historical text
+is kept as the record of that phase. Full detail and scorecard:
+`docs/SPRINT4_REPORT.md`.
+
+- Backend: **780 tests passed** (exit 0; 0 skipped), coverage **94.74%**
+  (11,449 statements, 602 missed) against the 92% gate; `ruff check app tests
+  alembic` and `mypy app` (163 files) clean.
+- Frontend: **73 vitest tests passed** across 32 suites / 12 files;
+  `tsc --noEmit` clean; `npm run build` exit 0.
+- E2E: **20/20 Playwright tests passed** against a freshly migrated/seeded
+  `brightloop_e2e` database with a dedicated Mailpit (host port 1026).
+- Migrations: fresh DB upgrades to `0046_alert_events`, `alembic check` is
+  clean, downgrade to `0041_audit_users_webhooks` and re-upgrade to head are
+  clean.
+- Local HTTP load test (`infra/loadtest/loadtest.py`, one local uvicorn,
+  seeded `brightloop_scale`, 20 workers x 30 s): 1,830 requests, 59.5 req/s,
+  p50 296 / p95 614 / p99 719 ms, all HTTP 200, 0 errors - single-node
+  local, not a remote or multi-replica proof.
+- Live alert drill (2026-12-21, one Alertmanager + local backend): firing and
+  resolved rows stored and readable; not the full compose monitoring profile,
+  and there is still no paging.
+- Sprint 3 caveats now resolved in code: partial refunds re-amortize the
+  remaining revenue schedule prospectively; missing-origin cookie-authenticated
+  unsafe requests are rejected 403; login lockout is DB-backed; CSV-only
+  reconciliation now also accepts CAMT.053 and OFX/QFX; the Stripe Elements
+  attach flow is feature-flagged and token paste remains the fallback; the
+  churn model is served as review-gated advisory `model_details` with the rule
+  still primary; future dunning recoveries are measurable with a persisted
+  holdout; alert notifications have an authenticated webhook receiver.
+- Still user-gated or product decisions: live Stripe/Razorpay sandbox
+  certification and production keys (the harness prints SKIP/exit 2 without
+  them); a real-browser Elements check against real Stripe.js; production
+  telemetry, retention-lift evidence, an admin UI for the model lifecycle,
+  auto-retraining and one-click rollback; remote/multi-replica load,
+  PITR/failover, production TLS/secrets; multi-tenancy, SSO/SAML/OIDC, 2FA,
+  SCIM, MT940/bank APIs, linear-only usage pricing, English-only UI and no FX;
+  no PagerDuty/Slack paging or real dead-man's-switch; no retention/pruning
+  job for `alert_events` or `login_lockouts` yet.

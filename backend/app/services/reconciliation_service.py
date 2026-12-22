@@ -1,9 +1,13 @@
-"""Bank-statement reconciliation (Phase 15, DECISIONS-029).
+"""Bank-statement reconciliation (Phase 15, DECISIONS-029; Sprint 4 formats).
 
-A staff member uploads a bank statement CSV; every row is matched against
-open invoices by deterministic rules and, when matched, recorded as a
-manual payment through :class:`PaymentService` - the same audited path as
-a hand-entered transfer, never a simulated amount.
+A staff member uploads a bank statement - the documented CSV, ISO 20022
+camt.053 XML, or OFX (SGML 1.x or XML 2.x); the format is detected from the
+content, not the filename (parsers live in ``statement_parsers.py``). Every
+booked credit row is matched against open invoices by deterministic rules
+and, when matched, recorded as a manual payment through
+:class:`PaymentService` - the same audited path as a hand-entered transfer,
+never a simulated amount. Debits and pending entries are skipped by the
+camt.053/OFX parsers because they cannot be incoming payments.
 
 Matching rules, in order (deterministic, no invention):
 1. The description references exactly one invoice number (``INV-######``)
@@ -44,6 +48,11 @@ from app.models.reconciliation import (
 )
 from app.models.user import User, UserRole
 from app.services.payment_service import PaymentService
+from app.services.statement_parsers import (
+    detect_statement_format,
+    parse_camt053,
+    parse_ofx,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -70,7 +79,7 @@ class ReconciliationService:
             raise PermissionDeniedError(
                 "Customers cannot import bank statements."
             )
-        rows = self._parse_csv(content)
+        rows = self._parse_rows(content)
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if self._session.scalar(
             select(BankStatement).where(BankStatement.content_hash == content_hash)
@@ -117,6 +126,17 @@ class ReconciliationService:
             matched=matched,
         )
         return statement, all_rows
+
+    def _parse_rows(
+        self, content: str
+    ) -> list[tuple[int, date, str, int, str]]:
+        """Detect the format from the content and parse to reconciliation rows."""
+        statement_format = detect_statement_format(content)
+        if statement_format == "camt053":
+            return parse_camt053(content)
+        if statement_format == "ofx":
+            return parse_ofx(content)
+        return self._parse_csv(content)
 
     def _parse_csv(
         self, content: str

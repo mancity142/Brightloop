@@ -240,6 +240,7 @@ def test_full_ladder_through_suspension(
         "usage_invoices": 0,
         "usage_charges": 0,
         "skipped_locked": 0,
+        "holdout_skipped": 0,
         # Sprint 3: active recovery counters (no saved method on this customer).
         "auto_charged": 0,
         "auto_declined": 0,
