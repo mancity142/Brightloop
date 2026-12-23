@@ -21,6 +21,10 @@ from app.core.clock import Clock, SystemClock, use_clock, utcnow
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_session_factory
 from app.core.logging import configure_logging
+from app.services.alert_paging import (
+    deliver_due_alert_pages,
+    purge_alert_paging_history,
+)
 from app.services.audit_context import SOURCE_WORKER, set_audit_context
 from app.services.billing_engine import run_billing_cycle
 from app.services.churn_evaluation_runs import ChurnEvaluationRunService
@@ -29,7 +33,12 @@ from app.services.dunning import run_dunning_ladder
 from app.services.email import build_email_sender
 from app.services.idempotency import purge_idempotency_keys
 from app.services.outbox import drain_outbox
-from app.services.retention import purge_expired_reset_tokens, purge_outbox
+from app.services.retention import (
+    purge_alert_events,
+    purge_expired_reset_tokens,
+    purge_login_lockouts,
+    purge_outbox,
+)
 from app.services.webhooks import deliver_due, purge_webhook_history
 
 logger = structlog.get_logger(__name__)
@@ -69,6 +78,9 @@ def run_once(*, clock: Clock | None = None) -> None:
             outbox_purged = purge_outbox(session)
             webhook_purged = purge_webhook_history(session)
             idempotency_purged = purge_idempotency_keys(session)
+            alert_events_purged = purge_alert_events(session)
+            login_lockouts_purged = purge_login_lockouts(session)
+            alert_pages_purged = purge_alert_paging_history(session)
             # Daily churn snapshot: the service is a no-op after the first
             # cycle of a UTC day, so calling it every minute stays cheap.
             churn_stats = ChurnService(session).snapshot()
@@ -84,6 +96,7 @@ def run_once(*, clock: Clock | None = None) -> None:
             # (Phases 47 and 52); failures are retried by the next cycle.
             email_stats = drain_outbox(session, build_email_sender(get_settings()))
             webhook_stats = deliver_due(session)
+            alert_paging_stats = deliver_due_alert_pages(session)
             logger.info(
                 "worker_cycle_committed",
                 correlation_id=correlation_id,
@@ -92,6 +105,9 @@ def run_once(*, clock: Clock | None = None) -> None:
                 reset_tokens_purged=purged,
                 outbox_rows_purged=outbox_purged,
                 idempotency_keys_purged=idempotency_purged,
+                alert_events_purged=alert_events_purged,
+                login_lockouts_purged=login_lockouts_purged,
+                alert_pages_purged=alert_pages_purged,
                 **_prefixed(
                     "churn",
                     {"written": churn_stats.written, "skipped": churn_stats.skipped},
@@ -104,6 +120,7 @@ def run_once(*, clock: Clock | None = None) -> None:
                 **_prefixed("webhook_purged", webhook_purged),
                 **_prefixed("email", email_stats),
                 **_prefixed("webhook_delivery", webhook_stats),
+                **_prefixed("alert_paging", alert_paging_stats),
             )
     except Exception:
         session.rollback()

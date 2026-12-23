@@ -208,8 +208,21 @@ ALERT_SMTP_SMARTHOST=smtp.example.com:587
 docker compose -f infra/docker-compose.yml --profile monitoring up -d prometheus alertmanager grafana
 ```
 
-The webhook receiver stores notifications; it does not page anyone. Paging
-still needs a receiver that calls a human (email, Slack, PagerDuty).
+The webhook receiver stores notifications; capture is independent of any
+paging. **Optional durable paging (Sprint 4.1)** is enabled on the backend
+and worker by setting `ALERT_PAGING_WEBHOOK_URL` (empty keeps log-only).
+Each newly ingested alert row enqueues one `alert_paging_deliveries` row in
+the ingest transaction; the worker POSTs the alert JSON with
+`X-Brightloop-Delivery` / `X-Brightloop-Alert`, retries failures with
+exponential backoff (60 s base, 6 h cap, 8 attempts, then `dead`) and adds an
+HMAC-SHA256 `X-Brightloop-Signature: t=<unix>,v1=<hex>` header when
+`ALERT_PAGING_WEBHOOK_SECRET` is set. The target URL passes the same SSRF
+guard as customer webhooks (loopback/private targets are rejected unless
+explicitly allowed for tests). The alert log UI at `/admin/alerts` shows
+`paging_enabled` without exposing the URL or secret. Paging is a generic
+operator-configured webhook, not a PagerDuty/Slack integration; point it at
+an automation/pager gateway you own and verify. See `.env.example` and
+`infra/docker-compose.yml`.
 
 Validation and measured status:
 
@@ -673,8 +686,12 @@ state - not a fake "integrated with Vault".
   (`ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST`, Phase 57) or the backend
   alert-log webhook (`ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN`, Sprint 4)
   is configured. The webhook records notifications for
-  `GET /api/v1/admin/alerts`; it does not page anyone. Without either pair
-  the receiver is a deliberate no-op, and no PagerDuty/Slack receiver ships.
+  `GET /api/v1/admin/alerts` and `/admin/alerts`; optional outbound paging
+  (Sprint 4.1) POSTs new alerts from the worker to
+  `ALERT_PAGING_WEBHOOK_URL` with retries and optional HMAC signing. Without
+  the webhook/email pair the receiver is a deliberate no-op; no dedicated
+  PagerDuty/Slack receiver or dead-man's-switch ships, and live paging to a
+  third-party pager has not been certified.
 - Mailpit is dev-only; configure real `SMTP_*` settings (see
   `.env.example`) for production and monitor `email_send_failed`.
 
@@ -760,17 +777,32 @@ partial predicate and may legitimately share the period.
   format is detected from content. Only booked credits become candidate
   payments; debits, pending entries and sub-minor-unit precision are rejected
   or skipped. Ambiguous matches stay flagged for manual review as before.
-- **Churn model lifecycle.** Train/persist with
+- **Churn model lifecycle (Sprint 4.1 UI + rollback).** Train/persist with
   `python -m app.scripts.churn_model train --persist`, review in the admin
   API, then `activate <run-id> --reviewer-email <admin>`; deactivate with
   `python -m app.scripts.churn_model deactivate --reviewer-email <admin>`.
-  Activation never happens automatically and the CLI cannot bypass the
-  review gate. The rule score remains primary; the served model probability
-  is advisory. There is no admin-panel UI for this lifecycle yet.
-- **Alert log.** `POST /api/v1/alerts/webhook` requires
+  Admins can also manage serving and click **Roll back** for a prior version
+  at `/admin/churn-model`; rollback calls
+  `POST /api/v1/admin/churn-risk/models/{artifact_id}/activate` or
+  `python -m app.scripts.churn_model rollback <artifact-id> --reviewer-email
+  <admin>`. The target artifact's source run must still be sufficient, still
+  recommend promotion and still have an effective `promote` review; a later
+  `hold`/`reject` amendment blocks rollback. The current artifact is
+  deactivated in the same transaction (audit-triggered, counter
+  `bl_churn_model_reactivations_total`). Activation never happens
+  automatically and the rule score stays primary; the served model
+  probability is advisory.
+- **Alert log and retention.** `POST /api/v1/alerts/webhook` requires
   `Authorization: Bearer $ALERT_WEBHOOK_TOKEN`; with the token unset it
-  returns 503. Stored alerts are readable at `GET /api/v1/admin/alerts` by
-  staff/admin. See the Alerting section above for the measured live drill.
+  returns 503. Stored alerts are readable at `GET /api/v1/admin/alerts` or
+  `/admin/alerts` by staff/admin. The worker prunes `alert_events` older than
+  `RETENTION_ALERT_EVENTS_DAYS` (default 30; events with a pending/sending
+  paging row are kept) and `login_lockouts` older than
+  `RETENTION_LOGIN_LOCKOUTS_DAYS` (default 30; active/recent locks are kept).
+  Terminal paging rows are pruned by `RETENTION_WEBHOOK_DAYS` (default 30).
+  These are operational rows only; financial records are never auto-deleted.
+  See the Alerting section above for the measured live drill; live paging to
+  a real pager is still operator-certified only.
 - **Local load test.** `infra/loadtest/loadtest.py` exercises reads through
   a running base URL with a signed-in session; record it as a local
   single-node measurement, not a capacity SLA.

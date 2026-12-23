@@ -30,6 +30,8 @@ export function Layout() {
           { to: "/admin/discounts", label: "Discounts" },
           { to: "/admin/reconciliation", label: "Reconciliation" },
           { to: "/admin/intelligence", label: "Intelligence" },
+          { to: "/admin/churn-model", label: "Model lifecycle" },
+          { to: "/admin/alerts", label: "Alerts" },
         ]
       : []),
     // Users page is admin-only end to end (Phase 32): the backend refuses

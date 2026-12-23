@@ -440,10 +440,15 @@ class WebhookService:
 # --------------------------------------------------------------------------- #
 
 
-def _signature(secret: str, timestamp: int, body: bytes) -> str:
+def sign_payload(secret: str, timestamp: int, body: bytes) -> str:
+    """Build the X-Brightloop-Signature header value for a request body."""
     signed = f"{timestamp}.".encode() + body
     digest = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     return f"t={timestamp},v1={digest}"
+
+
+def _signature(secret: str, timestamp: int, body: bytes) -> str:
+    return sign_payload(secret, timestamp, body)
 
 
 def verify_signature(

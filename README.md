@@ -10,16 +10,17 @@ customer portal.
 > delivery/backups/E2E-in-CI (Phase 57), Sprint 1 correctness hardening (Phase 76),
 > Sprint 2 core specification completion and margin reporting (Phase 77),
 > variant inventory/seat reservations (Phase 78), Sprint 3 market-leader
-> upgrades (Phase 79), and Sprint 4 ML lifecycle, financial/security hardening
-> and PSP readiness (Phase 80). See `docs/PROGRESS.md`,
-> `docs/SPRINT3_REPORT.md`, `docs/SPRINT4_REPORT.md` and
+> upgrades (Phase 79), Sprint 4 ML lifecycle, financial/security hardening
+> and PSP readiness (Phase 80), and Sprint 4.1 model UI, rollback,
+> telemetry retention and optional alert paging (Phase 80.1). See
+> `docs/PROGRESS.md`, `docs/SPRINT3_REPORT.md`, `docs/SPRINT4_REPORT.md` and
 > `docs/STAGE_E_REPORT.md`.
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Data model: `docs/ER_DIAGRAM.md`
 - Decisions log: `docs/DECISIONS.md`
 - Operations runbook: `docs/OPERATIONS.md`
-- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4)
+- Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4.1)
 - PSP certification runbook & harness: `docs/PSP_CERTIFICATION.md`,
   `infra/psp/verify_sandbox.py`
 
@@ -73,10 +74,15 @@ See `experiments/ml/README.md` for scope and honesty notes.
 
 ### Sprint 4 operations
 
-- **Churn model lifecycle (API/CLI):**
-  `python -m app.scripts.churn_model train --persist`, `status`,
-  `activate <run-id> --reviewer-email ...`, `deactivate --reviewer-email ...`
-  (the CLI enforces the same admin + `promote` review gate as the API).
+- **Churn model lifecycle (admin UI / API / CLI):**
+  `/admin/churn-model` shows the serving model, drift indicators and version
+  history with activate/deactivate and review-gated one-click rollback.
+  CLI: `python -m app.scripts.churn_model train --persist`, `status`,
+  `activate <run-id> --reviewer-email ...`,
+  `rollback <artifact-id> --reviewer-email ...`,
+  `deactivate --reviewer-email ...` (the CLI enforces the same admin +
+  effective `promote` review gate as the API; a prior artifact can only be
+  re-served while its source run still passes the gate).
 - **PSP sandbox harness (read-only):**
   `python infra/psp/verify_sandbox.py --gateway all --env-file infra/.env`
   (exit 0 all PASS, 1 any FAIL, 2 no FAIL but SKIP; without provider keys it
@@ -84,9 +90,18 @@ See `experiments/ml/README.md` for scope and honesty notes.
 - **Local HTTP load test:**
   `python infra/loadtest/loadtest.py --base-url http://127.0.0.1:8011 --email ... --password ...`
   (single-node measurement tool, not a capacity SLA).
-- **Alert webhook receiver:** `POST /api/v1/alerts/webhook` with
+- **Alert webhook receiver and log UI:** `POST /api/v1/alerts/webhook` with
   `Authorization: Bearer $ALERT_WEBHOOK_TOKEN`; stored alerts are readable by
-  staff at `GET /api/v1/admin/alerts` (see `docs/OPERATIONS.md`).
+  staff at `GET /api/v1/admin/alerts` or in the `/admin/alerts` UI (filters,
+  paging, metadata, paging status). The worker prunes old `alert_events` and
+  `login_lockouts` (`RETENTION_ALERT_EVENTS_DAYS` /
+  `RETENTION_LOGIN_LOCKOUTS_DAYS`, default 30, preserving undelivered paging
+  and active/recent locks).
+- **Optional durable alert paging:** set `ALERT_PAGING_WEBHOOK_URL` (and
+  optional `ALERT_PAGING_WEBHOOK_SECRET` for HMAC signing) on backend and
+  worker. Each newly ingested alert enqueues one delivery in the ingest
+  transaction; the worker retries with backoff. Unset keeps the log log-only.
+  No live pager provider is certified; see `docs/OPERATIONS.md`.
 
 ## One-command demo (Phase 11)
 

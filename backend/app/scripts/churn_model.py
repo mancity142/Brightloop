@@ -5,6 +5,7 @@ Examples (run from ``backend/``)::
     python -m app.scripts.churn_model train --persist
     python -m app.scripts.churn_model status
     python -m app.scripts.churn_model activate <run-id> --reviewer-email admin@example.com
+    python -m app.scripts.churn_model rollback <artifact-id> --reviewer-email admin@example.com
     python -m app.scripts.churn_model deactivate --reviewer-email admin@example.com
 
 ``train`` never activates anything by itself. It evaluates the time-split
@@ -93,6 +94,15 @@ def _activate(args: argparse.Namespace, session: Session) -> int:
     return 0
 
 
+def _rollback(args: argparse.Namespace, session: Session) -> int:
+    actor = _reviewer(session, args.reviewer_email)
+    service = ChurnModelService(session)
+    artifact = service.reactivate(uuid.UUID(args.artifact_id), actor=actor)
+    session.commit()
+    _print(service.describe(artifact))
+    return 0
+
+
 def _deactivate(args: argparse.Namespace, session: Session) -> int:
     actor = _reviewer(session, args.reviewer_email)
     artifact = ChurnModelService(session).deactivate(actor=actor)
@@ -127,6 +137,14 @@ def build_parser() -> argparse.ArgumentParser:
     activate.add_argument("run_id")
     activate.add_argument("--reviewer-email", required=True)
     activate.set_defaults(handler=_activate)
+
+    rollback = sub.add_parser(
+        "rollback",
+        help="re-serve a prior artifact whose run still passes the promote gate",
+    )
+    rollback.add_argument("artifact_id")
+    rollback.add_argument("--reviewer-email", required=True)
+    rollback.set_defaults(handler=_rollback)
 
     deactivate = sub.add_parser("deactivate", help="deactivate the active model")
     deactivate.add_argument("--reviewer-email", required=True)

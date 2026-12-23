@@ -61,6 +61,10 @@ services:
       # Alertmanager -> backend alert log (Sprint 4). Empty disables the
       # receiver (503); set the same value on the alertmanager service.
       ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
+      # Optional durable outbound paging (Sprint 4.1). Empty keeps the alert
+      # log log-only; the backend enqueues rows and reports paging_enabled.
+      ALERT_PAGING_WEBHOOK_URL: ${ALERT_PAGING_WEBHOOK_URL:-}
+      ALERT_PAGING_WEBHOOK_SECRET: ${ALERT_PAGING_WEBHOOK_SECRET:-}
     ports:
       - "8000:8000"
     volumes:
@@ -89,6 +93,9 @@ services:
       DATABASE_URL: postgresql+psycopg://brightloop:brightloop@db:5432/brightloop
       REDIS_URL: redis://redis:6379/0
       LOG_LEVEL: INFO
+      # The worker delivers any queued outbound alert paging rows.
+      ALERT_PAGING_WEBHOOK_URL: ${ALERT_PAGING_WEBHOOK_URL:-}
+      ALERT_PAGING_WEBHOOK_SECRET: ${ALERT_PAGING_WEBHOOK_SECRET:-}
     command: >
       sh -c "alembic upgrade head &&
              python -m app.worker"

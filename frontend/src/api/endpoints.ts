@@ -2,6 +2,7 @@
 
 import { api } from "./client";
 import type {
+  AlertListPage,
   AnalyticsSnapshot,
   AnomalyReport,
   ArAgingReport,
@@ -14,6 +15,9 @@ import type {
   ChurnEvaluation,
   ChurnEvaluationRun,
   ChurnEvaluationRunDetail,
+  ChurnModelArtifact,
+  ChurnModelDeactivation,
+  ChurnModelStatus,
   ChurnPromotionDecision,
   ChurnRiskReport,
   CohortReport,
@@ -488,6 +492,23 @@ export const auditApi = {
   },
 };
 
+/** Staff/admin alert log (Sprint 4): newest-first notifications recorded by
+ * the authenticated Alertmanager webhook receiver. Read-only. */
+export const alertsApi = {
+  list: (filters: {
+    status?: "firing" | "resolved" | "";
+    alertname?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const query: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== "") query[key] = value;
+    }
+    return api.getWithQuery<AlertListPage>("/admin/alerts", query);
+  },
+};
+
 /** Billing Intelligence (Phase 62): staff/admin reads and the read-only
  * copilot. The copilot endpoint answers from committed figures only. */
 export const intelligenceApi = {
@@ -518,6 +539,26 @@ export const intelligenceApi = {
       `/admin/churn-risk/evaluation/runs/${runId}/review/amendments`,
       { decision, note },
     ),
+  churnModelStatus: (windowDays = 30) =>
+    api.getWithQuery<ChurnModelStatus>(
+      "/admin/churn-risk/model",
+      compactQuery({ window_days: windowDays }),
+    ),
+  churnModels: (limit = 50) =>
+    api.getWithQuery<ChurnModelArtifact[]>(
+      "/admin/churn-risk/models",
+      compactQuery({ limit }),
+    ),
+  activateChurnEvaluationRun: (runId: string) =>
+    api.post<ChurnModelArtifact>(
+      `/admin/churn-risk/evaluation/runs/${runId}/activate`,
+    ),
+  reactivateChurnModel: (artifactId: string) =>
+    api.post<ChurnModelArtifact>(
+      `/admin/churn-risk/models/${artifactId}/activate`,
+    ),
+  deactivateChurnModel: () =>
+    api.post<ChurnModelDeactivation>("/admin/churn-risk/model/deactivate"),
   declineRecovery: () =>
     api.get<DeclineRecoveryReport>("/admin/payments/decline-recovery"),
   ask: (question: string) =>

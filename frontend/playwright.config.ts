@@ -53,6 +53,10 @@ export default defineConfig({
         // authenticated unsafe requests; the CSRF origin check (Sprint 3)
         // only accepts configured origins, so allow this dedicated origin.
         CORS_ORIGINS: "http://localhost:5174",
+        // A dedicated bearer token lets the alert-log E2E test POST a
+        // synthetic Alertmanager notification. Paging stays log-only.
+        ALERT_WEBHOOK_TOKEN: "e2e-alert-webhook-token",
+        ALERT_PAGING_WEBHOOK_URL: "",
       },
     },
   ],

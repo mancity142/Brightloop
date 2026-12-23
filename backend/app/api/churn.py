@@ -240,6 +240,26 @@ def list_churn_models(
     return ChurnModelService(session).list_artifacts(limit=limit)
 
 
+@router.post(
+    "/churn-risk/models/{artifact_id}/activate",
+    response_model=ChurnModelArtifactOut,
+)
+def reactivate_churn_model(
+    artifact_id: uuid.UUID,
+    session: Annotated[Session, Depends(get_db)],
+    actor: Annotated[User, Depends(_ADMIN)],
+) -> dict[str, object]:
+    """Roll back to a previously created artifact (admin one-click rollback).
+
+    The artifact's source run must still meet the promotion gate and carry an
+    effective ``promote`` review. Any currently active artifact is
+    deactivated in the same transaction and the change is audited.
+    """
+    service = ChurnModelService(session)
+    artifact = service.reactivate(artifact_id, actor=actor)
+    return service.describe(artifact)
+
+
 @router.post("/churn-risk/model/deactivate", response_model=ChurnModelDeactivationOut)
 def deactivate_churn_model(
     session: Annotated[Session, Depends(get_db)],

@@ -362,3 +362,142 @@ SLA.
 - Load test: `infra/loadtest/loadtest.py`.
 - Decisions: `docs/DECISIONS.md` entries 089-094; scope updates in
   `docs/SCOPE_AND_LIMITATIONS.md`, `docs/ARCHITECTURE.md`, `README.md`.
+
+## 10. Sprint 4.1 addendum (2026-12-23) - closing engineering residuals
+
+**Branch**: `feat/sprint4.1-model-ui-ops` (from merged `main` at `c1c6415`).
+This addendum supersedes the Sprint 4 residuals listed in section 4 and the
+Sprint 4 "no admin UI / no rollback / no retention / no paging" notes above;
+the historical Sprint 4 sections remain as the record of that phase. No new
+claims are made about live providers or production telemetry.
+
+### 10.1 What shipped
+
+1. **Admin churn-model lifecycle UI + review-gated rollback.**
+   - `/admin/churn-model` (admin only, "Model lifecycle" nav) shows the
+     serving model (rule-only vs served artifact), drift/PSI/calibration
+     cards, immutable version history and activate/deactivate actions.
+   - Rollback endpoint `POST /api/v1/admin/churn-risk/models/{artifact_id}/activate`
+     (`ChurnModelService.reactivate`, DECISIONS-095) and CLI
+     `python -m app.scripts.churn_model rollback <artifact-id> --reviewer-email ...`.
+     The target artifact's source run must still be sufficient, still have
+     `promotion_recommended` and carry an effective `promote` review (latest
+     amendment wins; a later `hold`/`reject` blocks rollback). The currently
+     active artifact is deactivated and the target activated in one
+     transaction (flush between so the partial unique index never sees two
+     active rows), `activated_at`/`activated_by_id` and `run.served` update,
+     audit trigger records both state changes, and
+     `bl_churn_model_reactivations_total` increments. The rule score remains
+     primary.
+2. **Retention pruning for operational telemetry (worker).**
+   - `RETENTION_ALERT_EVENTS_DAYS` and `RETENTION_LOGIN_LOCKOUTS_DAYS`
+     (default 30 each). Old `alert_events` are deleted unless they still have
+     a `pending`/`sending` paging delivery; old `login_lockouts` are deleted
+     unless the lock is still active/recent or the last failure is within the
+     window. Financial records are untouched.
+3. **Admin alert-log UI `/admin/alerts`** (staff/admin, "Alerts" nav).
+   - Fetches `GET /api/v1/admin/alerts` with status/alertname filters, offset
+     pager, firing/resolved/severity badges, summary and expandable
+     labels/annotations JSON, fingerprint/source, and an "Outbound paging"
+     card driven by the new `paging_enabled` boolean (URL/secret never
+     exposed).
+4. **Optional durable outbound alert paging (migration `0047_alert_paging`,
+   DECISIONS-096).**
+   - Opt-in: `ALERT_PAGING_WEBHOOK_URL` unset = log-only (Sprint 4 default).
+     With it set, each newly inserted alert event gets one
+     `alert_paging_deliveries` row in the ingest transaction; deduplicated
+     repeats are not enqueued.
+   - Worker `deliver_due_alert_pages` claims due rows (`FOR UPDATE SKIP
+     LOCKED`), validates the target with the existing webhook SSRF guard,
+     POSTs the alert JSON with delivery/alert IDs, signs with
+     `X-Brightloop-Signature: t=<unix>,v1=<hex>` when
+     `ALERT_PAGING_WEBHOOK_SECRET` is set, commits per delivery, retries
+     non-2xx/network errors with exponential backoff (60 s base, 6 h cap,
+     8 attempts) then marks `dead`, reclaims stale claims, and purges terminal
+     rows via `RETENTION_WEBHOOK_DAYS`. Counters
+     `bl_alert_paging_deliveries_total{result=claimed|succeeded|retried|dead}`.
+   - Compose and `.env.example` pass/document the new settings on backend
+     and worker. This is a generic operator-configured webhook, not a
+     PagerDuty/Slack integration or provider certification.
+5. **E2E + component coverage.**
+   - `frontend/e2e/admin-ops.spec.ts` posts a synthetic Alertmanager v4
+     notification using the dedicated E2E `ALERT_WEBHOOK_TOKEN`, verifies it
+     in the `/admin/alerts` UI, and opens `/admin/churn-model`.
+   - Vitest suites `AdminAlerts.test.tsx` (3) and `AdminChurnModel.test.tsx`
+     (2) cover rendering, filters, paging, lifecycle actions/rollback states.
+
+### 10.2 Verification (measured)
+
+| Gate | Command | Measured result |
+| --- | --- | --- |
+| Backend full tests + coverage | `pytest -q --cov=app --cov-report=term` | **790 passed** (exit 0; 790 collected, 0 failed/skipped); coverage **94.73%** (11,662 statements, 615 missed) against the 92% gate |
+| Static checks | `ruff check app tests alembic`; `mypy app`; `git diff --check` | ruff clean; mypy clean (165 source files); whitespace clean |
+| Migrations / drift | Fresh DB `alembic upgrade head`, `alembic check`, `alembic downgrade 0041_audit_users_webhooks`, `alembic upgrade head`, `alembic check` | reaches `0047_alert_paging (head)`; both checks report `No new upgrade operations detected`; all exit 0 |
+| Frontend tests | `vitest run --reporter=json` | **78 passed** in 14 files (0 failed); new suites 5/5 |
+| Frontend types/build | `tsc --noEmit`; `npm run build` | both exit 0 |
+| E2E | `npm run e2e` on freshly migrated/seeded `brightloop_e2e`, dedicated Mailpit on port 1026, `DUNNING_HOLDOUT_PERCENT=0` | **22 passed** in 44.4 s (includes new `admin-ops.spec.ts` 2/2). First run had one strict-locator failure (`getByText(alertname)` also matched the expanded JSON `<pre>`); fixed to target the table cell + exact summary, then 22/22 |
+| Remote CI | GitHub Actions on the pushed branch/PR | **PENDING-CI** |
+
+Targeted backend suites before the full run:
+`tests/test_sprint4_alert_paging.py`, `test_sprint4_alert_webhook.py`,
+`test_sprint4_retention.py`, `test_sprint4_churn_model.py` => **23 passed**
+(real PostgreSQL; includes the 6 new paging tests, retention suite, and
+rollback/cascade tests).
+
+**Honest notes**
+
+- Alert paging delivery is verified with `httpx.MockTransport` only: signed
+  payload/HMAC, optional unsigned mode, retry/backoff/dead-letter,
+  retention/cascade, plus ingest enqueue/dedup and log-only behavior. No live
+  pager provider or production endpoint was contacted.
+- The E2E backend sets `ALERT_WEBHOOK_TOKEN=e2e-alert-webhook-token` and an
+  empty `ALERT_PAGING_WEBHOOK_URL`, so E2E exercises the receiver + UI in
+  log-only mode; no real Alertmanager or pager runs.
+- Migrations `0042`-`0047` remain additive and reversible; `alembic check`
+  clean at head and after the 0041 downgrade/re-upgrade round trip.
+- The full backend suite run completed on the branch with only the test
+  constant in `test_sprint4_alert_paging.py` renamed afterward to satisfy
+  `scripts/check_secrets.py` (no product code changed after the full run; the
+  6-test paging file was rerun and passed, and `check_secrets.py` scanned all
+  433 tracked files clean).
+
+### 10.3 Remaining boundaries after Sprint 4.1
+
+Closed in code since the Sprint 4 report: admin model-lifecycle UI,
+one-click review-gated rollback (API + CLI), `alert_events` and
+`login_lockouts` retention, admin alert-log UI, and optional durable outbound
+paging webhook.
+
+Still user-gated / product decisions (unchanged): live Stripe/Razorpay
+sandbox certification and production keys; real-browser Stripe Elements
+against live Stripe.js; production telemetry and churn-model retention-lift
+evidence; scheduled automatic retraining; live paging delivery to a real
+pager provider or dead-man's-switch; remote/multi-replica load and
+PITR/failover; production TLS/secrets custody; multi-tenancy, SSO/SAML/OIDC,
+2FA/SCIM, MT940/bank APIs, usage pricing tiers/commitments, FX, non-English
+localization, fraud/chargeback ML and real-time adaptive dunning ML.
+
+Scorecard after Sprint 4.1: engineering-scope overall remains **9.5**;
+Data/ML retains 9.0 with the UI/rollback deduction removed but the
+production-telemetry / retention-lift / auto-retrain deductions still
+stand; monitoring/observability now includes an optional paging rail whose
+production proof is the operator's.
+
+### 10.4 Sprint 4.1 evidence index
+
+- Model UI/rollback: `frontend/src/pages/admin/AdminChurnModel.tsx`,
+  `AdminChurnModel.test.tsx`, `backend/app/api/churn.py`,
+  `backend/app/services/churn_model.py`,
+  `backend/app/scripts/churn_model.py`,
+  `backend/tests/test_sprint4_churn_model.py`.
+- Alert UI/retention: `frontend/src/pages/admin/AdminAlerts.tsx`,
+  `AdminAlerts.test.tsx`, `backend/app/services/retention.py`,
+  `backend/app/worker.py`, `backend/tests/test_sprint4_retention.py`.
+- Paging: `backend/app/models/alert_paging.py`,
+  `backend/app/services/alert_paging.py`,
+  `backend/alembic/versions/0047_alert_paging.py`,
+  `backend/tests/test_sprint4_alert_paging.py`,
+  `backend/app/api/alerts.py`, `backend/app/services/alerts.py`,
+  `backend/app/schemas/alerts.py`, `infra/docker-compose.yml`,
+  `.env.example`.
+- E2E: `frontend/e2e/admin-ops.spec.ts`, `frontend/playwright.config.ts`.
