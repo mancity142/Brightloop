@@ -463,16 +463,49 @@ input::placeholder {
 .badge-canceled,
 .badge-void,
 .badge-suspend,
-.badge-failed {
+.badge-failed,
+.badge-reject,
+.badge-critical,
+.badge-firing {
   background: var(--danger-soft);
   color: var(--danger);
 }
 
 .badge-draft,
 .badge-retired,
-.badge-archived {
+.badge-archived,
+.badge-inactive,
+.badge-unknown {
   background: var(--neutral-soft);
   color: var(--muted);
+}
+
+.badge-resolved,
+.badge-promote {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge-hold,
+.badge-warning,
+.badge-unreviewed {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* --- table scroll wrapper and pager footer --- */
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  flex-wrap: wrap;
 }
 
 /* --- KPI stat cards (dashboard) --- */

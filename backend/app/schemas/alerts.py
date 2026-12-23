@@ -67,3 +67,6 @@ class AlertListOut(BaseModel):
     total: int
     limit: int
     offset: int
+    # Whether an outbound paging webhook is configured. Never exposes the URL
+    # or signing secret.
+    paging_enabled: bool = False

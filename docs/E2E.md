@@ -104,8 +104,14 @@ ignored or marked flaky to go green; fix the spec or the product.
 - `admin-portal.spec.ts` — admin login, finance dashboard/product margins,
   product/plan/price management, customers, quotes, proration and
   reconciliation.
-- `billing.spec.ts` — subscription → invoice → mock checkout → signed
+- `billing.spec.ts` - subscription → invoice → mock checkout → signed
   webhook → invoice paid; staff manual payment recording.
+- `admin-ops.spec.ts` (Sprint 4.1) - admin reads a synthetic Alertmanager
+  notification in the `/admin/alerts` UI (filters, summary, source) and
+  opens the `/admin/churn-model` lifecycle page (rule-only initial state,
+  version history). The E2E backend sets
+  `ALERT_WEBHOOK_TOKEN=e2e-alert-webhook-token` and an empty
+  `ALERT_PAGING_WEBHOOK_URL`; no real Alertmanager or pager provider runs.
 
 ## Notes / gotchas (Windows dev box)
 

@@ -4642,3 +4642,92 @@ notifications but does not page, and the live drill did not run the full
 monitoring profile; `alert_events` and `login_lockouts` have no retention job;
 usage pricing stays linear, English-only, no FX; no multi-tenancy, SSO, 2FA or
 SCIM; no remote/multi-replica load test or PITR/failover.
+
+## Phase 80.1 - Sprint 4.1: model lifecycle UI, rollback, telemetry retention and optional durable alert paging (2026-12-23)
+
+Closes the Sprint 4 engineering residuals that did not need user-gated
+credentials or product decisions. Branch `feat/sprint4.1-model-ui-ops`
+(from merged `main` at `c1c6415`); migration `0047_alert_paging` is additive
+and reversible. See the Sprint 4.1 addendum in `docs/SPRINT4_REPORT.md` and
+DECISIONS-095/096.
+
+**What changed**
+
+- **Admin churn-model lifecycle UI `/admin/churn-model`** (admin only):
+  serving model summary (rule-only vs active artifact), drift/PSI/calibration
+  cards, immutable version history, activate/deactivate and one-click
+  rollback. The page calls the same review-gated API.
+- **Review-gated rollback**: `POST /api/v1/admin/churn-risk/models/{artifact_id}/activate`
+  (`ChurnModelService.reactivate`) and CLI
+  `python -m app.scripts.churn_model rollback <artifact-id> --reviewer-email ...`.
+  The target artifact's source run must still be sufficient,
+  `promotion_recommended`, and carry an effective `promote` review (latest
+  amendment wins). The active artifact is deactivated and the target
+  activated in the same transaction (flush between to respect the partial
+  unique index), `activated_at`/`activated_by_id`/`run.served` update, audit
+  trigger records both rows, and `bl_churn_model_reactivations_total`
+  increments. Rules stay primary.
+- **Retention pruning in the worker**: `RETENTION_ALERT_EVENTS_DAYS` and
+  `RETENTION_LOGIN_LOCKOUTS_DAYS` (default 30). Old `alert_events` are kept
+  while a paging delivery is still `pending`/`sending`; old lockouts are kept
+  while active/recent. Financial records are never auto-deleted.
+- **Admin alert-log UI `/admin/alerts`** (staff/admin): status and alertname
+  filters, offset pagination, firing/resolved/severity badges, summary,
+  expandable labels/annotations/generator metadata, source fingerprint and an
+  "Outbound paging" card driven by the API's new `paging_enabled` boolean.
+- **Optional durable outbound alert paging (0047, DECISIONS-096)**:
+  `ALERT_PAGING_WEBHOOK_URL` (empty = log-only) plus optional
+  `ALERT_PAGING_WEBHOOK_SECRET`. New alert rows enqueue one
+  `alert_paging_deliveries` row in the ingest transaction (dedup repeats are
+  not enqueued). The worker claims due rows with `FOR UPDATE SKIP LOCKED`,
+  validates the target URL with the existing SSRF guard, POSTs alert JSON
+  with delivery/alert headers and optional HMAC-SHA256
+  `X-Brightloop-Signature`, retries non-2xx/network errors with exponential
+  backoff (60 s base, 6 h cap, 8 attempts) then marks `dead`, reclaims stale
+  claims and prunes terminal rows by `RETENTION_WEBHOOK_DAYS`. Counters:
+  `bl_alert_paging_deliveries_total{result=claimed|succeeded|retried|dead}`.
+  Compose and `.env.example` updated.
+- **Tests and E2E**: `backend/tests/test_sprint4_alert_paging.py` (6 tests),
+  `test_sprint4_retention.py` (3), rollback test in
+  `test_sprint4_churn_model.py`, `AdminAlerts.test.tsx` (3),
+  `AdminChurnModel.test.tsx` (2), and `frontend/e2e/admin-ops.spec.ts` (2
+  Playwright tests using a synthetic Alertmanager webhook with the dedicated
+  E2E token and log-only paging).
+
+**Verification (measured)**
+
+- **Backend full tests + coverage**: **790 passed** with `pytest -q --cov=app
+  --cov-report=term` (exit 0; 790 collected, 0 failed/skipped); coverage
+  **94.73%** (11,662 statements, 615 missed) against the 92% gate. Targeted
+  Sprint 4.1 suites also passed (including 6 paging tests, 3 retention tests
+  and the rollback integration test).
+- **Static checks**: `ruff check app tests alembic` clean; `mypy app` clean
+  (165 source files); `git diff --check` clean; `python scripts/check_secrets.py`
+  clean over tracked files.
+- **Migrations**: fresh DB upgrades `0041` -> `0047_alert_paging`, both
+  `alembic check` runs report no drift; downgrade to `0041_audit_users_webhooks`
+  and re-upgrade to head are clean.
+- **Frontend**: **78 vitest tests passed** across 14 files (0 failed);
+  `tsc --noEmit` clean; `npm run build` succeeds.
+- **E2E**: **22/22 Playwright tests passed** (44.4 s) against a freshly
+  migrated and seeded `brightloop_e2e` database with a dedicated Mailpit on
+  host port 1026 and `DUNNING_HOLDOUT_PERCENT=0`. One initial failure was a
+  strict-locator ambiguity (alertname appeared in both the table cell and the
+  expanded JSON `<pre>`), fixed by targeting the cell and using an exact
+  summary locator.
+- **Remote CI (PR #47, commit `61cb03a`)**: **7/7 checks success** -
+  `secrets-check`, `backend (3.12)`, `backend (3.13)`, `frontend`, `ml`,
+  `infra`, `e2e`. A follow-up docs-only commit re-runs the same gates; the
+  feature commit that was verified is `61cb03a`.
+
+**Honest gaps after Sprint 4.1**: live Stripe/Razorpay sandbox certification
+and production keys remain user-gated (harness prints SKIP/exit 2); real
+browser Stripe Elements against live Stripe.js is user-gated; paging is
+mock-transport tested only - no live pager provider delivery, no
+dead-man's-switch and no admin dead-letter UI; production telemetry,
+churn-model retention-lift evidence and scheduled auto-retraining remain
+open; dunning holdout is per-invoice and control invoices are not suspended
+by design; no MT940/bank APIs, usage pricing tiers/commitments, FX,
+non-English localization, multi-tenancy, SSO/SAML/OIDC, 2FA/SCIM,
+fraud/chargeback ML or ML retry timing; no remote/multi-replica load test or
+PITR/failover.

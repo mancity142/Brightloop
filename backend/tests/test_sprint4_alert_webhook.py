@@ -333,6 +333,7 @@ def test_admin_alert_log_filters_paginates_and_requires_staff(
     assert body["total"] == 3
     assert body["limit"] == 50
     assert body["offset"] == 0
+    assert body["paging_enabled"] is False
     # Newest first; the resolved notification was received last.
     assert [item["status"] for item in body["items"]] == [
         "resolved",

@@ -370,6 +370,65 @@ def test_drift_report_detects_shift_and_insufficient_data(
     assert calibration["brier_score"] is not None
 
 
+def test_rollback_reactivates_previous_artifact_with_gate_and_writeback(
+    client: TestClient, frozen: None
+) -> None:
+    _seed(client)
+    first = _activate(client)
+    _login(client, ADMIN)
+
+    # A second promoted run becomes active; the first is deactivated but kept.
+    second_run = _persist(client)
+    _review(client, second_run["id"], "promote")
+    second = client.post(f"{RUNS}/{second_run['id']}/activate")
+    assert second.status_code == 200, second.text
+    second_artifact = second.json()
+    assert second_artifact["version"] != first["version"]
+    assert client.get(MODEL).json()["model"]["version"] == second_artifact["version"]
+
+    # Roll back to the earlier artifact. It must still carry an effective
+    # promote review and the previously active artifact is deactivated.
+    _login(client, ADMIN)
+    rolled = client.post(f"{MODELS}/{first['id']}/activate")
+    assert rolled.status_code == 200, rolled.text
+    body = rolled.json()
+    assert body["active"] is True
+    assert body["version"] == first["version"]
+    assert body["activated_at"] is not None
+    assert body["deactivated_at"] is None
+    assert client.get(MODEL).json()["model"]["version"] == first["version"]
+    history = client.get(MODELS).json()
+    assert sum(1 for row in history if row["active"]) == 1
+    second_row = next(row for row in history if row["id"] == second_artifact["id"])
+    assert second_row["active"] is False
+    assert second_row["deactivated_at"] is not None
+
+    # The route is admin-only and rejects an already-active artifact.
+    _login(client, STAFF)
+    assert client.post(f"{MODELS}/{second_artifact['id']}/activate").status_code == 403
+    _login(client, ADMIN)
+    active = client.post(f"{MODELS}/{first['id']}/activate")
+    assert active.status_code == 409
+    assert "already active" in active.text
+    missing = client.post(
+        f"{MODELS}/00000000-0000-0000-0000-000000000000/activate"
+    )
+    assert missing.status_code == 404
+
+    # A later amendment to reject revokes the second run's eligibility.
+    _amend(client, second_run["id"], "reject")
+    blocked = client.post(f"{MODELS}/{second_artifact['id']}/activate")
+    assert blocked.status_code == 409
+    assert "effective 'promote'" in blocked.text
+
+    # Restoring the effective promote decision re-enables the rollback.
+    _amend(client, second_run["id"], "promote")
+    again = client.post(f"{MODELS}/{second_artifact['id']}/activate")
+    assert again.status_code == 200, again.text
+    assert again.json()["active"] is True
+    assert client.get(MODEL).json()["model"]["version"] == second_artifact["version"]
+
+
 def test_artifact_service_exposes_latest_version_and_guards_missing_payload(
     client: TestClient, frozen: None
 ) -> None:

@@ -20,8 +20,10 @@ Design notes:
 - Go's zero ``endsAt`` (year 1) on firing alerts is stored as NULL.
 - Payloads without a fingerprint get a deterministic digest of the sorted
   labels, so hand-built or older senders still deduplicate.
-- This is an operational notification log, not a paging system: ingesting a
-  notification never sends mail or calls anyone.
+- This is an operational notification log, with an optional operator-configured
+  durable outbound paging webhook (Sprint 4.1): new alerts enqueue deliveries
+  in the ingest transaction, and the worker retries after commit. Paging is
+  never required for ingestion or for recording alert history.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AuthenticationError, ServiceUnavailableError
 from app.models.alert_event import AlertEvent
 from app.schemas.alerts import AlertmanagerWebhook
+from app.services.alert_paging import enqueue_alert_pages
 
 _DEDUP_CONSTRAINT = "uq_alert_events_dedup"
 
@@ -131,7 +134,10 @@ class AlertService:
             .on_conflict_do_nothing(constraint=_DEDUP_CONSTRAINT)
             .returning(AlertEvent.id)
         )
-        inserted = len(self._session.execute(statement).all())
+        inserted_ids = list(self._session.execute(statement).scalars().all())
+        if inserted_ids:
+            enqueue_alert_pages(self._session, inserted_ids)
+        inserted = len(inserted_ids)
         return IngestResult(
             received=len(rows),
             ingested=inserted,

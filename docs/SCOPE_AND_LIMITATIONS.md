@@ -161,9 +161,12 @@ everywhere; there are no floats in the money path.
   at `GET /api/v1/admin/alerts`, deduped, token-authenticated); receiver
   precedence is webhook > email > no-op, and `Watchdog` stays on its own
   no-op receiver. A live Alertmanager-to-local-backend drill stored firing
-  and resolved rows (2026-12-21), but there is still no PagerDuty paging
-  integration, `Watchdog` is not wired to a real dead-man's-switch, and the
-  per-process metrics caveat stands.
+  and resolved rows (2026-12-21), and Sprint 4.1 adds an **optional durable
+  outbound paging webhook** (`ALERT_PAGING_WEBHOOK_URL`, optional HMAC
+  secret; worker retries with backoff, no admin dead-letter UI) readable in
+  the `/admin/alerts` UI. There is still no dedicated PagerDuty/Slack
+  integration or live provider-paging certification, `Watchdog` is not wired
+  to a real dead-man's-switch, and the per-process metrics caveat stands.
 - **Dunning retries only saved methods; it is still not an adaptive engine,
   but future recoveries are measurable.**
   Sprint 3 makes the ladder active for customers with a default saved method:
@@ -245,8 +248,10 @@ everywhere; there are no floats in the money path.
   story. Alert delivery is real when `ALERT_EMAIL_TO` +
   `ALERT_SMTP_SMARTHOST` are set, or when Sprint 4's webhook receiver is
   configured (`ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN`); otherwise the
-  shipped receiver is a no-op. The stored notifications have no paging
-  fan-out. The
+  shipped receiver is a no-op. New notifications can optionally be pushed to
+  one operator-configured signed paging webhook from the worker (Sprint 4.1,
+  mock-transport tested; no PagerDuty/Slack vendor integration or dead
+  letter UI). The
   Phase 60 `Watchdog` heartbeat is routed to a no-op receiver, so it is
   visible in Prometheus/Alertmanager but does not yet detect a dead
   alert pipeline on its own - a real dead-man's-switch is deployment
@@ -342,12 +347,14 @@ everywhere; there are no floats in the money path.
   score stays primary, the model probability is exposed only as advisory
   `model_details`, prediction rows are written only by the daily snapshot job,
   and drift/PSI/calibration monitoring reads committed rows. An admin can
-  deactivate to restore rule-only scoring; the CLI cannot bypass the review
-  gate. What does not exist: production telemetry, a scheduled automatic
-  retraining loop, a rollback-to-previous-artifact command (deactivate then
-  re-activate is the path), an admin-panel UI for the model lifecycle
-  (API/CLI only), raw invoice/payment features, or evidence that acting on the
-  model improves retention. Plan change history (Phase 66) is still not an
+  deactivate to restore rule-only scoring, open the lifecycle page at
+  `/admin/churn-model` to inspect versions and click one-click rollback, or
+  run `python -m app.scripts.churn_model rollback <artifact-id>`; rollback
+  still requires the source run to be sufficient and effectively
+  `promote`-reviewed, so the gate cannot be bypassed. What does not exist:
+  production telemetry, a scheduled automatic retraining loop, a dead-letter
+  admin UI for paging, raw invoice/payment features, or evidence that acting
+  on the model improves retention. Plan change history (Phase 66) is still not an
   input, and there is no engagement data. The score never changes a plan,
   sends an offer or applies a discount; it is advice to a human. Erasure
   deletes snapshots (profiling data, no retention duty) while the subject
@@ -799,3 +806,40 @@ is kept as the record of that phase. Full detail and scorecard:
   SCIM, MT940/bank APIs, linear-only usage pricing, English-only UI and no FX;
   no PagerDuty/Slack paging or real dead-man's-switch; no retention/pruning
   job for `alert_events` or `login_lockouts` yet.
+
+### Phase 80.1 update - Sprint 4.1 model UI, rollback, retention and optional paging (measured)
+
+Full detail: `docs/SPRINT4_REPORT.md` addendum.
+
+- **Closed in code**: admin churn-model lifecycle UI `/admin/churn-model`
+  with review-gated one-click rollback (API + CLI `rollback`); admin alert
+  log UI `/admin/alerts` with filters, offset paging, metadata and a
+  `paging_enabled` indicator; worker retention for `alert_events` and
+  `login_lockouts` (`RETENTION_ALERT_EVENTS_DAYS` /
+  `RETENTION_LOGIN_LOCKOUTS_DAYS`, default 30, preserving pending paging and
+  active/recent locks); optional durable outbound alert paging webhook
+  (migration `0047_alert_paging`, `ALERT_PAGING_WEBHOOK_URL` + optional
+  `ALERT_PAGING_WEBHOOK_SECRET`, worker retries/backoff/HMAC, terminal rows
+  pruned; unset = log-only).
+- **Verified**: frontend 78 vitest tests passed across 14 files, `tsc
+  --noEmit` clean, build succeeded; Playwright **22/22** passed against a
+  freshly migrated/seeded `brightloop_e2e` database with a dedicated Mailpit
+  on port 1026 (`DUNNING_HOLDOUT_PERCENT=0`), including synthetic Alertmanager
+  alert-log UI and model-lifecycle page smoke tests; migration
+  `0047_alert_paging` round-tripped on a fresh DB with `alembic check` clean
+  at head and after downgrade/re-upgrade to `0041_audit_users_webhooks`.
+  Backend full suite passed **790/790** (exit 0, 0 failed/skipped) with
+  **94.73%** coverage (11,662 statements, 615 missed) against the 92% gate,
+  plus ruff/mypy (165 files) clean; remote CI on commit `61cb03a` (PR #47)
+  passed **7/7** checks (`secrets-check`, `backend (3.12)`, `backend (3.13)`,
+  `frontend`, `ml`, `infra`, `e2e`).
+- **Still user-gated or open**: live paging delivery to a real pager
+  provider / dead-man's-switch (only mock-transport verified); production
+  telemetry and retention-lift evidence; scheduled auto-retraining;
+  real-browser Stripe Elements against live test keys; live PSP sandbox
+  certification (harness prints SKIP/exit 2 without keys); remote/multi-replica
+  load and PITR/failover; production TLS/secrets; multi-tenancy, SSO/SAML/OIDC,
+  2FA/SCIM, MT940/bank APIs, usage pricing tiers/commitments, FX, non-English
+  localization, fraud/chargeback ML, ML retry timing. Outbound paging is a
+  generic operator-configured signed webhook, not PagerDuty/Slack vendor
+  certification.

@@ -2,6 +2,10 @@
 
 import app.core.stock_ledger  # noqa: F401  (installs the stock-ledger trigger)
 from app.models.alert_event import AlertEvent  # noqa: F401
+from app.models.alert_paging import (  # noqa: F401
+    AlertPagingDelivery,
+    AlertPagingStatus,
+)
 from app.models.audit import AuditLog  # noqa: F401
 from app.models.cancellation import (  # noqa: F401
     CancellationFeedback,

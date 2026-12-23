@@ -4454,3 +4454,103 @@ compose profile with Prometheus rules; the webhook template sets
 `require_tls: false` for the local/staging target and a production
 deployment should terminate TLS in front of the backend (or keep the channel
 private); `alert_events` has no retention/pruning job yet.
+
+**Follow-up (Sprint 4.1)**: DECISIONS-095 adds the model-lifecycle admin UI,
+one-click rollback and retention pruning for `alert_events`/`login_lockouts`;
+DECISIONS-096 adds optional durable outbound paging behind
+`ALERT_PAGING_WEBHOOK_URL`.
+
+---
+
+## DECISIONS-095 - Admin model-lifecycle UI, review-gated rollback and retention for operational telemetry (Sprint 4.1)
+
+**Context**: Sprint 4 shipped the review-gated churn-model lifecycle and the
+alert log, but the model lifecycle was API/CLI-only, rolling back meant a
+manual deactivate plus re-activate, and `alert_events`/`login_lockouts` grew
+without bound.
+
+**Decision**:
+1. **Admin model-lifecycle page `/admin/churn-model`** (admin only):
+   serving model summary, drift/PSI/calibration indicators, version history,
+   activate/deactivate controls and one-click rollback. All actions call the
+   existing review-gated API; the page never bypasses the gate.
+2. **Rollback endpoint** `POST /api/v1/admin/churn-risk/models/{artifact_id}/activate`
+   (`ChurnModelService.reactivate`): the target artifact's source run must
+   still be sufficient, still have `promotion_recommended` and carry an
+   effective `promote` review (latest amendment wins). In one transaction the
+   current active artifact is deactivated (flushed before the new activation
+   so the partial unique index never sees two active rows), the target is
+   marked active with `activated_at`/`activated_by_id` and `run.served = true`;
+   the audit trigger records both changes and
+   `bl_churn_model_reactivations_total` is incremented. CLI parity:
+   `python -m app.scripts.churn_model rollback <artifact-id> --reviewer-email ...`.
+3. **Alert-log UI `/admin/alerts`** (staff/admin): filters by status and
+   alertname, offset paging, firing/resolved/severity badges, labels and
+   annotations details, and an "Outbound paging" indicator derived from
+   `GET /api/v1/admin/alerts`'s `paging_enabled` flag (the URL and secret are
+   never exposed).
+4. **Retention pruning** in the worker:
+   `RETENTION_ALERT_EVENTS_DAYS` and `RETENTION_LOGIN_LOCKOUTS_DAYS`
+   (default 30 each). Old alert events are deleted except those that still
+   have a pending/sending paging delivery; old lockouts are deleted except
+   active or recent locks (`locked_until`/`last_failed_at` within the
+   window). Financial records are untouched.
+
+**Alternatives**: (a) let rollback activate any historical artifact -
+rejected: an amended `hold`/`reject` or a run that no longer meets the gate
+must block serving; (b) separate rollback table - rejected: the existing
+activation audit and partial unique index already express the state; (c)
+delete old alert events unconditionally - rejected: it would strand pending
+paging deliveries; (d) client-computed paging state - rejected: the API now
+returns `paging_enabled` without leaking infrastructure URLs.
+
+**Honest gaps**: no scheduled automatic retraining; no production telemetry
+or retention-lift evidence; the admin UI is component-tested and covered by a
+Playwright smoke test, not exercised against live production data.
+
+---
+
+## DECISIONS-096 - Optional durable outbound alert paging webhook (Sprint 4.1)
+
+**Context**: Sprint 4 stored Alertmanager notifications and exposed them in
+the admin log, but nothing notified a human out-of-band. A real pager
+integration (PagerDuty/Slack) needs credentials/configuration the operator
+owns; an outage of any paging endpoint must never lose the alert record.
+
+**Decision**:
+1. **Opt-in configuration**: `ALERT_PAGING_WEBHOOK_URL` enables paging;
+   empty means log-only (the Sprint 4 default). Optional
+   `ALERT_PAGING_WEBHOOK_SECRET` adds an HMAC-SHA256
+   `X-Brightloop-Signature: t=<unix>,v1=<hex>` header over
+   `"<timestamp>.<body>"`, matching the customer webhook format.
+2. **Transactional outbox (migration `0047_alert_paging`)**: when a new
+   alert row is inserted, `AlertService.ingest` enqueues one
+   `alert_paging_deliveries` row (`unique alert_event_id`, `pending`,
+   snapshot `target_url`) in the same transaction. Deduplicated repeats are
+   not enqueued. Ingestion commits independently of delivery.
+3. **Worker delivery**: `deliver_due_alert_pages` claims due rows with
+   `FOR UPDATE SKIP LOCKED`, validates the target URL against the existing
+   SSRF guard, POSTs the alert JSON with delivery/alert IDs, and commits per
+   delivery. Non-2xx/network failures retry with exponential backoff
+   (base 60 s, cap 6 h, 8 attempts) before `dead`; stale `sending` claims are
+   reclaimed after 10 min. Counters:
+   `bl_alert_paging_deliveries_total{result=claimed|succeeded|retried|dead}`.
+   Terminal rows are purged after `RETENTION_WEBHOOK_DAYS`.
+4. **Read status**: `GET /api/v1/admin/alerts` returns `paging_enabled`
+   without exposing the URL/secret.
+5. **Compose**: backend and worker receive the two paging variables from
+   `infra/.env`.
+
+**Alternatives**: (a) send paging inline in the webhook request - rejected:
+slow/failing pager would block or reject Alertmanager delivery; (b) vendor
+SDK (PagerDuty/Slack) - rejected for the base repo: needs provider-specific
+secrets and adds an integration to certify; a generic signed webhook can be
+adapted by the operator's automation; (c) reuse customer `webhook_endpoints`
+- rejected: customer endpoints are scoped to customer events and never carry
+infrastructure alerts.
+
+**Honest gaps**: paging is mock-transport tested (signed delivery, retry,
+dead-letter, retention), but no live delivery to a real pager or
+dead-man's-switch is certified; dead rows are visible only via logs/counters
+and DB (no admin dead-letter UI); the generic webhook is not PagerDuty/Slack
+certification; SSRF guard still applies to the configured URL.

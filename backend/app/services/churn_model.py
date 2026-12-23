@@ -292,6 +292,69 @@ class ChurnModelService:
         )
         return artifact
 
+    def reactivate(
+        self, artifact_id: uuid.UUID, *, actor: User
+    ) -> ChurnModelArtifact:
+        """Re-serve a previously created artifact (one-click rollback).
+
+        Reactivation never bypasses governance: the artifact's source run
+        must still be sufficient, still recommend promotion and still carry
+        an effective ``promote`` review (a later amendment to ``hold`` or
+        ``reject`` blocks the rollback). Any other active artifact is
+        deactivated in the same transaction; the partial unique index keeps
+        at most one row active. The audit trigger records the state change.
+        """
+        artifact = self._session.scalar(
+            select(ChurnModelArtifact)
+            .where(ChurnModelArtifact.id == artifact_id)
+            .with_for_update()
+        )
+        if artifact is None:
+            raise NotFoundError("Churn model artifact not found.")
+        if artifact.active:
+            raise ConflictError("This model artifact is already active.")
+        run = self._session.scalar(
+            select(ChurnEvaluationRun)
+            .where(ChurnEvaluationRun.id == artifact.run_id)
+            .with_for_update()
+        )
+        if run is None:  # pragma: no cover - FK protects this
+            raise NotFoundError("Churn evaluation run not found.")
+        if run.insufficient_data or not run.promotion_recommended:
+            raise ConflictError(
+                "The artifact's source run no longer meets the promotion "
+                "gate; rollback is blocked."
+            )
+        decision = _effective_review_decision(self._session, run.id)
+        if decision is None:
+            raise ConflictError(
+                "The artifact's source run has no effective review; rollback "
+                "is blocked."
+            )
+        if decision is not ChurnPromotionDecision.promote:
+            raise ConflictError(
+                f"The artifact's source run is effectively '{decision.value}'; "
+                "only an effective 'promote' review can be served."
+            )
+        current = active_artifact(self._session)
+        if current is not None and current.id != artifact.id:
+            current.active = False
+            current.deactivated_at = self._now
+            # Flush the deactivation before activating the target so the
+            # partial unique index never sees two active rows.
+            self._session.flush()
+        artifact.active = True
+        artifact.deactivated_at = None
+        artifact.activated_at = self._now
+        artifact.activated_by_id = actor.id
+        run.served = True
+        self._session.flush()
+        increment_counter(
+            "bl_churn_model_reactivations_total",
+            doc="Churn model artifacts reactivated (rollback to an earlier version).",
+        )
+        return artifact
+
     def deactivate(self, *, actor: User) -> ChurnModelArtifact | None:
         """Return scoring to the rule alone; the artifact stays in history."""
         current = active_artifact(self._session)

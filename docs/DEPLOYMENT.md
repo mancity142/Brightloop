@@ -255,12 +255,15 @@ billing tables.
 - **Secrets are files on the host** (`infra/.env`), not a secrets manager.
   That includes `BACKUP_ENCRYPTION_PASSPHRASE`; losing it loses the remote
   backups.
-- **Alert delivery is webhook-log, email, or no-op - none of them pages.**
+- **Alert delivery is webhook-log, email, optional paging webhook, or no-op.**
   With `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_TOKEN` Alertmanager posts to the
-  backend receiver (`alert_events`, readable at `GET /api/v1/admin/alerts`);
-  with `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` it emails (the shipped SMTP
-  template is plain - no STARTTLS/auth - for Mailpit, so adapt it for a real
-  provider). No PagerDuty/Slack receiver or live dead-man's-switch ships.
+  backend receiver (`alert_events`, readable at `GET /api/v1/admin/alerts`
+  and `/admin/alerts`); with `ALERT_EMAIL_TO` + `ALERT_SMTP_SMARTHOST` it
+  emails (the shipped SMTP template is plain - no STARTTLS/auth - for
+  Mailpit, so adapt it for a real provider). Setting `ALERT_PAGING_WEBHOOK_URL`
+  on backend and worker enables optional signed outbound paging with worker
+  retries; it is a generic operator-configured webhook (mock-tested), not a
+  PagerDuty/Slack integration, and no live dead-man's-switch ships.
 - **Off-site rail was proven against an ephemeral S3 mock**, not a live
   provider bucket; supply real credentials and run `drill_s3.sh` on the
   target account before relying on it.

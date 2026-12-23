@@ -565,6 +565,32 @@ export interface AuditLogPage {
   next_cursor: string | null;
 }
 
+/** Operational alert notifications recorded from Alertmanager (Sprint 4). */
+export interface AlertEvent {
+  id: string;
+  receiver: string;
+  status: "firing" | "resolved";
+  alertname: string;
+  severity: string | null;
+  fingerprint: string;
+  starts_at: string;
+  ends_at: string | null;
+  group_key: string | null;
+  labels: Record<string, string>;
+  annotations: Record<string, string>;
+  generator_url: string | null;
+  received_at: string;
+}
+
+/** Offset page for the staff/admin alert log. */
+export interface AlertListPage {
+  items: AlertEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+  paging_enabled: boolean;
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;
@@ -919,6 +945,83 @@ export interface RevenueRecognitionReport {
 
 export interface ChurnEvaluationRunDetail extends ChurnEvaluationRun {
   report: ChurnEvaluation;
+}
+
+/** Sprint 4.1: versioned, review-gated churn model artifacts and monitoring. */
+export interface ChurnModelArtifact {
+  id: string;
+  version: string;
+  run_id: string;
+  algorithm: string;
+  features: string[];
+  coefficients: Record<string, number>;
+  means: number[];
+  stds: number[];
+  weights: number[];
+  bias: number | null;
+  train_churn_rate: number | null;
+  train_window_start: string | null;
+  train_window_end: string | null;
+  test_window_start: string | null;
+  test_window_end: string | null;
+  horizon_days: number | null;
+  score_bin_edges: number[];
+  score_bin_reference: number[];
+  metrics: Record<string, unknown>;
+  active: boolean;
+  created_at: string;
+  activated_at: string | null;
+  deactivated_at: string | null;
+}
+
+export interface ChurnFeatureDrift {
+  feature: string;
+  reference_mean: number;
+  reference_std: number;
+  current_mean: number | null;
+  delta_std: number | null;
+  shifted: boolean;
+}
+
+export interface ChurnCalibration {
+  horizon_days: number | null;
+  matured_predictions: number;
+  min_matured: number;
+  actual_churn_rate: number | null;
+  mean_predicted_probability: number | null;
+  calibration_gap: number | null;
+  brier_score: number | null;
+}
+
+export interface ChurnModelDrift {
+  as_of: string;
+  model_version: string;
+  window_days: number;
+  window_start: string;
+  window_end: string;
+  predictions: number;
+  min_predictions: number;
+  psi: number | null;
+  psi_level: string;
+  predicted_probability_mean: number | null;
+  train_churn_rate: number | null;
+  feature_drift: ChurnFeatureDrift[];
+  calibration: ChurnCalibration;
+  drift_detected: boolean;
+  status: string;
+  method: string;
+  note: string;
+}
+
+export interface ChurnModelStatus {
+  active: boolean;
+  model: ChurnModelArtifact | null;
+  drift: ChurnModelDrift | null;
+}
+
+export interface ChurnModelDeactivation {
+  deactivated: boolean;
+  version: string | null;
 }
 
 export interface RecoveryStats {

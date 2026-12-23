@@ -154,7 +154,12 @@ Rules the layers enforce:
   the daily snapshot job. Drift/PSI/calibration monitoring reads committed
   rows; `GET /admin/churn-risk/model` and `/models`, activate/deactivate
   routes and `python -m app.scripts.churn_model` expose the lifecycle, and
-  the CLI cannot bypass the review gate.
+  the CLI cannot bypass the review gate. Sprint 4.1 adds the admin UI at
+  `/admin/churn-model` and one-click rollback
+  (`POST /admin/churn-risk/models/{artifact_id}/activate`, CLI `rollback`):
+  rollback re-serves a prior artifact only while its source run still meets
+  the gate and carries an effective `promote` review, atomically deactivating
+  the current artifact and auditing both changes.
 - **Identities**: `users` with roles (`admin/staff/customer` - server-side
   RBAC in `app/api/deps.py`), argon2 password hashes, httpOnly session
   cookies, `password_reset_tokens` (SHA-256 of the emailed token). Login
@@ -196,8 +201,14 @@ posts its v4 notifications with `Authorization: Bearer <ALERT_WEBHOOK_TOKEN>`
 (constant-time compare; unset token returns 503, missing/wrong 401). Notified
 alerts are stored in `alert_events` with dedup on `(fingerprint, status,
 starts_at)`; a firing and a resolved notification are separate rows sharing
-the fingerprint. Staff read them newest-first at `GET /api/v1/admin/alerts`.
-The receiver stores notifications; it does not page anyone.
+the fingerprint. Staff read them newest-first at `GET /api/v1/admin/alerts`
+or in the admin UI at `/admin/alerts` (filters, offset paging, metadata).
+With `ALERT_PAGING_WEBHOOK_URL` set, new alert rows also enqueue one durable
+`alert_paging_deliveries` row in the ingest transaction (migration
+`0047_alert_paging`); the worker signs (optional `ALERT_PAGING_WEBHOOK_SECRET`)
+and delivers after commit with retries/backoff, so a paging outage never
+rolls back ingestion. Empty URL keeps the receiver log-only
+(DECISIONS-096).
 
 ## Frontend
 
@@ -217,12 +228,18 @@ the httpOnly session cookie stays a first-party cookie:
 The billing worker (`backend/app/worker.py`) runs the billing cycle on a
 schedule (APScheduler) against the same database. Each cycle binds an
 injectable business clock, runs billing/dunning/retention in one
-transaction, then delivers queued email and webhooks after commit. The
+transaction, then delivers queued email, customer webhooks and alert paging
+after commit. Retention prunes password-reset tokens, outbox metadata,
+`alert_events` (`RETENTION_ALERT_EVENTS_DAYS`, default 30; events with an
+undelivered paging row are preserved), `login_lockouts`
+(`RETENTION_LOGIN_LOCKOUTS_DAYS`, default 30; active/recent locks are kept)
+and terminal paging rows, while financial records are never auto-deleted. The
 cycle is advisory-locked and the dunning ladder has its own advisory lock
 (DECISIONS-066); completed `Idempotency-Key` rows older than
 seven days are purged there. Cycle results are structured output
 (activated/renewal/first invoices, scheduled cancellations, past-due
-marked, emails/webhooks, purges) - reported honestly, never estimated.
+marked, emails/webhooks/alert paging, purges) - reported honestly, never
+estimated.
 On SIGTERM/SIGINT the worker calls `scheduler.shutdown(wait=True)` and
 exits 0, so the 30 s compose grace window lets an in-flight cycle commit
 instead of being torn down mid-transaction (DECISIONS-068).
@@ -270,7 +287,10 @@ instead of being torn down mid-transaction (DECISIONS-068).
   violations (immediate), outbox lag >5 min, webhook dead-letter growth,
   backup staleness >26 h / missing (DECISIONS-068), plus Sprint 4's
   `bl_alert_webhooks_total{result=ingested|partial|duplicate|rejected}`
-  counter. The webhook receiver stores notifications and does not page.
+  counter and Sprint 4.1's
+  `bl_alert_paging_deliveries_total{result=claimed|succeeded|retried|dead}`.
+  Paging is optional: an operator-configured signed webhook delivers new
+  alert rows from the worker; unset keeps the log log-only.
 - Backups: interval `pg_dump --lock-wait-timeout=10s` with sha256
   manifests, a row-count manifest, retention, a checksum-verified
   filesystem copy, and an optional client-side encrypted S3-compatible
@@ -323,7 +343,7 @@ instead of being torn down mid-transaction (DECISIONS-068).
 
 ## Deliberate non-goals
 
-See `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4) for the full
+See `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4.1) for the full
 honest boundary: no multi-tenant orgs, no live payment-gateway account or
 certification (the Elements form and PSP harness are implemented; provider
 keys are user-gated), no SSO/2FA/SCIM, no FX conversion, no PITR/failover,
@@ -331,4 +351,6 @@ no ML retry-timing or fraud model (the churn model is evaluated, review-gated,
 versioned and served as an advisory secondary signal; the rule score remains
 primary), straight-line revenue recognition only (partial refunds now
 re-amortize the remaining schedule prospectively), linear usage pricing only,
-and no admin-panel UI for the churn-model lifecycle (API/CLI only).
+and no scheduled automatic retraining, production telemetry or live
+pager-provider certification (the generic paging webhook is optional and
+mock-tested).

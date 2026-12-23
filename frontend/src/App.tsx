@@ -8,7 +8,9 @@ import { Register } from "./pages/Register";
 import { ResetPassword } from "./pages/ResetPassword";
 import { AdminAudit } from "./pages/admin/AdminAudit";
 import { AdminAnalytics } from "./pages/admin/AdminAnalytics";
+import { AdminAlerts } from "./pages/admin/AdminAlerts";
 import { AdminCatalog } from "./pages/admin/AdminCatalog";
+import { AdminChurnModel } from "./pages/admin/AdminChurnModel";
 import { AdminCustomer360 } from "./pages/admin/AdminCustomer360";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AdminDiscounts } from "./pages/admin/AdminDiscounts";
@@ -48,6 +50,11 @@ function Home() {
 function AdminIntelligenceRoute() {
   const { user } = useAuth();
   return <AdminIntelligence canReview={user?.role === "admin"} />;
+}
+
+function AdminChurnModelRoute() {
+  const { user } = useAuth();
+  return <AdminChurnModel canReview={user?.role === "admin"} />;
 }
 
 export default function App() {
@@ -138,6 +145,14 @@ export default function App() {
           }
         />
         <Route
+          path="/admin/alerts"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminAlerts />
+            </RequireRole>
+          }
+        />
+        <Route
           path="/admin/audit"
           element={
             <RequireRole roles={["admin"]}>
@@ -150,6 +165,14 @@ export default function App() {
           element={
             <RequireRole roles={["admin", "staff"]}>
               <AdminIntelligenceRoute />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/churn-model"
+          element={
+            <RequireRole roles={["admin", "staff"]}>
+              <AdminChurnModelRoute />
             </RequireRole>
           }
         />

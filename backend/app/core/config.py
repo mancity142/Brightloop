@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # Outbox history (Phase 47): terminal email rows are purged after this
     # many days; bodies are blanked as soon as a row is terminal.
     retention_outbox_days: int = 30
+    # Operational telemetry (Sprint 4.1): Alertmanager notifications and
+    # login-lockout rows are high-volume, non-financial and are pruned once
+    # older than these windows. Active lockouts are never pruned early.
+    retention_alert_events_days: int = 30
+    retention_login_lockouts_days: int = 30
     # Churn evaluation (Phase 71): the worker persists at most one evaluation
     # run per UTC day so the gate has a history without a manual button. It
     # never changes the live score; disable to stop scheduled runs.
@@ -164,6 +169,15 @@ class Settings(BaseSettings):
     # receiver only records Alertmanager notifications for the admin alert
     # log; it never pages anyone itself.
     alert_webhook_token: str = ""
+    # Optional outbound paging webhook (Sprint 4.1). Empty URL keeps the
+    # receiver log-only. When set, each newly ingested notification is queued
+    # durably and delivered by the worker with retries/backoff; ingest commits
+    # first, so a paging failure can never reject or roll back an alert row.
+    alert_paging_webhook_url: str = ""
+    # Optional HMAC-SHA256 signing secret for paging deliveries. When set,
+    # requests carry X-Brightloop-Signature: t=<unix>,v1=<hex>, matching the
+    # customer webhook signature format.
+    alert_paging_webhook_secret: str = ""
 
     @field_validator("cors_origins", mode="before")
     @classmethod

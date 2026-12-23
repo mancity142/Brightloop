@@ -84,4 +84,7 @@ def list_alerts(
         total=total,
         limit=limit,
         offset=offset,
+        paging_enabled=bool(
+            get_settings().alert_paging_webhook_url.strip()
+        ),
     )
