@@ -1,14 +1,27 @@
 # Deployment runbook (hardened production stack)
 
 How to run Brightloop Billing in a hardened mode on a single host with
-Docker Compose. Measured verification results are quoted from the 2026-11-15
-smoke test (Stage C Phase 24) and the Phase 60 hardening pass
+Docker Compose. Measured verification results are quoted from the
+2026-11-15 smoke test (Stage C Phase 24) and the Phase 60 hardening pass
 (2026-11-27; see `docs/PROGRESS.md`).
+
+> **For a public domain deployment (ACME TLS, Stripe test mode, real SMTP,
+> encrypted S3 backups, monitoring and preflight): follow
+> `docs/PUBLIC_DEPLOYMENT.md` first.** It bundles the hardened stack into
+> `infra/deploy/deploy.sh` + `infra/deploy/prod_preflight.py`. This page
+> remains the reference for the stack's security properties, manual smoke
+> checklist and honest limitations.
 
 ## What makes this stack hardened (vs the demo stack)
 
 `infra/docker-compose.prod.yml` is a **standalone** compose file — nothing
 from the demo stack can leak in via overlay merge:
+
+Production runtime parity is enforced by the preflight helper: backend and
+worker both receive `GATEWAY_DEFAULT`, the configured gateway credentials,
+`WEBHOOK_SECRET_ENCRYPTION_KEY` (shared for outbound-webhook secret
+encryption), and the optional alert-paging variables. `STRIPE_PUBLISHABLE_KEY`
+is passed to the backend so the Stripe Elements card form can be enabled.
 
 | Property | Demo stack | Production stack |
 |---|---|---|
@@ -37,46 +50,46 @@ from the demo stack can leak in via overlay merge:
 
 ## Bring-up
 
+For a public domain deployment, use the scripted flow in
+`docs/PUBLIC_DEPLOYMENT.md`:
+
+```sh
+# From the repo root on the deploy host
+cp infra/prod.env.example infra/.env
+chmod 600 infra/.env
+# Fill every required value (secrets, GATEWAY_DEFAULT + matching gateway keys,
+# WEBHOOK_SECRET_ENCRYPTION_KEY, real SMTP, CORS_ORIGINS + RESET_BASE_URL,
+# backup bucket/passphrase, Grafana admin password). NEVER commit it.
+sh infra/deploy/deploy.sh --bootstrap-certs   # first boot before CA cert
+# Then issue a real cert (certbot webroot) and run:
+sh infra/deploy/deploy.sh --no-build
+```
+
+`deploy.sh` runs `infra/deploy/prod_preflight.py --write-runtime-files`,
+which validates the env file, creates gitignored runtime directories and
+writes `infra/monitoring/scrape-token`; it then starts the stack with both
+the `monitoring` and `backups` profiles and waits for edge health.
+
+Create the first admin directly (idempotent; reads `ADMIN_EMAIL`/`ADMIN_PASSWORD`):
+
+```sh
+docker compose -f infra/docker-compose.prod.yml exec backend \
+  env ADMIN_EMAIL=ops@yourdomain.com ADMIN_PASSWORD='<unique strong password>' \
+  python -m app.scripts.create_admin
+```
+
+The legacy manual equivalent, retained for reference:
+
 ```sh
 cd infra
-
-# 1. Secrets (never committed; generate values, do not reuse the template):
 cp prod.env.example .env
-#   Fill in: JWT_SECRET, POSTGRES_PASSWORD, METRICS_SCRAPE_TOKEN,
-#   CORS_ORIGINS (required); SMTP_*, gateway keys (optional).
-
-# 2. Start (builds backend + frontend images; runs migrations):
-docker compose -f docker-compose.prod.yml up -d --build
-
-# 3. Create the first admin (idempotent; reads ADMIN_EMAIL/ADMIN_PASSWORD):
-docker compose -f docker-compose.prod.yml exec backend \
-  env ADMIN_EMAIL=ops@example.com ADMIN_PASSWORD='Str0ng!Pass' \
-  python -m app.scripts.create_admin
-
-# 4. Verify (see below), then enable backups/monitoring (Phase 40 added
-#    these profiles to this compose file):
-#
-#    Monitoring (Prometheus on 127.0.0.1:9090, Alertmanager :9093,
-#    Grafana :3000 - loopback-only; on a remote host reach them via an
-#    SSH tunnel, e.g. ssh -L 3000:localhost:3000 host):
-#      grep '^METRICS_SCRAPE_TOKEN=' .env | cut -d= -f2- \
-#        > monitoring/scrape-token        # gitignored, never committed
-#      # set GRAFANA_ADMIN_PASSWORD in .env first (see prod.env.example)
-#      docker compose -f docker-compose.prod.yml --profile monitoring up -d
-#      # check: Prometheus target brightloop-backend must show health=up
-#      curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"up"'
-#
-#    Nightly backups + off-site copy-out (see docs/BACKUPS.md):
-#      docker compose -f docker-compose.prod.yml --profile backups up -d backup
-#      # legacy same-server drill (fast):
-#      docker compose -f docker-compose.prod.yml --profile backups run --rm \
-#        backup sh /scripts/drill.sh
-#      # isolated ephemeral drill (proves the dump is self-contained):
-#      cd ../backend
-#      uv run python ../infra/backup/drill_ephemeral.py \
-#        --source-container brightloop-prod-db-1 \
-#        --source-db brightloop --source-user brightloop
+docker compose -f docker-compose.prod.yml --profile monitoring --profile backups up -d --build
 ```
+
+Monitoring UIs remain loopback-only (Prometheus `127.0.0.1:9090`,
+Alertmanager `127.0.0.1:9093`, Grafana `127.0.0.1:3000`); on a remote host
+reach them via an SSH tunnel. Backup drill commands live in
+`docs/PUBLIC_DEPLOYMENT.md` and `docs/BACKUPS.md`.
 
 The backup container writes verified-timestamp files into the
 `backupstatus` volume; the backend mounts it read-only and exposes
@@ -99,8 +112,8 @@ docker run --rm --entrypoint promtool \
 docker run --rm --entrypoint amtool \
   -v "$PWD/monitoring/alertmanager.yml:/tmp/am.yml:ro" \
   prom/alertmanager:latest check-config /tmp/am.yml
-for f in backup/*.sh; do sh -n "$f"; done
-python -m py_compile backup/drill_ephemeral.py
+for f in deploy/*.sh backup/*.sh; do sh -n "$f"; done
+python -m py_compile deploy/prod_preflight.py backup/drill_ephemeral.py
 ```
 
 `docs/BACKUPS.md` and the `backups` profile apply to this stack too; run
@@ -235,9 +248,13 @@ can otherwise win `.5` after a host restart and block the edge.
 ## Updates
 
 ```sh
+# From the repo root
+sh infra/deploy/deploy.sh              # preflight + rebuild + restart + health
+
+# Or manually from infra/:
 cd infra
 docker compose -f docker-compose.prod.yml build backend worker frontend
-docker compose -f docker-compose.prod.yml up -d          # restarts, runs migrations
+docker compose -f docker-compose.prod.yml --profile monitoring --profile backups up -d
 docker compose -f docker-compose.prod.yml logs -f backend
 ```
 
@@ -250,8 +267,12 @@ billing tables.
 
 - **Single host.** One Postgres, one backend, one worker. No failover, no
   blue/green; update downtime is the seconds the container swap takes.
-- **File-based TLS edge**, no ACME automation — mount a real cert and
-  rotate it manually (or point a cloud LB with managed TLS at :443).
+- **File-based TLS edge with ACME webroot support, but certificate renewal
+  is host-managed.** The edge serves `/.well-known/acme-challenge/` from
+  `infra/certs/acme/`, and `infra/deploy/install-cert.sh` atomically installs a
+  CA-issued pair and reloads the edge. Issuing/renewing the certificate still
+  requires running certbot on the host (see `docs/PUBLIC_DEPLOYMENT.md`); there
+  is no managed TLS/load balancer in this stack.
 - **Secrets are files on the host** (`infra/.env`), not a secrets manager.
   That includes `BACKUP_ENCRYPTION_PASSPHRASE`; losing it loses the remote
   backups.

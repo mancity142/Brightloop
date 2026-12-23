@@ -4554,3 +4554,81 @@ dead-letter, retention), but no live delivery to a real pager or
 dead-man's-switch is certified; dead rows are visible only via logs/counters
 and DB (no admin dead-letter UI); the generic webhook is not PagerDuty/Slack
 certification; SSRF guard still applies to the configured URL.
+
+---
+
+## DECISIONS-097 - Production env parity and a fail-closed deploy preflight (Phase 81)
+
+**Context**: `infra/docker-compose.prod.yml` could not start under the
+Phase 76 production guard: it had no `GATEWAY_DEFAULT`, so
+`get_settings()` refused to boot with `APP_ENV=production`. The worker also
+lacked gateway credentials, `STRIPE_PUBLISHABLE_KEY` was not passed to the
+backend, `WEBHOOK_SECRET_ENCRYPTION_KEY` was absent (the worker could not
+decrypt outbound-webhook secrets written by the backend), and the optional
+`ALERT_PAGING_*` variables were missing. There was no automated preflight or
+scripted deploy, and the edge only redirected HTTP to HTTPS, so an ACME
+HTTP-01 webroot challenge could not be served before a CA certificate was
+installed.
+
+**Decision**:
+1. **Explicit runtime parity in `docker-compose.prod.yml`**: pass
+   `GATEWAY_DEFAULT` and `WEBHOOK_SECRET_ENCRYPTION_KEY` as required
+   `${VAR:?}` values to backend and worker; pass gateway credentials
+   (`STRIPE_*`, `RAZORPAY_*`) and optional `ALERT_PAGING_*` to both; pass
+   `STRIPE_PUBLISHABLE_KEY` to the backend. Update `prod.env.example` so the
+   template documents every required value and still fails preflight until
+   placeholders are replaced.
+2. **Read-only preflight** (`infra/deploy/prod_preflight.py`): standard
+   library plus optional `openssl`/`docker`. Fails on missing/placeholder/
+   weak/duplicate secrets, unsupported gateway or mismatched key mode
+   (Stripe secret/publishable/webhook; Razorpay id/secret/webhook), non-HTTPS
+   or disagreeing public origin/reset URL, local/example SMTP, incomplete
+   encrypted S3 settings when a bucket is set, invalid/placeholder paging URL
+   (or paging secret without URL), missing/mismatched scrape-token file, and
+   certificate expiry within 14 days/self-signed/SAN mismatch/key mismatch.
+   Live gateway keys produce a warning; an unset bucket or no alert
+   destination warns. `--write-runtime-files` creates gitignored runtime
+   directories and writes `infra/monitoring/scrape-token` (0600).
+   `--allow-bootstrap-certs` is the only way to accept a missing/self-signed
+   cert, for the first TLS boot. `docker compose config` is run as the last
+   check. Exit 0 = no FAIL, 1 = FAIL, 2 = unreadable env/bad usage.
+3. **Scripted deploy** (`infra/deploy/deploy.sh`): runs preflight with
+   runtime-file generation, optionally generates a dev self-signed pair only
+   when `--bootstrap-certs` is used and no cert exists, starts compose with
+   the `monitoring` and `backups` profiles, and waits for local edge health.
+   `infra/deploy/install-cert.sh` verifies the cert/key pair and atomically
+   installs it with 0600 key permissions, reloading the edge only when
+   running; it is intended as certbot's `--deploy-hook`.
+4. **ACME webroot**: nginx's port-80 server serves
+   `/.well-known/acme-challenge/` from `/etc/nginx/certs/acme` and redirects
+   all other HTTP requests to HTTPS. `gen-dev-certs.sh` creates the `acme`
+   directory.
+5. **Manual steps stay explicit**: `docs/PUBLIC_DEPLOYMENT.md` separates
+   scripted checks from user-supplied accounts/resources (VPS, DNS, Stripe
+   test keys/webhook, SMTP, S3 bucket/passphrase, generated secrets, certbot
+   issuance) and lists honest limitations. Repo docs no longer describe
+   gateway/SMTP as optional or publish a demo admin password for production.
+
+**Alternatives**: (a) leave `GATEWAY_DEFAULT` optional and let production
+fall back to `mock` - rejected: Phase 76 deliberately refuses sandbox
+gateways in production; (b) generate secrets automatically on the host -
+rejected: backups/restarts must not silently rotate keys or lose the ability
+to decrypt stored webhook secrets, and the operator must own the backup
+passphrase; (c) DNS-01-only certificates - rejected for the base runbook
+because it adds a DNS-provider plugin; HTTP-01 webroot works with any domain
+and the existing nginx edge; (d) install certbot automatically in
+`deploy.sh` - rejected: package installation/root changes belong to the
+operator, not a deploy wrapper; (e) fail preflight on live keys - rejected:
+a real operator may intentionally deploy live keys after certification; a
+warning is visible without blocking a legitimate live rollout.
+
+**Honest gaps**: no live public deployment or certbot run was executed as
+part of this change; the preflight and scripts are tested locally/offline
+and in CI (`sh -n`, `py_compile`, `nginx -t` in Docker) only. Preflight is a
+deployment guard, not a security scanner or PSP certification. Production
+remains a single-host Compose stack: no HA, no zero-downtime deploys, and
+logical dumps + off-site encrypted copies rather than WAL/PITR. Live Stripe
+test-card/webhook, real SMTP delivery, real encrypted S3 restore and
+alert/paging delivery must be verified on the deployed host. Local
+`infra/.env` files created before this change need the new required keys
+before running the production compose file.

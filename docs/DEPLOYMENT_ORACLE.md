@@ -50,29 +50,46 @@ curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER    # then log out/in once
 
 # Code
-git clone https://github.com/mancity142/Brightloop.git && cd Brightloop/infra
+git clone https://github.com/mancity142/Brightloop.git /opt/brightloop
+cd /opt/brightloop
 
-# Secrets: transfer infra/.env from the PC (scp) or re-create values on
-# the VM. NEVER commit it. Then the same bring-up as docs/DEPLOYMENT.md:
-docker compose -f docker-compose.prod.yml up -d --build
+# Secrets: start from infra/prod.env.example -> infra/.env and fill every
+# value (GATEWAY_DEFAULT + matching gateway keys, WEBHOOK_SECRET_ENCRYPTION_KEY,
+# real SMTP, CORS/RESET_BASE_URL, backup bucket/passphrase). NEVER commit it.
+# Preflight + full stack (monitoring + backups profiles):
+sh infra/deploy/deploy.sh --bootstrap-certs
 
-# First admin (idempotent):
-docker compose -f docker-compose.prod.yml exec backend \
-  env ADMIN_EMAIL=ops@example.com ADMIN_PASSWORD='Str0ng!Pr0d-Pass' \
+# First admin (idempotent; use a unique password, not the old demo one):
+docker compose -f infra/docker-compose.prod.yml exec backend \
+  env ADMIN_EMAIL=ops@example.com ADMIN_PASSWORD='<strong unique password>' \
   python -m app.scripts.create_admin
 ```
 
-Then run the same smoke checklist as DEPLOYMENT.md (health via :443,
-direct ports refused, Secure cookies, IP-keyed rate limits).
+Then follow `docs/PUBLIC_DEPLOYMENT.md` for the CA certificate, smoke checks,
+Stripe test-mode certification, backup drill and alert test. The older
+self-signed/manual bring-up below is retained for reference.
+
+Legacy manual bring-up:
+
+```sh
+cd infra
+cp prod.env.example .env   # fill required values (see PUBLIC_DEPLOYMENT.md)
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec backend \
+  env ADMIN_EMAIL=ops@example.com ADMIN_PASSWORD='<strong unique password>' \
+  python -m app.scripts.create_admin
+```
 
 ## 5. TLS: self-signed first, Let's Encrypt with the domain
 
 - Without a domain: generate a self-signed pair on the VM (the
   `Local browser trust` section of DEPLOYMENT.md works there too).
-- With a domain: point an A-record at the VM's public IP, then issue a
-  real cert (certbot standalone or DNS-01) and drop it into
-  `infra/certs/` -> `docker compose restart edge`. HSTS is already
-  sent by the edge.
+- With a domain: point an A-record at the VM's public IP, run the bootstrap
+  deploy (`sh infra/deploy/deploy.sh --bootstrap-certs`), then issue a real
+  cert with certbot's webroot mode using `infra/certs/acme` and the
+  `infra/deploy/install-cert.sh` deploy hook. Full commands are in
+  `docs/PUBLIC_DEPLOYMENT.md` section 4. The edge serves the ACME challenge
+  over HTTP and reloads on renewal; HSTS was already sent by the edge.
 
 ## 6. Data migration from the PC staging DB (optional)
 

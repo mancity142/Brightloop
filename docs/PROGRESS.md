@@ -4731,3 +4731,83 @@ by design; no MT940/bank APIs, usage pricing tiers/commitments, FX,
 non-English localization, multi-tenancy, SSO/SAML/OIDC, 2FA/SCIM,
 fraud/chargeback ML or ML retry timing; no remote/multi-replica load test or
 PITR/failover.
+
+## Phase 81 - public deployment readiness: production env parity, preflight, deploy and ACME webroot support (2026-12-24)
+
+Closes the engineering gaps that blocked a first public single-host
+deployment. Branch `feat/public-deployment-readiness` (from merged `main` at
+`78680f9`); no database migration. See DECISIONS-097 and
+`docs/PUBLIC_DEPLOYMENT.md`.
+
+**What changed**
+
+- **Production compose/env parity** (`infra/docker-compose.prod.yml`,
+  `infra/prod.env.example`): backend and worker now both receive
+  `GATEWAY_DEFAULT` (required; `stripe` or `razorpay` per the Phase 76 boot
+  guard), the gateway credentials, `WEBHOOK_SECRET_ENCRYPTION_KEY` (required,
+  shared by both so the worker can decrypt outbound-webhook secrets written
+  by the backend), backend `STRIPE_PUBLISHABLE_KEY` for Stripe Elements, and
+  the optional `ALERT_PAGING_WEBHOOK_URL`/`ALERT_PAGING_WEBHOOK_SECRET`.
+  `prod.env.example` documents required generated secrets, test-mode Stripe
+  keys, real SMTP and the optional alert/paging destinations.
+- **Read-only preflight** (`infra/deploy/prod_preflight.py`): parses
+  `infra/.env` (UTF-8 BOM, quotes, `export`, inline comments), rejects
+  placeholders/short/duplicate secrets, validates gateway key prefixes and
+  test/live mode agreement (warns on live keys), requires HTTPS/agreeing
+  `CORS_ORIGINS` + `RESET_BASE_URL`, real SMTP, complete encrypted off-site
+  backup settings when a bucket is configured, consistent alert/paging
+  settings, a matching `infra/monitoring/scrape-token`, certificate
+  expiry/self-signed/SAN/key-match checks (openssl; bootstrap flag permits
+  missing/self-signed certs for first issuance), and `docker compose config`.
+  `--write-runtime-files` creates gitignored runtime dirs and the scrape
+  token; nothing contacts providers.
+- **Deploy and cert scripts**: `infra/deploy/deploy.sh` runs preflight,
+  starts the stack with `monitoring` and `backups` profiles and waits for
+  edge health; `infra/deploy/install-cert.sh` atomically installs a CA-issued
+  cert/key (matching pair verified) and reloads nginx if running.
+- **ACME webroot support**: `infra/nginx-edge/default.conf` serves
+  `/.well-known/acme-challenge/` from `/etc/nginx/certs/acme` while keeping
+  HTTP->HTTPS redirects for everything else; `infra/gen-dev-certs.sh` creates
+  `infra/certs/acme`.
+- **Docs and CI**: new `docs/PUBLIC_DEPLOYMENT.md` runbook with a
+  what-is-automated vs what-is-manual checklist, VPS/DNS/firewall, env fill,
+  bootstrap deploy, certbot webroot issuance/renewal, admin bootstrap, smoke
+  checks, backup/alert checks and honest limitations. Updated
+  `docs/DEPLOYMENT.md`, `docs/DEPLOYMENT_ORACLE.md` and `README.md`; CI
+  `infra` job validates `infra/deploy/*.sh` and compiles
+  `prod_preflight.py`.
+- **Tests**: `backend/tests/test_public_deployment_preflight.py` (14 tests:
+  env parser, valid env + runtime token, secret/placeholder rejection,
+  gateway mode checks, origin/reset URL, SMTP, backup, alerts, scrape-token
+  mismatch, wildcard/SAN matching, bootstrap TLS, self-signed/mismatched
+  cert when openssl is present, CLI exit codes, compose parity/completeness
+  regression guards).
+
+**Verification (local, measured)**
+
+- **Backend full tests + coverage**: **804 collected, 803 passed, 1 skipped**
+  (`openssl` not on PATH locally; the test runs on CI Ubuntu) with
+  `pytest -q --cov=app --cov-report=term:skip-covered`; coverage **94.73%**
+  (11,662 statements, 615 missed) against the 92% gate. One concurrent full
+  run hit a transient Postgres connection reset; the affected test passed
+  alone and a clean full rerun passed.
+- **Static checks**: `ruff check app tests alembic` clean; `mypy app` clean
+  (165 source files); `git diff --check` clean; `python scripts/check_secrets.py`
+  clean (433 tracked files at the time of the run, before this commit).
+- **Infra checks**: preflight against a synthetic valid env passed all
+  categories with `docker compose config` (one expected bootstrap TLS
+  warning, exit 0); the untouched `prod.env.example` fails preflight; the
+  example env passes `docker compose config --quiet`; `sh -n` on both deploy
+  scripts and `nginx -t` on the edge config pass in Docker; preflight
+  compiles.
+
+**Honest gaps after Phase 81**: no public deployment has actually been
+created or exercised from this environment - VPS/domain/DNS/firewall,
+Stripe test keys/webhook, SMTP provider, S3 bucket/passphrase and generated
+secrets are user-supplied. Certbot issuance/renewal, live Stripe test-card
+checkout/webhook delivery, real email, live encrypted S3 restore drill and
+real alert delivery remain to be proven on the deployed host. Still a single
+host (no HA, no zero-downtime deploy, logical dumps rather than PITR/WAL
+archiving); SSO/SAML/OIDC, 2FA, SCIM, multi-tenancy, FX/localization,
+MT940/bank APIs and remote/multi-replica load capacity remain out of scope
+or user-gated.

@@ -12,7 +12,9 @@ customer portal.
 > variant inventory/seat reservations (Phase 78), Sprint 3 market-leader
 > upgrades (Phase 79), Sprint 4 ML lifecycle, financial/security hardening
 > and PSP readiness (Phase 80), and Sprint 4.1 model UI, rollback,
-> telemetry retention and optional alert paging (Phase 80.1). See
+> telemetry retention and optional alert paging (Phase 80.1), and public
+> deployment readiness with production preflight, ACME webroot and Stripe
+> test-mode runbook (Phase 81). See
 > `docs/PROGRESS.md`, `docs/SPRINT3_REPORT.md`, `docs/SPRINT4_REPORT.md` and
 > `docs/STAGE_E_REPORT.md`.
 
@@ -20,6 +22,7 @@ customer portal.
 - Data model: `docs/ER_DIAGRAM.md`
 - Decisions log: `docs/DECISIONS.md`
 - Operations runbook: `docs/OPERATIONS.md`
+- Public deployment runbook: `docs/PUBLIC_DEPLOYMENT.md`
 - Scope & limitations: `docs/SCOPE_AND_LIMITATIONS.md` (updated through Sprint 4.1)
 - PSP certification runbook & harness: `docs/PSP_CERTIFICATION.md`,
   `infra/psp/verify_sandbox.py`
@@ -124,14 +127,17 @@ Redis the per-process in-memory limiter is used.
 Stop with `docker compose down` (add `-v` to also drop the database
 volume and force a reseed next time).
 
-### Production frontend (Phase 12)
+### Production stack / public deployment
 
-The demo serves the UI with the Vite dev server for parity with the
-developer workflow. A production build (static bundle behind nginx, with
-the same-origin `/api` proxy) is available via an override file:
+The hardened stack (`infra/docker-compose.prod.yml`) is standalone - do not
+overlay it on the demo stack. For a public single-host deployment with TLS,
+Stripe test-mode keys, real SMTP, encrypted off-site backups, monitoring and
+preflight checks, follow `docs/PUBLIC_DEPLOYMENT.md`:
 
 ```bash
-cd infra
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# UI: http://localhost:8080
+cp infra/prod.env.example infra/.env   # fill required values, never commit
+sh infra/deploy/deploy.sh --bootstrap-certs
 ```
+
+Preview-only localhost runs and the full smoke checklist remain documented in
+`docs/DEPLOYMENT.md`.
