@@ -154,6 +154,8 @@ jobs:
       JWT_SECRET: ci-placeholder-jwt-secret-not-for-production
       PAYMENT_WEBHOOK_SECRET: ci-placeholder-webhook-secret
       METRICS_SCRAPE_TOKEN: ci-placeholder-metrics-token
+      WEBHOOK_SECRET_ENCRYPTION_KEY: ci-placeholder-webhook-encryption-key
+      GATEWAY_DEFAULT: stripe
       CORS_ORIGINS: https://ci.example.invalid
     steps:
       - uses: actions/checkout@v7
@@ -196,10 +198,11 @@ jobs:
           docker run --rm --entrypoint amtool \
             -v "/tmp/am-webhook.yml:/tmp/am.yml:ro" \
             prom/alertmanager:latest check-config /tmp/am.yml
-      - name: Validate backup scripts and drill
+      - name: Validate backup and deploy scripts and drills
         run: |
-          for f in infra/backup/*.sh; do sh -n "$f"; done
+          for f in infra/deploy/*.sh infra/backup/*.sh; do sh -n "$f"; done
           sh -n infra/monitoring/alertmanager-entrypoint.sh
+          python -m py_compile infra/deploy/prod_preflight.py
           python -m py_compile infra/backup/drill_ephemeral.py
           python -m py_compile infra/psp/verify_sandbox.py
       # The backend image is the deployment artifact. Building it here catches

@@ -90,14 +90,27 @@ services:
       # the TLS edge serves the SPA, so links go to https://localhost.
       # Override in infra/.env for a real domain.
       RESET_BASE_URL: ${RESET_BASE_URL:-https://localhost/reset-password}
+      # Production refuses to boot unless the default gateway is a real,
+      # configured provider (Phase 76). Set GATEWAY_DEFAULT=stripe or razorpay.
+      GATEWAY_DEFAULT: ${GATEWAY_DEFAULT:?set GATEWAY_DEFAULT in infra/.env}
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      # Enables the Stripe Elements card form in the customer portal when
+      # paired with STRIPE_SECRET_KEY (pk_test_... / pk_live_...).
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      # Must match the worker: it decrypts outbound-webhook signing secrets
+      # written by the backend. Keeping it separate from JWT_SECRET limits
+      # blast radius if either key leaks.
+      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:?set WEBHOOK_SECRET_ENCRYPTION_KEY in infra/.env}
       # Alertmanager -> backend alert log (Sprint 4). Empty disables the
       # receiver (503); set the same value on the alertmanager service.
       ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
+      # Optional durable outbound alert paging (Sprint 4.1); empty = log-only.
+      ALERT_PAGING_WEBHOOK_URL: ${ALERT_PAGING_WEBHOOK_URL:-}
+      ALERT_PAGING_WEBHOOK_SECRET: ${ALERT_PAGING_WEBHOOK_SECRET:-}
       LOG_LEVEL: INFO
       # Read-only rootfs: give libraries a writable home/tmp and stop Python
       # from trying to write __pycache__ under /app.
@@ -154,6 +167,18 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
       EMAIL_FROM: ${EMAIL_FROM:-billing@brightloop.invalid}
+      # Dunning retries and outbound webhook/email/paging delivery all run in
+      # the worker, so it needs the same gateway credentials, the shared
+      # webhook-encryption key and the optional paging target as the backend.
+      GATEWAY_DEFAULT: ${GATEWAY_DEFAULT:?set GATEWAY_DEFAULT in infra/.env}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:?set WEBHOOK_SECRET_ENCRYPTION_KEY in infra/.env}
+      ALERT_PAGING_WEBHOOK_URL: ${ALERT_PAGING_WEBHOOK_URL:-}
+      ALERT_PAGING_WEBHOOK_SECRET: ${ALERT_PAGING_WEBHOOK_SECRET:-}
       LOG_LEVEL: INFO
       HOME: /tmp
       TMPDIR: /tmp

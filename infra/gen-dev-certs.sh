@@ -9,7 +9,7 @@
 
 set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)/certs"
-mkdir -p "${DIR}"
+mkdir -p "${DIR}/acme"
 
 echo "Generating self-signed dev certificate into ${DIR}"
 openssl req -x509 -nodes -newkey rsa:2048 -days 30 \
