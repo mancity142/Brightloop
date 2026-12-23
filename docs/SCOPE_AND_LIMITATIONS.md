@@ -830,8 +830,9 @@ Full detail: `docs/SPRINT4_REPORT.md` addendum.
   at head and after downgrade/re-upgrade to `0041_audit_users_webhooks`.
   Backend full suite passed **790/790** (exit 0, 0 failed/skipped) with
   **94.73%** coverage (11,662 statements, 615 missed) against the 92% gate,
-  plus ruff/mypy (165 files) clean; remote CI results are recorded in the
-  addendum/PR once the branch run completes.
+  plus ruff/mypy (165 files) clean; remote CI on commit `61cb03a` (PR #47)
+  passed **7/7** checks (`secrets-check`, `backend (3.12)`, `backend (3.13)`,
+  `frontend`, `ml`, `infra`, `e2e`).
 - **Still user-gated or open**: live paging delivery to a real pager
   provider / dead-man's-switch (only mock-transport verified); production
   telemetry and retention-lift evidence; scheduled auto-retraining;

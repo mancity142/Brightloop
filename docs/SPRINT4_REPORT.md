@@ -436,7 +436,7 @@ claims are made about live providers or production telemetry.
 | Frontend tests | `vitest run --reporter=json` | **78 passed** in 14 files (0 failed); new suites 5/5 |
 | Frontend types/build | `tsc --noEmit`; `npm run build` | both exit 0 |
 | E2E | `npm run e2e` on freshly migrated/seeded `brightloop_e2e`, dedicated Mailpit on port 1026, `DUNNING_HOLDOUT_PERCENT=0` | **22 passed** in 44.4 s (includes new `admin-ops.spec.ts` 2/2). First run had one strict-locator failure (`getByText(alertname)` also matched the expanded JSON `<pre>`); fixed to target the table cell + exact summary, then 22/22 |
-| Remote CI | GitHub Actions on the pushed branch/PR | **PENDING-CI** |
+| Remote CI (PR #47, commit `61cb03a`) | GitHub Actions `.github/workflows/ci.yml` | **7/7 checks success**: `secrets-check`, `backend (3.12)`, `backend (3.13)`, `frontend`, `ml`, `infra`, `e2e` (run 2026-12-23 22:29-22:50 local) |
 
 Targeted backend suites before the full run:
 `tests/test_sprint4_alert_paging.py`, `test_sprint4_alert_webhook.py`,

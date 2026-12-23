@@ -4715,7 +4715,10 @@ DECISIONS-095/096.
   strict-locator ambiguity (alertname appeared in both the table cell and the
   expanded JSON `<pre>`), fixed by targeting the cell and using an exact
   summary locator.
-- **Remote CI**: PENDING-CI.
+- **Remote CI (PR #47, commit `61cb03a`)**: **7/7 checks success** -
+  `secrets-check`, `backend (3.12)`, `backend (3.13)`, `frontend`, `ml`,
+  `infra`, `e2e`. A follow-up docs-only commit re-runs the same gates; the
+  feature commit that was verified is `61cb03a`.
 
 **Honest gaps after Sprint 4.1**: live Stripe/Razorpay sandbox certification
 and production keys remain user-gated (harness prints SKIP/exit 2); real
